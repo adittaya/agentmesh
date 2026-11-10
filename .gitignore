@@ -28,3 +28,15 @@ node_modules/
 .DS_Store
 .idea/
 .vscode/
+
+# Firebase static demo build
+dist/
+
+# Firebase CLI cache
+.firebase/
+
+# Local binaries (cloudflared)
+.tools/
+
+# HTTPS tunnel env
+.env.https

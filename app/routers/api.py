@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,12 +19,13 @@ from app.schemas import (
     ResumeResponse,
     RunCommandRequest,
     RunCommandResponse,
+    SandboxCreateRequest,
     SandboxListResponse,
     SandboxPublic,
     SpecsResponse,
     StatusResponse,
 )
-from app.security import require_api_token
+from app.security import encrypt_secret, require_api_token
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.execution import (
     execute_tracked,
@@ -54,6 +55,43 @@ async def list_sandboxes(db: DbDep) -> SandboxListResponse:
     for profile in profiles:
         items.append(SandboxPublic(**await profile_public_dict(db, profile)))
     return SandboxListResponse(sandboxes=items)
+
+
+@router.post(
+    "/sandboxes",
+    response_model=SandboxPublic,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_sandbox_profile(
+    body: SandboxCreateRequest,
+    db: DbDep,
+) -> SandboxPublic:
+    """Create a sandbox profile from a curl/agent request.
+
+    This is the API equivalent of the dashboard form. The CodeSandbox API key is
+    encrypted before it is stored and is never returned.
+    """
+
+    profile = SandboxProfile(
+        name=body.name,
+        csb_api_key=encrypt_secret(body.csb_api_key),
+        csb_sandbox_id=body.csb_sandbox_id,
+        status="active",
+    )
+    db.add(profile)
+    await db.commit()
+    await db.refresh(profile)
+    return SandboxPublic(**await profile_public_dict(db, profile))
+
+
+@router.delete("/sandboxes/{sandbox_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_sandbox_profile(sandbox_id: str, db: DbDep) -> Response:
+    """Remove a sandbox profile and its encrypted credential."""
+
+    profile = await get_profile_or_404(db, sandbox_id)
+    await db.delete(profile)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/sandbox/{sandbox_id}/run", response_model=RunCommandResponse)

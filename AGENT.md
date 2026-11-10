@@ -71,6 +71,8 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | Method | Path | Purpose | Auth |
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/sandboxes` | List profiles and statuses | Bearer |
+| `POST` | `/api/v1/sandboxes` | Create a profile (curl/agent flow) | Bearer |
+| `DELETE` | `/api/v1/sandboxes/{profile_id}` | Delete a profile + credential | Bearer |
 | `POST` | `/api/v1/sandbox/{profile_id}/run` | Run shell/Python | Bearer |
 | `POST` | `/api/v1/sandbox/{profile_id}/fs/write` | Write text/base64 file | Bearer |
 | `POST` | `/api/v1/sandbox/{profile_id}/fs/read` | Read file (bounded) | Bearer |
@@ -85,7 +87,25 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/agent/download/{token}` | Public download | Public |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
 
-### 3.1 List sandboxes
+### 3.1 Create a sandbox profile
+
+```http
+POST /api/v1/sandboxes
+Content-Type: application/json
+Authorization: Bearer $SC_TOKEN
+
+{
+  "name": "build-runner-01",
+  "csb_sandbox_id": "gl24xk",
+  "csb_api_key": "csb_v1_..."
+}
+```
+
+Returns `201 Created` with the profile. The API key is encrypted and never
+returned. Use the short API sandbox ID (`gl24xk`), not the dashboard URL slug
+(`fast-water-gl24xk`).
+
+### 3.2 List sandboxes
 
 ```http
 GET /api/v1/sandboxes

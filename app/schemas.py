@@ -11,6 +11,22 @@ FileEncoding = Literal["text", "base64"]
 ParallelAction = Literal["run", "fs_write", "fs_read", "specs"]
 
 
+class SandboxCreateRequest(BaseModel):
+    """Create a sandbox profile without the dashboard."""
+
+    name: str = Field(..., min_length=1, max_length=120)
+    csb_sandbox_id: str = Field(..., min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._-]+$")
+    csb_api_key: str = Field(..., min_length=1, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split()).strip()
+        if not cleaned:
+            raise ValueError("name must not be blank")
+        return cleaned
+
+
 class RunCommandRequest(BaseModel):
     """Execute a shell or Python snippet inside a sandbox."""
 

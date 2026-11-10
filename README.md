@@ -18,6 +18,97 @@ Node bridge (127.0.0.1:8787) ──────► @codesandbox/sdk ──► Co
 
 The CodeSandbox API key is encrypted with Fernet (derived from `SECRET_KEY`) and never returned by the API or rendered by the dashboard.
 
+## Live demo (no billing required)
+
+**https://sandbox-commander-9f3a.web.app**
+
+Firebase Hosting's free Spark tier serves a static, fully styled snapshot of the real
+Jinja templates. It is interactive (modals, simulated add/edit/delete) but has no
+backend: the real FastAPI + Node bridge still run locally via `make dev`. Cloud Run,
+Cloud Functions, and Cloud Build all require a Firebase billing account, so the
+hosted copy is intentionally static. Rebuild and redeploy with:
+
+```bash
+make demo             # render dist/ from the real templates
+make deploy-hosting   # firebase deploy --only hosting
+```
+
+## Permanent HTTPS on Render (free, no card)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/sandbox-commander)
+
+Render runs the real backend on a stable `https://<service>.onrender.com` URL,
+not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
+Node bridge in one free container; `render.yaml` is a one-click blueprint.
+
+1. Create a free Render account with GitHub (no payment details).
+2. Click the button above, or **New → Blueprint** and connect this repository.
+3. When prompted, set `SEED_CSB_SANDBOX_ID` (for example `gl24xk`) and
+   `SEED_CSB_API_KEY`. The profile is re-created automatically after a cold start.
+4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the Render Environment tab.
+5. Use the service URL exactly like the local API.
+
+```bash
+export SC_BASE='https://sandbox-commander-xxxx.onrender.com'
+export SC_TOKEN='the Render-generated API token'
+
+curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
+```
+
+Free-tier behaviour: sleeps after 15 minutes idle (~1 minute cold start), 750
+instance-hours/month, ephemeral filesystem. For persistence across restarts, set
+`DATABASE_URL` to a free Neon Postgres URL. See [`docs/HOSTING.md`](docs/HOSTING.md)
+for the full provider comparison and limits.
+
+## Local HTTPS tunnel (no account, laptop must stay on)
+
+`make https` starts the real FastAPI + Node bridge and exposes them through a free
+Cloudflare quick tunnel. No Cloudflare account or payment details are needed, but
+the process must keep running.
+
+```bash
+make https
+```
+
+It prints a public `https://*.trycloudflare.com` URL, a bearer token, and dashboard
+credentials. The tunnel exists only while the process runs, and the URL changes on
+each restart. Call it from curl:
+
+```bash
+export SC_BASE='https://your-tunnel.trycloudflare.com'
+export SC_TOKEN='the-printed-token'
+
+# Add a profile
+curl -s -X POST "$SC_BASE/api/v1/sandboxes" \
+  -H "Authorization: Bearer $SC_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"mybox","csb_sandbox_id":"gl24xk","csb_api_key":"csb_v1_..."}'
+
+# List profiles
+curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
+
+# Run a command (use the profile id from the create/list response)
+curl -s -X POST "$SC_BASE/api/v1/sandbox/PROFILE_ID/run" \
+  -H "Authorization: Bearer $SC_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"command":"echo hello"}'
+```
+
+Python works the same way:
+
+```python
+import requests
+
+base = "https://your-tunnel.trycloudflare.com"
+headers = {"Authorization": "Bearer YOUR_TOKEN"}
+print(requests.get(f"{base}/api/v1/sandboxes", headers=headers).json())
+```
+
+The script sets strong random secrets, enables API bearer auth, and protects the
+dashboard with Basic auth. For a stable hostname, use a named Cloudflare tunnel or
+any VPS; the app itself is unchanged.
+
+
 ## Features
 
 - **Dashboard** — add, edit, delete, refresh, wake, and hibernate sandbox profiles; live task stream via HTMX; artifact list; copy-to-clipboard agent prompt.
@@ -93,7 +184,16 @@ cd ..
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
 ```
 
-Example systemd units and Nginx configuration are in [`deploy/`](deploy/). Docker files are provided in [`deploy/`](deploy/) and [`docker-compose.yml`](docker-compose.yml).
+Example systemd units and Nginx configuration are not bundled; add them under
+[`deploy/`](deploy/) for your host. The repository ships the Firebase Hosting demo
+config ([`firebase.json`](firebase.json)) and the static exporter.
+
+### CodeSandbox IDs
+
+The dashboard URL slug (`fast-water-gl24xk`) is **not** the API sandbox ID. Use the
+short ID (`gl24xk`) returned by `GET /v1/sandboxes` through the SDK; the long slug
+returns `sandbox_not_found` from CodeSandbox.
+
 
 ## Environment variables
 
@@ -159,16 +259,33 @@ The response contains `download_url`, `sha256`, and `expires_at`. Downloads are 
 ## Tests
 
 ```bash
-.venv/bin/pytest
+make test    # 29 pytest tests (temp SQLite + fake bridge)
+make lint    # Ruff
+make e2e     # real Node bridge in mock mode, 20 API checks
+make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
 ```
 
-The test suite uses a temporary SQLite database and a fake bridge, so it does not need CodeSandbox credentials or a running Node process.
+The pytest suite uses a temporary SQLite database and a fake bridge, so it does not
+need CodeSandbox credentials or a running Node process. CI
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Ruff, pytest, and a
+Node syntax check on every push and pull request.
 
-For a full local end-to-end check with the real Node bridge in mock mode:
+### Real production test
+
+`scripts/production_test.py` exercises the full stack against a live CodeSandbox.
+Credentials are read from the environment only and are never written to disk or
+printed:
 
 ```bash
-MOCK_CODESANDBOX=true BRIDGE_SHARED_SECRET=... .venv/bin/python scripts/e2e_smoke.py
+CSB_API_KEY=... CSB_SANDBOX_ID=gl24xk \
+  PROD_BRIDGE_SECRET=... .venv/bin/python scripts/production_test.py
 ```
+
+Result on 2026-11-10: authentication, sandbox discovery, profile creation, status,
+and error mapping all worked against the real API. VM start/execute/write/specs
+were refused by CodeSandbox with `Your workspace has been frozen. Please upgrade
+or increase your spending limit.` — an account-side limit, not an application
+failure. Unfreeze/upgrade the CodeSandbox workspace and re-run the command.
 
 ## Project layout
 
@@ -200,9 +317,14 @@ bridge/
   src/mock.js             In-memory simulator
   src/config.js           Bridge env config
   src/errors.js           Error classification
-deploy/                   systemd, Nginx, Docker files
-scripts/                  Dev start, cleanup, E2E smoke
-tests/                    Pytest suite
+deploy/hosting/demo.js   Client-side shim for the static Firebase preview
+scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
+tests/                    Pytest suite (29 tests)
+firebase.json             Firebase Hosting config (public: dist/)
+render.yaml               Render free Docker blueprint (single container)
+Dockerfile                FastAPI + Node bridge production image
+docs/HOSTING.md           Free-provider research and limits
+dist/                     Generated static demo (gitignored)
 AGENT.md                  Full agent/MCP guide
 ```
 

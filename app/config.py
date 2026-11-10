@@ -9,12 +9,22 @@ from __future__ import annotations
 import logging
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
+
+# Placeholder values shipped in .env.example / documentation. They must never
+# be accepted when ENVIRONMENT=production.
+PLACEHOLDER_MARKERS = ("change-me", "changeme", "dev-insecure", "example-secret")
+
+
+def _is_placeholder(value: str) -> bool:
+    lowered = value.strip().lower()
+    return any(marker in lowered for marker in PLACEHOLDER_MARKERS)
 
 
 class Settings(BaseSettings):
@@ -56,6 +66,12 @@ class Settings(BaseSettings):
     bridge_shared_secret: str = "dev-bridge-secret"
     bridge_timeout_seconds: float = 180.0
 
+    # Optional bootstrap profile for ephemeral free hosts. When both values are
+    # set and the database has no profiles, one is created at startup.
+    seed_csb_sandbox_id: str = ""
+    seed_csb_api_key: str = ""
+    seed_profile_name: str = "default"
+
     @field_validator("public_base_url", "bridge_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
@@ -74,12 +90,35 @@ class Settings(BaseSettings):
 
     @field_validator("database_url")
     @classmethod
-    def _resolve_sqlite_path(cls, value: str) -> str:
-        """Turn relative SQLite URLs into absolute paths.
+    def _resolve_database_url(cls, value: str) -> str:
+        """Normalise SQLite paths and hosted Postgres URLs.
 
-        This keeps the database in the project directory regardless of the
-        process working directory (systemd and Docker often differ).
+        Render/Neon hand out ``postgresql://...?sslmode=require``. SQLAlchemy's
+        asyncpg dialect needs ``postgresql+asyncpg://...?ssl=require``.
         """
+
+        value = value.strip()
+        if not value:
+            return f"sqlite+aiosqlite:///{BASE_DIR / 'data' / 'sandbox_commander.db'}"
+        if value.startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")):
+            if value.startswith("postgres://"):
+                value = "postgresql://" + value[len("postgres://") :]
+            if value.startswith("postgresql://"):
+                value = "postgresql+asyncpg://" + value[len("postgresql://") :]
+            parts = urlsplit(value)
+            query = dict(parse_qsl(parts.query))
+            sslmode = query.pop("sslmode", None)
+            query.pop("channel_binding", None)
+            if sslmode and "ssl" not in query:
+                query["ssl"] = (
+                    "require"
+                    if sslmode in {"require", "verify-ca", "verify-full"}
+                    else sslmode
+                )
+            value = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+            )
+            return value
 
         prefixes = ("sqlite+aiosqlite:///", "sqlite:///")
         for prefix in prefixes:
@@ -106,7 +145,11 @@ class Settings(BaseSettings):
         if self.cleanup_interval_seconds < 60:
             raise ValueError("CLEANUP_INTERVAL_SECONDS must be at least 60 seconds.")
         if self.is_production:
-            if self.secret_key.startswith("dev-") or len(self.secret_key) < 32:
+            if (
+                len(self.secret_key) < 32
+                or self.secret_key.startswith("dev-")
+                or _is_placeholder(self.secret_key)
+            ):
                 raise ValueError("Set a strong, unique SECRET_KEY before running in production.")
             if not self.control_api_token:
                 raise ValueError("CONTROL_API_TOKEN is required in production.")
@@ -114,10 +157,11 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "DASHBOARD_USERNAME and DASHBOARD_PASSWORD are required in production."
                 )
-            if self.bridge_shared_secret in {
-                "dev-bridge-secret",
-                "change-me-bridge-shared-secret",
-            } or len(self.bridge_shared_secret) < 24:
+            if (
+                len(self.bridge_shared_secret) < 24
+                or self.bridge_shared_secret == "dev-bridge-secret"
+                or _is_placeholder(self.bridge_shared_secret)
+            ):
                 raise ValueError(
                     "Set a strong BRIDGE_SHARED_SECRET (32+ random characters) in production."
                 )
@@ -148,7 +192,11 @@ class Settings(BaseSettings):
             Path(raw).parent.mkdir(parents=True, exist_ok=True)
 
     def log_security_warnings(self) -> None:
-        if self.secret_key.startswith("dev-") or len(self.secret_key) < 32:
+        if (
+            self.secret_key.startswith("dev-")
+            or len(self.secret_key) < 32
+            or _is_placeholder(self.secret_key)
+        ):
             logger.warning(
                 "SECRET_KEY is weak/default. Set a long random SECRET_KEY before production."
             )
@@ -161,7 +209,9 @@ class Settings(BaseSettings):
             logger.warning(
                 "DASHBOARD_USERNAME/PASSWORD are not set — the credential dashboard is public."
             )
-        if self.bridge_shared_secret in {"dev-bridge-secret", "change-me-bridge-shared-secret"}:
+        if self.bridge_shared_secret == "dev-bridge-secret" or _is_placeholder(
+            self.bridge_shared_secret
+        ):
             logger.warning(
                 "BRIDGE_SHARED_SECRET is a default value. Generate a unique secret and use it "
                 "for both FastAPI and the Node bridge."

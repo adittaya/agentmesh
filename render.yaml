@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: sandbox-commander
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: CONTROL_API_TOKEN
+        generateValue: true
+      - key: BRIDGE_SHARED_SECRET
+        generateValue: true
+      - key: DASHBOARD_USERNAME
+        value: commander
+      - key: DASHBOARD_PASSWORD
+        generateValue: true
+      - key: MOCK_CODESANDBOX
+        value: "false"
+      - key: CLEANUP_ENABLED
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: SEED_PROFILE_NAME
+        value: default
+      # Optional: seed one profile on first boot (recommended on free/ephemeral).
+      - key: SEED_CSB_SANDBOX_ID
+        sync: false
+      - key: SEED_CSB_API_KEY
+        sync: false
+      # Optional persistence: add DATABASE_URL manually in the Render dashboard
+      # with a Neon/Supabase Postgres URL. Without it the service uses SQLite.

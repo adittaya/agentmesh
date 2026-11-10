@@ -109,9 +109,21 @@
   document.addEventListener("DOMContentLoaded", () => {
     bindAutoDismiss();
 
+    const mobileNav = document.getElementById("mobile-nav");
+    const mobileToggle = document.getElementById("mobile-nav-toggle");
+    mobileToggle?.addEventListener("click", () => {
+      window.setTimeout(() => {
+        mobileToggle.setAttribute(
+          "aria-expanded",
+          mobileNav && !mobileNav.classList.contains("hidden") ? "true" : "false",
+        );
+      }, 0);
+    });
+
     document.querySelectorAll("#mobile-nav a").forEach((link) => {
       link.addEventListener("click", () => {
-        document.getElementById("mobile-nav")?.classList.add("hidden");
+        mobileNav?.classList.add("hidden");
+        mobileToggle?.setAttribute("aria-expanded", "false");
       });
     });
   });

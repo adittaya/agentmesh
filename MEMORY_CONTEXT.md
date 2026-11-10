@@ -5,6 +5,35 @@ Sandbox Commander is a production-ready FastAPI application that manages multipl
 
 The project is now **complete** with all core features implemented, tested, and deployed to a private GitHub repository.
 
+### Current state snapshot (2026-11-10)
+
+- **UI/UX:** Monochrome black-and-white design system, mobile-first. 390px audit passes
+  (no horizontal overflow, touch targets >= 36px, modal layers above the sticky header).
+  Screenshots live in `screenshots/`.
+- **Permanent HTTPS (no billing):** Render free Docker blueprint (`render.yaml` +
+  `Dockerfile`) runs FastAPI and the Node bridge in one container on a stable
+  `https://*.onrender.com` URL. No card required; sleeps after 15 min idle.
+- **Local HTTPS fallback:** `make https` uses a Cloudflare quick tunnel; requires the
+  laptop to stay on. Verified create/run/specs/delete over the public URL.
+- **Persistence:** optional Neon Postgres via `DATABASE_URL` (asyncpg normalisation
+  implemented); otherwise SQLite plus `SEED_CSB_*` bootstrap on cold start.
+- **Hosted demo:** <https://sandbox-commander-9f3a.web.app> — Firebase Hosting (Spark/free).
+  Static snapshot of the real templates plus `deploy/hosting/demo.js`; Cloud Run is
+  impossible without a billing account, so the backend stays local.
+- **Tests:** 29 pytest tests (`tests/`), 20/20 Node-bridge E2E checks
+  (`scripts/e2e_smoke.py`), Ruff clean.
+- **CI:** `.github/workflows/ci.yml` runs Ruff, pytest, and bridge syntax checks.
+- **Production test:** `scripts/production_test.py` reached the real CodeSandbox API.
+  Auth, sandbox listing (`gl24xk`), profile creation, status, and error mapping passed.
+  VM start was blocked upstream by CodeSandbox:
+  `Your workspace has been frozen. Please upgrade or increase your spending limit.`
+  That is an account limit; unfreeze/upgrade and re-run.
+- **Sandbox ID gotcha:** the dashboard slug `fast-water-gl24xk` is not the API ID;
+  use `gl24xk`.
+- **Security fix:** production now rejects placeholder `SECRET_KEY` and
+  `BRIDGE_SHARED_SECRET` values (`change-me`, `dev-insecure`, `example-secret`).
+
+
 ---
 
 ## What Has Been Done (as of 2026-11-10)
@@ -92,8 +121,13 @@ sandbox-commander/
 ├── AGENT.md                      # Full MCP-style API guide
 ├── README.md                     # Setup + deployment instructions
 ├── Makefile                      # Build/test/dev targets
-├── scripts/                      # dev.sh, cleanup.py
-├── tests/                        # (empty — pytest suite ready)
+├── scripts/                      # dev.sh, cleanup.py, e2e_smoke.py, export_static.py, production_test.py
+├── tests/                        # 29 pytest tests + fake bridge fixture
+├── .github/workflows/ci.yml      # Ruff + pytest + Node syntax
+├── deploy/hosting/demo.js        # Static Firebase demo shim
+├── firebase.json / .firebaserc   # Firebase Hosting config
+├── dist/                         # Generated static demo (gitignored)
+├── screenshots/                  # Mobile + desktop browser audit captures
 ├── data/                         # SQLite database (on runtime)
 └── storage/                      # Uploaded artifact drops
 ```
@@ -125,18 +159,23 @@ sandbox-commander/
 - ⬜ Optional: integrate with existing infrastructure auth
 
 ### 4. Testing & CI
-- ⬜ Expand `tests/` suite with integration tests (mock bridge, temp SQLite)
-- ⬜ Add GitHub Actions CI pipeline (lint, test, type-check)
+- ✅ 29 pytest tests with temp SQLite + fake bridge
+- ✅ `scripts/e2e_smoke.py` against the real Node bridge in mock mode (20/20)
+- ✅ GitHub Actions CI: Ruff, pytest, Node syntax check
+- ✅ `scripts/production_test.py` for live CodeSandbox runs
 - ⬜ Add pre-commit hooks (ruff, black, pyupgrade)
+- ⬜ Add browser E2E to CI (Puppeteer/Playwright)
 
 ### 5. Feature Gaps (nice-to-have)
-- ⬜ **Docker** + `docker-compose.yml` for full-stack local dev
+- ⬜ **Docker** + `docker-compose.yml` for full-stack local dev (README no longer claims these exist)
 - ⬜ **Systemd** service files for bridge + FastAPI
 - ⬜ **Wiki** on GitHub for additional docs
 - ⬜ **Discussions** category for agent-community Q&A
 - ⬜ **Release pipeline** with Git tags and changelog
 
 ### 6. Known Limitations
+- Firebase Hosting is a static demo only: Spark/free tier cannot run Cloud Run, and no billing account is linked
+- CodeSandbox workspace is currently frozen upstream; real VM commands fail until it is unfrozen
 - SQLite does not scale to high-concurrency write patterns; consider PostgreSQL for multi-tenant production
 - No built-in user management beyond optional HTTP Basic auth
 - Bridge is a single point of failure — consider multiple bridge instances behind a load balancer
@@ -173,11 +212,10 @@ make dev    # or: bash scripts/dev.sh
 ---
 
 ## git / GitHub Status
-- ✅ Local repo initialized with `git init`
-- ✅ All 56 files committed (initial snapshot)
-- ✅ Private repo created on GitHub: `https://github.com/adittaya/sandbox-commander`
-- ✅ Local `main` branch pushed to `origin main`
-- ✅ `.gitignore` excludes `.venv/`, `*.db`, `*.db-shm`, `*.db-wal`, `data/*`, `storage/drops/*`, `bridge/node_modules/`
+- ✅ Local repo initialized with `git init`; original 2 commits on `main`
+- ✅ Remote configured: `https://github.com/adittaya/sandbox-commander`
+- ⬜ Current work (UI, tests, CI, Firebase demo, production test) is uncommitted
+- ✅ `.gitignore` excludes `.venv/`, `*.db*`, `data/*`, `storage/drops/*`, `bridge/node_modules/`, `dist/`
 
 ---
-*Memory context generated on 2026-11-10. Project status: all core features implemented, verified, and deployed to private GitHub repository.*
+*Memory context updated 2026-11-10. Core features implemented; static demo deployed to Firebase Hosting; real CodeSandbox run blocked by an upstream workspace freeze. Current changes are not yet committed.*

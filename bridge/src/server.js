@@ -253,7 +253,12 @@ let server;
 let shuttingDown = false;
 
 function start() {
-  if (!config.mock && config.sharedSecret === "dev-bridge-secret") {
+  const weakSecret =
+    !config.mock &&
+    (config.sharedSecret.length < 24 ||
+      config.sharedSecret === "dev-bridge-secret" ||
+      /change[-_]?me|example-secret/i.test(config.sharedSecret));
+  if (weakSecret) {
     console.error(
       "Refusing to start: set BRIDGE_SHARED_SECRET to a strong value (shared with FastAPI).",
     );

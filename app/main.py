@@ -23,6 +23,7 @@ from app.middleware import TrustedProxyHeadersMiddleware
 from app.routers import agent_files, api, dashboard, orchestrate
 from app.services.bridge import BridgeClient
 from app.services.files import cleanup_worker, mark_stale_tasks_interrupted
+from app.services.seed import seed_default_profile
 
 logging.basicConfig(
     level=logging.DEBUG if settings.debug else logging.INFO,
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.ensure_directories()
     settings.log_security_warnings()
     await init_db()
+    await seed_default_profile()
     stale = await mark_stale_tasks_interrupted()
     if stale:
         logger.warning("Marked %s interrupted task(s) as failed on startup.", stale)
@@ -213,7 +215,9 @@ async def validation_exception_handler(
         for error in exc.errors()
     ]
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=getattr(
+            status, "HTTP_422_UNPROCESSABLE_CONTENT", 422
+        ),
         content={
             "error": {
                 "code": "validation_error",

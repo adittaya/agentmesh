@@ -291,7 +291,7 @@ class BridgeClient:
             return await self._request(
                 "POST", f"/v1/{operation}", json=payload, timeout=timeout
             )
-        except SandboxSuspended as exc:
+        except SandboxSuspended:
             logger.info("Sandbox %s is suspended; resuming and retrying once.", sandbox_id)
             await self.resume(api_key, sandbox_id)
             try:

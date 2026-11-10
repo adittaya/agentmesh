@@ -22,18 +22,18 @@
 >
   <!-- Hero / control room -->
   <section class="grid items-stretch gap-4 lg:grid-cols-[1.4fr_1fr]">
-    <div class="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0a1119] shadow-panel">
+    <div class="relative overflow-hidden rounded-2xl border border-white/10 bg-[#0a0a0a] shadow-panel">
       <div class="hero-grid absolute inset-0" aria-hidden="true"></div>
       <div class="hero-glow absolute inset-0" aria-hidden="true"></div>
-      <div class="relative flex h-full flex-col justify-between p-6 sm:p-9">
+      <div class="relative flex h-full flex-col justify-between p-5 sm:p-9">
         <div>
-          <div class="inline-flex items-center gap-2 rounded-full border border-acid-400/20 bg-acid-400/[0.055] px-3 py-1.5">
-            <span class="live-ring"><span class="block h-1.5 w-1.5 rounded-full bg-acid-400"></span></span>
-            <span class="font-mono text-[9px] font-medium uppercase tracking-[0.2em] text-acid-300/90">MCP-style control plane</span>
+          <div class="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-3 py-1.5">
+            <span class="live-ring"><span class="block h-1.5 w-1.5 rounded-full bg-white"></span></span>
+            <span class="font-mono text-[9px] font-medium uppercase tracking-[0.2em] text-white/90">MCP-style control plane</span>
           </div>
-          <h1 class="mt-6 max-w-2xl font-display text-[2.35rem] font-semibold leading-[1.06] tracking-[-0.035em] text-white sm:text-5xl lg:text-[3.4rem]">
+          <h1 class="mt-5 max-w-2xl font-display text-[1.95rem] font-semibold leading-[1.08] tracking-[-0.035em] text-white min-[380px]:text-[2.35rem] sm:text-5xl lg:text-[3.4rem]">
             One command deck.<br>
-            <span class="bg-gradient-to-r from-acid-300 via-acid-400 to-cyan-300 bg-clip-text text-transparent">Every sandbox.</span>
+            <span class="text-neutral-400">Every sandbox.</span>
           </h1>
           <p class="mt-4 max-w-xl text-sm leading-7 text-slate-400 sm:text-[15px]">
             Route agent workloads into isolated CodeSandbox devboxes, watch them execute in real time, and hand large artifacts back as clean public links. No credentials in chat.
@@ -156,7 +156,7 @@
   </section>
 
   <!-- Fleet pulse -->
-  <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <section class="mt-4 grid grid-cols-1 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4">
     <div class="panel relative overflow-hidden p-4 sm:p-5">
       <div class="flex items-center justify-between">
         <span class="grid h-8 w-8 place-items-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-slate-400">{{ icon("server", "h-4 w-4") }}</span>
@@ -166,7 +166,7 @@
       <div class="mt-1 text-[11px] text-slate-500">sandbox profiles</div>
     </div>
     <div class="panel relative overflow-hidden p-4 sm:p-5">
-      <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-acid-400/40 to-transparent"></div>
+      <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent"></div>
       <div class="flex items-center justify-between">
         <span class="grid h-8 w-8 place-items-center rounded-xl border border-acid-400/15 bg-acid-400/[0.05] text-acid-400">{{ icon("activity", "h-4 w-4") }}</span>
         <span class="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.16em] text-acid-400/60"><span class="status-dot status-active"></span>Ready</span>
@@ -247,7 +247,7 @@
                 </div>
               </div>
 
-              <div class="flex shrink-0 items-center justify-end gap-1 border-t border-white/[0.05] pt-2 sm:border-0 sm:pt-0">
+              <div class="flex shrink-0 items-center justify-between gap-1 border-t border-white/[0.08] pt-3 sm:justify-end sm:border-0 sm:pt-0">
                 <form method="post" action="/dashboard/sandbox/{{ profile.id }}/refresh" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="icon-btn" title="Refresh status" aria-label="Refresh {{ profile.name }} status">{{ icon("refresh", "h-3.5 w-3.5") }}</button>
@@ -325,11 +325,11 @@
                 <p class="mt-0.5 text-[9px] text-slate-600">{{ item.record.size_bytes|filesizeformat }} · expires {{ item.record.expires_at|timeuntil }}</p>
               </div>
               <div class="flex shrink-0 items-center gap-0.5 opacity-70 transition group-hover:opacity-100">
-                <button type="button" class="icon-btn !h-7 !w-7 !min-h-7 !min-w-7 copy-trigger" title="Copy download link" aria-label="Copy download link" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ item.download_url }}">{{ icon("copy", "h-3 w-3") }}</button>
-                <a href="{{ item.download_url }}" target="_blank" rel="noreferrer" class="icon-btn !h-7 !w-7 !min-h-7 !min-w-7" title="Open download" aria-label="Open {{ item.record.original_name }}">{{ icon("external", "h-3 w-3") }}</a>
+                <button type="button" class="icon-btn !h-9 !w-9 !min-h-9 !min-w-9 copy-trigger" title="Copy download link" aria-label="Copy download link" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ item.download_url }}">{{ icon("copy", "h-3 w-3") }}</button>
+                <a href="{{ item.download_url }}" target="_blank" rel="noreferrer" class="icon-btn !h-9 !w-9 !min-h-9 !min-w-9" title="Open download" aria-label="Open {{ item.record.original_name }}">{{ icon("external", "h-3 w-3") }}</a>
                 <form method="post" action="/dashboard/files/{{ item.record.token }}/delete" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="icon-btn icon-btn-danger !h-7 !w-7 !min-h-7 !min-w-7" title="Delete file" aria-label="Delete {{ item.record.original_name }}">{{ icon("trash", "h-3 w-3") }}</button>
+                  <button type="submit" class="icon-btn icon-btn-danger !h-9 !w-9 !min-h-9 !min-w-9" title="Delete file" aria-label="Delete {{ item.record.original_name }}">{{ icon("trash", "h-3 w-3") }}</button>
                 </form>
               </div>
             </div>
@@ -404,7 +404,7 @@
         <div class="flex items-start gap-2.5">
           <span class="mt-0.5 text-red-300">{{ icon("alert", "h-4 w-4") }}</span>
           <div>
-            <h3 class="text-xs font-semibold text-red-200">{{ counts.error }} sandbox{% if counts.error != 1 %}es{% endif %} need attention</h3>
+            <h3 class="text-xs font-semibold text-red-200">{{ counts.error }} sandbox{% if counts.error != 1 %}es{% endif %} need{% if counts.error == 1 %}s{% endif %} attention</h3>
             <p class="mt-1 text-[10px] leading-relaxed text-red-200/60">Refresh status, check the CodeSandbox token, or wake the sandbox to retry.</p>
           </div>
         </div>
@@ -413,7 +413,8 @@
     </aside>
   </div>
 
-  <!-- Add sandbox modal -->
+  <!-- Add sandbox modal (teleported so it layers above the sticky header) -->
+  <template x-teleport="body">
   <div x-show="addOpen" x-cloak class="modal-backdrop" @click.self="addOpen = false" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
     <div class="modal-card" x-transition.opacity>
       <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-5">
@@ -453,8 +454,10 @@
       </form>
     </div>
   </div>
+  </template>
 
   <!-- Edit sandbox modal -->
+  <template x-teleport="body">
   <div x-show="editOpen" x-cloak class="modal-backdrop" @click.self="editOpen = false" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
     <div class="modal-card" x-transition.opacity>
       <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-5">
@@ -492,8 +495,10 @@
       </form>
     </div>
   </div>
+  </template>
 
   <!-- Delete confirmation -->
+  <template x-teleport="body">
   <div x-show="deleteOpen" x-cloak class="modal-backdrop" @click.self="deleteOpen = false" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
     <div class="modal-card !max-w-md" x-transition.opacity>
       <div class="px-6 py-6">
@@ -512,6 +517,7 @@
       </div>
     </div>
   </div>
+  </template>
 </div>
 {% endblock %}
 
