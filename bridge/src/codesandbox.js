@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import { CodeSandbox } from "@codesandbox/sdk";
+import { CodeSandbox, VMTier } from "@codesandbox/sdk";
 import { config } from "./config.js";
 import { isSuspendedError } from "./errors.js";
 
@@ -186,15 +186,37 @@ async function readOutputFile(client, filePath, maxBytes) {
   }
 }
 
-export async function createSandbox(apiKey) {
+const MACHINE_TIERS = new Map(
+  VMTier.All.map((tier) => [tier.name.toLowerCase(), tier]),
+);
+
+export function resolveMachineTier(value) {
+  if (value == null || value === "") return undefined;
+  const tier = MACHINE_TIERS.get(String(value).trim().toLowerCase());
+  if (!tier) {
+    throw new Error(
+      `Unknown machine tier '${value}'. Choose one of: ${VMTier.All.map((t) => t.name).join(", ")}.`,
+    );
+  }
+  return tier;
+}
+
+export async function createSandbox(apiKey, { vmTier } = {}) {
   const sdk = new CodeSandbox(apiKey);
+  const tier = resolveMachineTier(vmTier);
   const sandbox = await sdk.sandboxes.create({
     title: "Sandbox Commander",
+    privacy: "public-hosts",
+    ...(tier ? { vmTier: tier } : {}),
   });
   if (!sandbox || !sandbox.id) {
     throw new Error("CodeSandbox did not return a sandbox id.");
   }
-  return { sandbox_id: sandbox.id, bootup_type: sandbox.bootupType || "RUNNING" };
+  return {
+    sandbox_id: sandbox.id,
+    bootup_type: sandbox.bootupType || "RUNNING",
+    machine_tier: tier?.name || null,
+  };
 }
 
 export async function runCommand(

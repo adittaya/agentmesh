@@ -76,7 +76,9 @@ async def create_sandbox_profile(
     sandbox_id = (body.csb_sandbox_id or "").strip()
     if not sandbox_id:
         try:
-            created = await bridge.create_sandbox(body.csb_api_key)
+            created = await bridge.create_sandbox(
+                body.csb_api_key, vm_tier=body.vm_tier or "Micro"
+            )
             sandbox_id = str(created.get("sandbox_id") or "").strip()
         except Exception as exc:
             raise HTTPException(

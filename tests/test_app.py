@@ -71,6 +71,28 @@ def test_create_and_list_profile(client: TestClient) -> None:
     assert [item["id"] for item in listed] == [profile["id"]]
 
 
+def test_dashboard_create_auto_creates_sandbox_with_machine_tier(
+    client: TestClient, bridge
+) -> None:
+    response = client.post(
+        "/dashboard/sandbox",
+        data={
+            "name": "auto-box",
+            "csb_api_key": "key",
+            "vm_tier": "small",
+            "csrf_token": csrf_token(client),
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert bridge.calls[-1] == (
+        "create_sandbox",
+        {"api_key": "key", "vm_tier": "Small"},
+    )
+    profiles = client.get("/api/v1/sandboxes").json()["sandboxes"]
+    assert profiles[0]["sandbox_id"] == "csb-test-1"
+
+
 def test_dashboard_rejects_invalid_sandbox_id(client: TestClient) -> None:
     response = client.post(
         "/dashboard/sandbox",
@@ -298,6 +320,32 @@ def test_create_and_delete_profile_via_api(client: TestClient) -> None:
     deleted = client.delete(f"/api/v1/sandboxes/{body['id']}")
     assert deleted.status_code == 204
     assert client.get("/api/v1/sandboxes").json()["sandboxes"] == []
+
+
+def test_create_profile_via_api_auto_creates_with_machine_tier(
+    client: TestClient, bridge
+) -> None:
+    response = client.post(
+        "/api/v1/sandboxes",
+        json={"name": "api-auto", "csb_api_key": "key", "vm_tier": "medium"},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["sandbox_id"] == "csb-test-1"
+    assert bridge.calls[-1] == (
+        "create_sandbox",
+        {"api_key": "key", "vm_tier": "Medium"},
+    )
+
+
+def test_create_profile_via_api_rejects_invalid_machine_tier(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/v1/sandboxes",
+        json={"name": "bad-tier", "csb_api_key": "key", "vm_tier": "huge"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
 
 
 def test_create_profile_via_api_validates_sandbox_id(client: TestClient) -> None:

@@ -261,3 +261,17 @@ make dev    # or: bash scripts/dev.sh
 - Dashboard and `/api/v1/sandboxes` both support omitting `csb_sandbox_id`.
 - Bridge gained `POST /v1/sandboxes` and `createSandbox()` using `sdk.sandboxes.create()`.
 - All 37 tests pass.
+
+## Update (2026-11-10 — machine selection and creation diagnostics)
+
+- Sandbox creation now supports a CodeSandbox **VM tier**: Pico, Nano, Micro,
+  Small, Medium, Large, XLarge. Default is **Micro** (4 CPU / 8 GiB RAM).
+- Dashboard add/edit forms show the tier and its specs; the bridge passes
+  `vmTier` to `sdk.sandboxes.create()`.
+- `/api/v1/sandboxes` accepts optional `vm_tier` and normalises the value.
+- Creation failures now surface the real bridge error plus a hint to enable all
+  API-token scopes (including `sandbox:create`) and use a workspace token.
+- Command timeout limit raised from 900 s to 1800 s (30 min) to match the bridge.
+- Parallel orchestration already exists in `app/routers/orchestrate.py` and is
+  unchanged; auto-created profiles use it automatically.
+- 40 tests pass.

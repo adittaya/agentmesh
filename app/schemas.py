@@ -10,6 +10,16 @@ CommandMode = Literal["shell", "python"]
 FileEncoding = Literal["text", "base64"]
 ParallelAction = Literal["run", "fs_write", "fs_read", "specs"]
 
+MACHINE_TIERS = {
+    "pico": "Pico",
+    "nano": "Nano",
+    "micro": "Micro",
+    "small": "Small",
+    "medium": "Medium",
+    "large": "Large",
+    "xlarge": "XLarge",
+}
+
 
 class SandboxCreateRequest(BaseModel):
     """Create a sandbox profile without the dashboard."""
@@ -19,6 +29,11 @@ class SandboxCreateRequest(BaseModel):
         default=None, max_length=160, pattern=r"^[A-Za-z0-9._-]+$"
     )
     csb_api_key: str = Field(..., min_length=1, max_length=2000)
+    vm_tier: str | None = Field(
+        default=None,
+        max_length=20,
+        description="Machine size: pico, nano, micro, small, medium, large or xlarge. Default: micro.",
+    )
 
     @field_validator("name")
     @classmethod
@@ -28,6 +43,18 @@ class SandboxCreateRequest(BaseModel):
             raise ValueError("name must not be blank")
         return cleaned
 
+    @field_validator("vm_tier")
+    @classmethod
+    def _normalise_vm_tier(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        tier = MACHINE_TIERS.get(value.strip().lower())
+        if tier is None:
+            raise ValueError(
+                "vm_tier must be one of: pico, nano, micro, small, medium, large, xlarge"
+            )
+        return tier
+
 
 class RunCommandRequest(BaseModel):
     """Execute a shell or Python snippet inside a sandbox."""
@@ -36,7 +63,7 @@ class RunCommandRequest(BaseModel):
     mode: CommandMode = "shell"
     cwd: str | None = Field(default=None, max_length=4096)
     env: dict[str, str] = Field(default_factory=dict)
-    timeout_seconds: int = Field(default=120, ge=1, le=900)
+    timeout_seconds: int = Field(default=120, ge=1, le=1800)
     spec_tier: Optional[str] = Field(
         None, description="Spec tier: small | medium | large | xlarge. "
         "Omitted → auto-select highest available (minimum medium)."
@@ -95,7 +122,7 @@ class ParallelTask(BaseModel):
     mode: CommandMode = "shell"
     cwd: str | None = Field(default=None, max_length=4096)
     env: dict[str, str] = Field(default_factory=dict)
-    timeout_seconds: int = Field(default=120, ge=1, le=900)
+    timeout_seconds: int = Field(default=120, ge=1, le=1800)
     spec_tier: Optional[str] = Field(
         None, description="Spec tier: small | medium | large | xlarge. "
         "Omitted → auto-select highest available (minimum medium)."

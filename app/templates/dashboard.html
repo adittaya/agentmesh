@@ -99,9 +99,22 @@
             <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
           </div>
           <div class="field">
+            <label for="add-tier">Machine size</label>
+            <select id="add-tier" name="vm_tier" class="input">
+              <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
+              <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
+              <option value="Micro" selected>Micro — 4 CPU / 8 GiB RAM (default)</option>
+              <option value="Small">Small — 8 CPU / 16 GiB RAM</option>
+              <option value="Medium">Medium — 16 CPU / 32 GiB RAM</option>
+              <option value="Large">Large — 32 CPU / 64 GiB RAM</option>
+              <option value="XLarge">XLarge — 64 CPU / 128 GiB RAM</option>
+            </select>
+            <p class="hint">CodeSandbox selects the closest available machine for this size.</p>
+          </div>
+          <div class="field">
             <label for="add-key">CodeSandbox API token</label>
             <input id="add-key" name="csb_api_key" class="input mono" type="password" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
-            <p class="hint">Encrypted at rest. Never shown again after saving.</p>
+            <p class="hint">Needs all scopes, including <code>sandbox:create</code>. Encrypted at rest and never shown again.</p>
           </div>
           <button type="submit" class="btn btn-primary">{{ icon("plus", "icon icon-sm") }} Add sandbox</button>
         </form>
@@ -162,6 +175,19 @@
               <div class="field">
                 <label for="edit-key-{{ profile.id }}">Replace token (optional)</label>
                 <input id="edit-key-{{ profile.id }}" name="csb_api_key" class="input mono" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" spellcheck="false">
+                <p class="hint">Replacing the token creates a new sandbox with the machine size below.</p>
+              </div>
+              <div class="field">
+                <label for="edit-tier-{{ profile.id }}">New sandbox machine size</label>
+                <select id="edit-tier-{{ profile.id }}" name="vm_tier" class="input">
+                  <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
+                  <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
+                  <option value="Micro" selected>Micro — 4 CPU / 8 GiB RAM (default)</option>
+                  <option value="Small">Small — 8 CPU / 16 GiB RAM</option>
+                  <option value="Medium">Medium — 16 CPU / 32 GiB RAM</option>
+                  <option value="Large">Large — 32 CPU / 64 GiB RAM</option>
+                  <option value="XLarge">XLarge — 64 CPU / 128 GiB RAM</option>
+                </select>
               </div>
               <button type="submit" class="btn btn-primary btn-sm">{{ icon("check", "icon icon-sm") }} Save changes</button>
             </form>

@@ -155,7 +155,7 @@ Content-Type: application/json
 | `mode` | `shell` \| `python` | `shell` | Python mode writes a temp `.py` file and runs `python3` |
 | `cwd` | string | sandbox default | Must exist, otherwise exit code `96` |
 | `env` | object | `{}` | Up to 100 string variables |
-| `timeout_seconds` | integer | `120` | `1..900`; a timeout returns exit code `124` |
+| `timeout_seconds` | integer | `120` | `1..1800`; a timeout returns exit code `124` |
 
 Response:
 
@@ -500,7 +500,7 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
           "mode": { "type": "string", "enum": ["shell", "python"], "default": "shell" },
           "cwd": { "type": "string" },
           "env": { "type": "object", "additionalProperties": { "type": "string" } },
-          "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 900 }
+          "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 }
         },
         "additionalProperties": false
       }
@@ -620,7 +620,7 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
                 "mode": { "type": "string", "enum": ["shell", "python"] },
                 "cwd": { "type": "string" },
                 "env": { "type": "object", "additionalProperties": { "type": "string" } },
-                "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 900 },
+                "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 1800 },
                 "path": { "type": "string" },
                 "content": { "type": "string" },
                 "encoding": { "type": "string", "enum": ["text", "base64"] },
@@ -810,7 +810,7 @@ Begin by listing sandboxes, then use the smallest set of commands needed.
 | Upload size | 2 GiB (`MAX_UPLOAD_BYTES`) |
 | File retention | 1 day, 1 week, 1 month, or never (default 7 days via `FILE_TTL_DAYS`) |
 | Cleanup interval | 1 hour (`CLEANUP_INTERVAL_SECONDS`) |
-| Command timeout | 900 s (`timeout_seconds`) |
+| Command timeout | 1800 s (`timeout_seconds`) |
 | Read cap | 5,000,000 bytes |
 | Parallel tasks | 100 per request |
 | Parallel concurrency | 20 |

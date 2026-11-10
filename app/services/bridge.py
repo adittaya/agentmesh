@@ -171,12 +171,17 @@ class BridgeClient:
         )
         return await self._request("GET", "/health", timeout=timeout)
 
-    async def create_sandbox(self, api_key: str) -> dict[str, Any]:
+    async def create_sandbox(
+        self, api_key: str, vm_tier: str | None = None
+    ) -> dict[str, Any]:
         """Create a CodeSandbox sandbox from an API key and return its id."""
+        payload: dict[str, Any] = {"apiKey": api_key}
+        if vm_tier:
+            payload["vmTier"] = vm_tier
         return await self._request(
             "POST",
             "/v1/sandboxes",
-            json={"apiKey": api_key},
+            json=payload,
             timeout=httpx.Timeout(connect=5.0, read=120.0, write=30.0, pool=15.0),
         )
 

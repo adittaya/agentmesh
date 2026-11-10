@@ -116,9 +116,10 @@ app.post(
   "/v1/sandboxes",
   asyncHandler(async (req, res) => {
     const apiKey = requireString(req.body, "apiKey", { max: 2000 });
+    const vmTier = optionalString(req.body, "vmTier", { max: 40 });
     const result = config.mock
-      ? await mockCreateSandbox()
-      : await createSandbox(apiKey);
+      ? await mockCreateSandbox(vmTier)
+      : await createSandbox(apiKey, { vmTier });
     res.json({ ok: true, ...result });
   }),
 );

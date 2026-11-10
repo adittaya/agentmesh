@@ -17,6 +17,7 @@ from app.config import BASE_DIR, settings
 from app.database import get_db
 from app.exceptions import AppError
 from app.models import AgentFile, SandboxProfile, TaskRun, utcnow
+from app.schemas import MACHINE_TIERS
 from app.security import (
     CredentialError,
     decrypt_secret,
@@ -190,11 +191,13 @@ async def create_sandbox(
     csb_api_key: Annotated[str, Form()],
     csrf_token: Annotated[str, Form()],
     csb_sandbox_id: Annotated[str, Form()] = "",
+    vm_tier: Annotated[str, Form()] = "Micro",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     clean_name = " ".join(name.split()).strip()
     clean_sandbox_id = csb_sandbox_id.strip()
     api_key = csb_api_key.strip()
+    machine_tier = MACHINE_TIERS.get((vm_tier or "micro").strip().lower())
 
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
@@ -202,14 +205,24 @@ async def create_sandbox(
     if not api_key:
         flash(request, "A CodeSandbox API token is required.", "error")
         return _redirect("/")
+    if not machine_tier:
+        flash(request, "Choose a valid machine size for the sandbox.", "error")
+        return _redirect("/")
 
     if not clean_sandbox_id:
         try:
-            created = await bridge.create_sandbox(api_key)
+            created = await bridge.create_sandbox(api_key, vm_tier=machine_tier)
             clean_sandbox_id = str(created.get("sandbox_id") or "").strip()
         except Exception as exc:
             logger.exception("Could not create a CodeSandbox sandbox")
-            flash(request, "Could not create a CodeSandbox sandbox from that API key.", "error")
+            detail = str(exc).strip()[:400]
+            flash(
+                request,
+                "Could not create a CodeSandbox sandbox from that API key. "
+                f"{detail} Check that the token has all scopes (including sandbox:create) "
+                "and belongs to a CodeSandbox workspace.",
+                "error",
+            )
             return _redirect("/")
     if not SANDBOX_ID_RE.match(clean_sandbox_id):
         flash(
@@ -241,6 +254,7 @@ async def edit_sandbox(
     csrf_token: Annotated[str, Form()],
     csb_sandbox_id: Annotated[str, Form()] = "",
     csb_api_key: Annotated[str, Form()] = "",
+    vm_tier: Annotated[str, Form()] = "Micro",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     profile = await db.get(SandboxProfile, profile_id)
@@ -251,6 +265,7 @@ async def edit_sandbox(
     clean_name = " ".join(name.split()).strip()
     clean_sandbox_id = csb_sandbox_id.strip()
     api_key = csb_api_key.strip()
+    machine_tier = MACHINE_TIERS.get((vm_tier or "micro").strip().lower(), "Micro")
 
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
@@ -259,11 +274,18 @@ async def edit_sandbox(
     if not clean_sandbox_id:
         if api_key:
             try:
-                created = await bridge.create_sandbox(api_key)
+                created = await bridge.create_sandbox(api_key, vm_tier=machine_tier)
                 clean_sandbox_id = str(created.get("sandbox_id") or "").strip()
-            except Exception:
+            except Exception as exc:
                 logger.exception("Could not create a CodeSandbox sandbox")
-                flash(request, "Could not create a CodeSandbox sandbox from that API key.", "error")
+                detail = str(exc).strip()[:400]
+                flash(
+                    request,
+                    "Could not create a CodeSandbox sandbox from that API key. "
+                    f"{detail} Check that the token has all scopes (including sandbox:create) "
+                    "and belongs to a CodeSandbox workspace.",
+                    "error",
+                )
                 return _redirect("/")
         else:
             clean_sandbox_id = profile.csb_sandbox_id
