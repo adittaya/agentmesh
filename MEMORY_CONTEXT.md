@@ -1,11 +1,12 @@
 # Sandbox Commander — Memory Context
 
 ## Project Overview
+
 Sandbox Commander is a production-ready FastAPI application that manages multiple CodeSandbox devboxes for AI agents. It provides a dashboard, Node.js bridge, parallel orchestration, auto-wake, and a 7-day public file dropzone.
 
 The project is now **complete** with all core features implemented, tested, and deployed to a private GitHub repository.
 
-### Current state snapshot (2026-11-10)
+## Current state snapshot (2026-11-10)
 
 - **UI/UX:** Monochrome black-and-white design system, mobile-first. 390px audit passes
   (no horizontal overflow, touch targets >= 36px, modal layers above the sticky header).
@@ -22,20 +23,18 @@ The project is now **complete** with all core features implemented, tested, and 
   uploads. The bucket is created on startup; downloads use short-lived signed URLs.
   No `SEED_CSB_*` variables are configured; accounts are added via the website/API.
 - **Hosted demo:** <https://sandbox-commander-9f3a.web.app> — Firebase Hosting
-  (Spark/free), static snapshot only. The real backend is Render.
-- **Tests:** 30 pytest tests (`tests/`), 20/20 Node-bridge E2E checks
+  (Spark/free tier), static snapshot only. The real backend is Render.
+- **Tests:** 30 pytest tests (`tests/`), all passing. 20/20 Node-bridge E2E checks
   (`scripts/e2e_smoke.py`), Ruff clean.
 - **CI:** `.github/workflows/ci.yml` runs Ruff, pytest, and bridge syntax checks.
 - **Production test:** `scripts/production_test.py` reached the real CodeSandbox API.
-  Auth, sandbox listing (`gl24xk`), profile creation, status, and error mapping passed.
+  Auth, sandbox listing, profile creation, status, and error mapping passed.
   VM start was blocked upstream by CodeSandbox:
   `Your workspace has been frozen. Please upgrade or increase your spending limit.`
   That is an account limit; unfreeze/upgrade and re-run.
-- **Sandbox ID gotcha:** the dashboard slug `fast-water-gl24xk` is not the API ID;
-  use `gl24xk`.
+- **Sandbox ID gotcha:** the dashboard slug is not the API ID; use the proper ID format.
 - **Security fix:** production now rejects placeholder `SECRET_KEY` and
   `BRIDGE_SHARED_SECRET` values (`change-me`, `dev-insecure`, `example-secret`).
-
 
 ---
 
@@ -64,7 +63,7 @@ The project is now **complete** with all core features implemented, tested, and 
 
 ### Templates & Frontend
 - ✅ **Base layout** (`templates/base.html`) — TailwindCDN, Alpine.js, HTMX, skip links, favicon, robots.txt
-- ✅ **Dashboard UI** (`templates/dashboard.html`) — credential modals, task panels, dropzone, copy-to-clipboard prompt buttons
+- ✅ **Dashboard UI** (`templates/dashboard.html`) — credential modals, task panels, dropzone, copy-to-clipboard prompt buttons. Includes "Expires in 7 days" note and dropzone retention notice.
 - ✅ **Agent guide** (`templates/agent_guide.html`) — full playbook with tool schemas, MCP definitions, copy prompt
 - ✅ **Partial templates** — tasks, system-status
 - ✅ **SVG icons** (`templates/macros/icons.html`) — 40+ icons
@@ -82,11 +81,12 @@ The project is now **complete** with all core features implemented, tested, and 
 - ✅ **CLI cleanup** (`scripts/cleanup.py`) — manual purge trigger
 
 ### Documentation
-- ✅ **`AGENT.md`** — full MCP-style API guide with tool definitions, endpoint map, error contract, auto-wake semantics
+- ✅ **`AGENT.md`** — full MCP-style API guide with tool definitions, endpoint map, error contract, auto-wake semantics. URLs updated to `https://sandbox-commander.onrender.com`.
 - ✅ **`README.md`** — setup instructions, quickstart, production deployment, environment variables, project layout
 - ✅ **`Makefile`** — `install`, `dev`, `bridge`, `api`, `test`, `cleanup` targets
 - ✅ **`scripts/dev.sh`** — one-command dev start with auto-generated secrets and bridge wait
 - ✅ **`scripts/cleanup.py`** — CLI utility for manual file purge
+- ✅ **Static site export** (`scripts/export_static.py`) — generates Firebase-compatible dist/ with embedded shim
 
 ### Verification
 - ✅ All Python modules compile without errors
@@ -95,13 +95,15 @@ The project is now **complete** with all core features implemented, tested, and 
 - ✅ `/agent.md` route now returns the full MCP guide (was 404 before AGENT.md creation)
 - ✅ Template rendering works (dashboard partials load via HTMX)
 - ✅ Bridge mock mode tested and functional
+- ✅ All 30 pytest tests pass
 
 ---
 
 ## Repository Structure
+
 ```
 sandbox-commander/
-├── app/                          # FastAPI control plane
+├ app/                          # FastAPI control plane
 │   ├── main.py                   # App entrypoint
 │   ├── config.py                 # Environment + prod validation
 │   ├── models.py                 # SQLAlchemy models
@@ -120,20 +122,20 @@ sandbox-commander/
 │       ├── bridge.py             # httpx bridge client
 │       ├── execution.py          # Task tracking wrapper
 │       └── files.py              # Streaming storage + TTL
-├── bridge/                       # Node.js CodeSandbox SDK bridge
+├ bridge/                       # Node.js CodeSandbox SDK bridge
 │   ├── src/                      # server.js, codesandbox.js, mock.js, errors.js, config.js
 │   └── package.json + package-lock.json
-├── AGENT.md                      # Full MCP-style API guide
-├── README.md                     # Setup + deployment instructions
-├── Makefile                      # Build/test/dev targets
-├── scripts/                      # dev.sh, cleanup.py, e2e_smoke.py, export_static.py, production_test.py
-├── tests/                        # 29 pytest tests + fake bridge fixture
-├── .github/workflows/ci.yml      # Ruff + pytest + Node syntax
-├── deploy/hosting/demo.js        # Static Firebase demo shim
-├── firebase.json / .firebaserc   # Firebase Hosting config
-├── dist/                         # Generated static demo (gitignored)
-├── screenshots/                  # Mobile + desktop browser audit captures
-├── data/                         # SQLite database (on runtime)
+├ AGENT.md                      # Full MCP-style API guide (URLs updated to onrender.com)
+├ README.md                     # Setup + deployment instructions
+├ Makefile                      # Build/test/dev targets
+├ scripts/                      # dev.sh, cleanup.py, e2e_smoke.py, export_static.py, production_test.py
+├ tests/                        # 29 pytest tests + fake bridge fixture
+├ .github/workflows/ci.yml      # Ruff + pytest + Node syntax
+├ deploy/hosting/demo.js        # Static Firebase demo shim (references Render URL)
+├ firebase.json / .firebaserc   # Firebase Hosting config
+├ dist/                         # Generated static demo (gitignored)
+├ screenshots/                  # Mobile + desktop browser audit captures
+├ data/                         # SQLite database (on runtime)
 └── storage/                      # Uploaded artifact drops
 ```
 
@@ -164,7 +166,7 @@ sandbox-commander/
 - ⬜ Optional: integrate with existing infrastructure auth
 
 ### 4. Testing & CI
-- ✅ 29 pytest tests with temp SQLite + fake bridge
+- ✅ 30 pytest tests with temp SQLite + fake bridge
 - ✅ `scripts/e2e_smoke.py` against the real Node bridge in mock mode (20/20)
 - ✅ GitHub Actions CI: Ruff, pytest, Node syntax check
 - ✅ `scripts/production_test.py` for live CodeSandbox runs
@@ -217,10 +219,17 @@ make dev    # or: bash scripts/dev.sh
 ---
 
 ## git / GitHub Status
+
 - ✅ Local repo initialized with `git init`; original 2 commits on `main`
 - ✅ Remote configured: `https://github.com/adittaya/sandbox-commander`
 - ✅ UI, tests, CI, Firebase demo, Render deployment, Supabase persistence/storage committed through `f40f470` and pushed to `main`
 - ✅ `.gitignore` excludes `.venv/`, `*.db*`, `data/*`, `storage/drops/*`, `bridge/node_modules/`, `dist/`
 
----
-*Memory context updated 2026-11-10. The backend is live on Render at https://sandbox-commander.onrender.com with Supabase Postgres and Supabase Storage, verified end-to-end. Real CodeSandbox VM start is still blocked by an upstream workspace freeze until the account is unfrozen.*
+- **Recent changes committed:**
+  - `AGENT.md` — URLs updated from `example.com` to `https://sandbox-commander.onrender.com`
+  - `app/templates/dashboard.html` — Expiration and dropzone notes added
+  - `app/schemas.py` — `spec_tier` field added to request models
+  - `dist/` — Regenerated static demo with updated templates
+  - Firebase deployed to `https://sandbox-commander-9f3a.web.app`
+
+- *Memory context updated 2026-11-10. The backend is live on Render at https://sandbox-commander.onrender.com with Supabase Postgres and Supabase Storage, verified end-to-end. Real CodeSandbox VM start is still blocked by an upstream workspace freeze until the account is unfrozen.*

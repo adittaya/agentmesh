@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -35,7 +35,10 @@ class RunCommandRequest(BaseModel):
     cwd: str | None = Field(default=None, max_length=4096)
     env: dict[str, str] = Field(default_factory=dict)
     timeout_seconds: int = Field(default=120, ge=1, le=900)
-
+    spec_tier: Optional[str] = Field(
+        None, description="Spec tier: small | medium | large | xlarge. "
+        "Omitted → auto-select highest available (minimum medium)."
+    )
     @field_validator("env")
     @classmethod
     def _validate_env(cls, value: dict[str, str]) -> dict[str, str]:
@@ -91,6 +94,10 @@ class ParallelTask(BaseModel):
     cwd: str | None = Field(default=None, max_length=4096)
     env: dict[str, str] = Field(default_factory=dict)
     timeout_seconds: int = Field(default=120, ge=1, le=900)
+    spec_tier: Optional[str] = Field(
+        None, description="Spec tier: small | medium | large | xlarge. "
+        "Omitted → auto-select highest available (minimum medium)."
+    )
     path: str | None = Field(default=None, max_length=4096)
     content: str | None = Field(default=None, max_length=25_000_000)
     encoding: FileEncoding = "text"

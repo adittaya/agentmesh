@@ -20,7 +20,7 @@ The control plane owns the CodeSandbox API keys. Agents never see them. Agents o
 
 | Item | Value |
 | --- | --- |
-| Base URL | `https://sandbox-commander.example.com` (your deployment) |
+| Base URL | `https://sandbox-commander.onrender.com` (your deployment) |
 | Auth | `Authorization: Bearer <CONTROL_API_TOKEN>` |
 | Alternate auth | `X-API-Key: <CONTROL_API_TOKEN>` |
 | Content type | `application/json` for JSON endpoints |
@@ -377,7 +377,7 @@ curl -s -X POST "$SC_BASE/api/v1/agent/upload" \
 {
   "ok": true,
   "token": "qS8...unguessable...",
-  "download_url": "https://sandbox-commander.example.com/api/v1/agent/download/qS8...",
+  "download_url": "https://sandbox-commander.onrender.com/api/v1/agent/download/qS8...",
   "filename": "output.zip",
   "size_bytes": 4821934,
   "sha256": "2f...",
