@@ -1,4 +1,4 @@
-"""Agent File Dropzone: tokenized public uploads with a 7-day TTL."""
+"""Agent File Dropzone: tokenized public uploads with configurable retention."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Form,
     HTTPException,
     Path,
     Query,
@@ -33,9 +34,10 @@ from app.services.files import (
     create_download_url,
     delete_agent_file,
     delete_stored_file,
+    expires_in_days,
     make_stored_name,
     make_token,
-    new_expiry,
+    resolve_file_expiry,
     safe_content_type,
     safe_original_name,
     storage_path,
@@ -57,13 +59,18 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
 async def upload_agent_file(
     request: Request,
     db: DbDep,
-    file: UploadFile = File(..., description="File to retain for up to 7 days"),
+    file: UploadFile = File(..., description="File to retain"),
+    expires_in: str = Form(
+        default="7d",
+        description="Retention: 1d, 7d, 30d, or never",
+    ),
 ) -> AgentUploadResponse:
     """Stream a file to disk and return an unguessable public download link.
 
     The upload is written to a temporary file first and atomically moved into
-    place, so partial files are never downloadable. The 2 GiB default cap is
-    enforced while streaming, not from a trusted Content-Length header.
+    place, so partial files are never downloadable. The size cap is enforced
+    while streaming, not from a trusted Content-Length header. Retention is
+    selected with ``expires_in`` (1d, 7d, 30d, or never).
     """
 
     content_length = request.headers.get("content-length")
@@ -75,6 +82,14 @@ async def upload_agent_file(
                 )
         except ValueError:
             pass
+
+    try:
+        expires_at = resolve_file_expiry(expires_in, default_days=settings.file_ttl_days)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
     original_name = safe_original_name(file.filename)
     token = make_token()
@@ -100,7 +115,7 @@ async def upload_agent_file(
         content_type=content_type,
         size_bytes=size_bytes,
         sha256=sha256,
-        expires_at=new_expiry(),
+        expires_at=expires_at,
     )
     db.add(record)
     try:
@@ -117,7 +132,7 @@ async def upload_agent_file(
         size_bytes=size_bytes,
         sha256=sha256,
         expires_at=iso_utc(record.expires_at) or "",
-        expires_in_days=settings.file_ttl_days,
+        expires_in_days=expires_in_days(record.expires_at),
     )
 
 
@@ -131,7 +146,7 @@ def _file_public(record: AgentFile, request: Request) -> AgentFilePublic:
         sha256=record.sha256,
         created_at=iso_utc(record.created_at) or "",
         expires_at=iso_utc(record.expires_at) or "",
-        expires_in_days=settings.file_ttl_days,
+        expires_in_days=expires_in_days(record.expires_at),
         download_count=record.download_count,
     )
 

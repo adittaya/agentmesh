@@ -75,7 +75,7 @@ app = FastAPI(
     title="Sandbox Commander",
     description=(
         "A multi-tenant CodeSandbox control plane for AI agents. "
-        "MCP-style REST tools, auto-wake, parallel orchestration and a 7-day file dropzone."
+        "MCP-style REST tools, auto-wake, parallel orchestration and a configurable-retention file dropzone."
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -119,10 +119,9 @@ async def security_headers(request: Request, call_next: Any) -> Any:
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
-        "https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com data:; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "font-src 'self'; "
         "img-src 'self' data:; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
@@ -131,7 +130,15 @@ async def security_headers(request: Request, call_next: Any) -> Any:
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     path = request.url.path
-    if path == "/" or path.startswith("/dashboard") or path.startswith("/agent-guide"):
+    if (
+        path == "/"
+        or path.startswith("/dashboard")
+        or path.startswith("/agent-guide")
+        or path.startswith("/keys")
+        or path.startswith("/mcp")
+        or path.startswith("/files")
+        or path.startswith("/agent.md")
+    ):
         response.headers["Cache-Control"] = "no-store"
     return response
 

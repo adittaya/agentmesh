@@ -204,7 +204,7 @@ class AgentUploadResponse(BaseModel):
     size_bytes: int
     sha256: str
     expires_at: str
-    expires_in_days: int
+    expires_in_days: int | None = None
 
 
 class AgentFilePublic(BaseModel):
@@ -216,7 +216,7 @@ class AgentFilePublic(BaseModel):
     sha256: str
     created_at: str
     expires_at: str
-    expires_in_days: int
+    expires_in_days: int | None = None
     download_count: int
 
 

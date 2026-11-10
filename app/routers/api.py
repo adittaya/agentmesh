@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
-from app.models import SandboxProfile, TaskRun, utcnow
+from app.models import SandboxProfile, utcnow
 from app.schemas import (
     FsReadRequest,
     FsReadResponse,
@@ -55,61 +55,6 @@ async def list_sandboxes(db: DbDep) -> SandboxListResponse:
     for profile in profiles:
         items.append(SandboxPublic(**await profile_public_dict(db, profile)))
     return SandboxListResponse(sandboxes=items)
-
-    @router.post(
-        "/run-with-key",
-        response_model=RunCommandResponse,
-        status_code=status.HTTP_200_OK,
-    )
-    async def run_command_with_key(
-        body: RunCommandRequest,
-        db: DbDep,
-        bridge: BridgeDep,
-    ) -> RunCommandResponse:
-        """Run a command inside a sandbox created from a CodeSandbox API key.
-
-        The CodeSandbox SDK will create a new sandbox using the supplied API key,
-        execute the command, and return the result.
-
-        This endpoint does not require a pre-created profile or sandbox ID.
-        The key is used once and then discarded (the sandbox is short‑lived).
-        """
-        from fastapi import HTTPException
-        if not body.api_key:
-            raise HTTPException(status_code=400, detail="api_key is required")
-
-        # Use the bridge to run the command with the API key.
-        result = await bridge.run(
-            api_key=body.api_key,
-            sandbox_id="",  # empty → create new sandbox
-            command=body.command,
-            cwd=body.cwd,
-        )
-
-        # Persist a tiny task record for the dashboard (optional).
-        task = TaskRun(
-            status="success" if result["exit_code"] == 0 else "error",
-            exit_code=result.get("exit_code"),
-            stdout=result.get("stdout"),
-            stderr=result.get("stderr"),
-            duration_ms=result.get("duration_ms"),
-            sandbox_profile_id=None,
-        )
-        db.add(task)
-        try:
-            await db.commit()
-            await db.refresh(task)
-        except Exception:
-            await db.rollback()
-
-        return RunCommandResponse(
-            stdout=result.get("stdout", ""),
-            stderr=result.get("stderr", ""),
-            exit_code=result.get("exit_code", 1),
-            duration_ms=result.get("duration_ms"),
-            task_id=task.id,
-        )
-
 
 
 @router.post(

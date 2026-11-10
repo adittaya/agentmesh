@@ -2,20 +2,22 @@
 
 ## Project Overview
 
-Sandbox Commander is a production-ready FastAPI application that manages multiple CodeSandbox devboxes for AI agents. It provides a dashboard, Node.js bridge, parallel orchestration, auto-wake, and a 7-day public file dropzone.
+Sandbox Commander is a production-ready FastAPI application that manages multiple CodeSandbox devboxes for AI agents. It provides a mobile-first dashboard, Node.js bridge, parallel orchestration, auto-wake, generated API keys, tokenized MCP manifests, and a configurable-retention public file dropzone.
 
 The project is now **complete** with all core features implemented, tested, and deployed to a private GitHub repository.
 
 ## Current state snapshot (2026-11-10)
 
-- **UI/UX:** Monochrome black-and-white design system, mobile-first. 390px audit passes
-  (no horizontal overflow, touch targets >= 36px, modal layers above the sticky header).
-  Screenshots live in `screenshots/`.
+- **UI/UX:** Mobile-first dark app shell with bottom navigation, local CSS/JS, and no
+  Tailwind/HTMX/Alpine CDN dependency. Includes `/keys`, `/mcp`, `/files`, and
+  `/agent-guide` screens. Screenshots in `screenshots/` may predate the rebuild; a fresh
+  390px visual audit has not been run since the new shell landed.
 - **Permanent HTTPS (no billing):** Live at <https://sandbox-commander.onrender.com>.
   Render free Docker blueprint (`render.yaml` + `Dockerfile`) runs FastAPI and the
   Node bridge in one container. No card required; sleeps after 15 min idle.
-  Verified live: health, Supabase DB, profile create/list/delete, upload/download/delete,
-  and key-only sandbox execution via `POST /run-with-key` without profile IDs.
+  Previously verified live: health, Supabase DB, profile create/list/delete, and
+  upload/download/delete. The new API-key, MCP, and mobile UI work is verified locally
+  only; it has not been redeployed.
 - **Local HTTPS fallback:** `make https` uses a Cloudflare quick tunnel; requires the
   laptop to stay on. Verified create/run/specs/delete over the public URL.
 - **Persistence:** Supabase Postgres via the IPv4 session pooler (`DATABASE_URL`,
@@ -24,7 +26,7 @@ The project is now **complete** with all core features implemented, tested, and 
   No `SEED_CSB_*` variables are configured; accounts are added via the website/API.
 - **Hosted demo:** <https://sandbox-commander-9f3a.web.app> — Firebase Hosting
   (Spark/free tier), static snapshot only. The real backend is Render.
-- **Tests:** 30 pytest tests (`tests/`), all passing. 20/20 Node-bridge E2E checks
+- **Tests:** 37 pytest tests (`tests/`), all passing. 20/20 Node-bridge E2E checks
   (`scripts/e2e_smoke.py`), Ruff clean.
 - **CI:** `.github/workflows/ci.yml` runs Ruff, pytest, and bridge syntax checks.
 - **Production test:** `scripts/production_test.py` reached the real CodeSandbox API.
@@ -43,16 +45,18 @@ The project is now **complete** with all core features implemented, tested, and 
 ### Core Application
 - ✅ **FastAPI app** (`app/main.py`) — lifespan, middleware, health checks, exception handlers, router registration
 - ✅ **Configuration** (`app/config.py`) — environment settings, production validation, security warnings, trusted proxy handling
-- ✅ **SQLAlchemy models** (`app/models.py`) — `SandboxProfile`, `AgentFile`, `TaskRun` with async support and WAL mode
+- ✅ **SQLAlchemy models** (`app/models.py`) — `SandboxProfile`, `AgentFile`, `ApiKey`, `TaskRun` with async support and WAL mode
 - ✅ **Async SQLite engine** (`app/database.py`) — connection pooling, WAL pragmas, session management
 
 ### API Routes
 - ✅ **Sandbox execution API** (`app/routers/api.py`) — run/fs/write/fs/read/specs/status/resume/hibernate endpoints
-- ✅ **`POST /run-with-key`** — run a command in a sandbox created from a CodeSandbox API key;
-  no profile ID required; sandbox is short-lived; auto-selects at least ``medium`` specs
+- ✅ **Generated API keys** — dashboard-created keys with 1d/7d/30d/never expiry,
+  SHA-256 auth, encrypted URL recovery, and revocation (`app/services/api_keys.py`)
+- ✅ **Tokenized `/agent.md`** — generated MCP manifest URL embeds the key; invalid,
+  expired, or revoked tokens return 401
 - ✅ **Parallel orchestration** (`app/routers/orchestrate.py`) — `asyncio.gather` with round-robin/least-loaded scheduling
-- ✅ **Agent file dropzone** (`app/routers/agent_files.py`) — streamed upload, tokenized public download, 7-day TTL, lazy expiry
-- ✅ **Dashboard CRUD** (`app/routers/dashboard.py`) — add/edit/delete sandboxes, HTMX partials, agent guide, `/agent.md` route
+- ✅ **Agent file dropzone** (`app/routers/agent_files.py`) — streamed upload, tokenized public download, 1d/7d/30d/never retention, lazy expiry
+- ✅ **Dashboard** (`app/routers/dashboard.py`) — add/edit/delete sandboxes, live polling partials, keys, MCP URL generation, file upload, agent guide, `/agent.md` route
 - ✅ **Agent prompt** (`app/agent_prompt.py`) — full copy-paste system prompt with tool definitions
 
 ### Bridge (Node.js)
@@ -62,26 +66,29 @@ The project is now **complete** with all core features implemented, tested, and 
 - ✅ **Error classification** (`bridge/src/errors.js`) — sandbox_suspended, codesandbox_auth_failed, file_not_found, bridge_unavailable
 
 ### Templates & Frontend
-- ✅ **Base layout** (`templates/base.html`) — TailwindCDN, Alpine.js, HTMX, skip links, favicon, robots.txt
-- ✅ **Dashboard UI** (`templates/dashboard.html`) — credential modals, task panels, dropzone, copy-to-clipboard prompt buttons. Includes "Expires in 7 days" note and dropzone retention notice.
+- ✅ **Base layout** (`templates/base.html`) — mobile app shell, desktop nav, bottom nav, toasts, skip link, local CSS/JS, no CDN
+- ✅ **Dashboard UI** (`templates/dashboard.html`) — fleet cards, quick actions, system status, live task stream, add/edit/delete panels
+- ✅ **Keys UI** (`templates/keys.html`) — create, copy, expire, and revoke API keys
+- ✅ **MCP UI** (`templates/mcp.html`) — create a tokenized URL or rebuild one from an existing token
+- ✅ **Files UI** (`templates/files.html`) — upload, choose retention, copy link or `curl` command
 - ✅ **Agent guide** (`templates/agent_guide.html`) — full playbook with tool schemas, MCP definitions, copy prompt
 - ✅ **Partial templates** — tasks, system-status
-- ✅ **SVG icons** (`templates/macros/icons.html`) — 40+ icons
-- ✅ **Static assets** — CSS (`static/css/app.css`), JS (`static/js/app.js`), favicon
+- ✅ **SVG icons** (`templates/macros/icons.html`) — reusable icon set
+- ✅ **Static assets** — CSS (`static/css/app.css`), dependency-free JS (`static/js/app.js`), favicon
 
 ### Security & Operations
 - ✅ **Fernet encryption** of CodeSandbox API keys (`app/security.py`)
-- ✅ **Optional bearer auth** for agent API (`app/security.py` — `require_api_token`)
+- ✅ **Bearer auth** for agent API — static `CONTROL_API_TOKEN` or a generated, non-revoked, non-expired DB key (`app/security.py` — `require_api_token`)
 - ✅ **Optional dashboard Basic auth** (`app/security.py` — `require_dashboard_auth`)
 - ✅ **CSRF protection** with tokens (`app/security.py`)
 - ✅ **Trusted proxy middleware** (`app/middleware.py`) — X-Forwarded-Proto/Host/For handling
-- ✅ **Security headers** — CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy
+- ✅ **Security headers** — strict same-origin CSP, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, HSTS when HTTPS
 - ✅ **Production validation** — strong SECRET_KEY, CONTROL_API_TOKEN, BRIDGE_SHARED_SECRET required
-- ✅ **Cleanup worker** — hourly purge of expired artifacts (7-day TTL)
+- ✅ **Cleanup worker** — hourly purge of expired artifacts (configurable 1d/7d/30d/never retention)
 - ✅ **CLI cleanup** (`scripts/cleanup.py`) — manual purge trigger
 
 ### Documentation
-- ✅ **`AGENT.md`** — full MCP-style API guide with tool definitions, endpoint map, error contract, auto-wake semantics. URLs updated to `https://sandbox-commander.onrender.com`.
+- ✅ **`AGENT.md`** — full MCP-style API guide with tool definitions, endpoint map, error contract, auto-wake semantics, configurable upload retention, and dynamic `{BASE_URL}` placeholders.
 - ✅ **`README.md`** — setup instructions, quickstart, production deployment, environment variables, project layout
 - ✅ **`Makefile`** — `install`, `dev`, `bridge`, `api`, `test`, `cleanup` targets
 - ✅ **`scripts/dev.sh`** — one-command dev start with auto-generated secrets and bridge wait
@@ -91,11 +98,11 @@ The project is now **complete** with all core features implemented, tested, and 
 ### Verification
 - ✅ All Python modules compile without errors
 - ✅ `node --check` passes on all bridge source files
-- ✅ Dashboard renders correctly with TestClient (200 OK on `/`, `/agent-guide`, `/agent.md`, `/docs`, `/healthz`)
-- ✅ `/agent.md` route now returns the full MCP guide (was 404 before AGENT.md creation)
-- ✅ Template rendering works (dashboard partials load via HTMX)
+- ✅ Dashboard, keys, MCP, files, and guide render correctly with TestClient
+- ✅ `/agent.md` returns the full guide and embeds valid generated tokens; bad tokens return 401
+- ✅ Dashboard partials poll via same-origin `fetch` (no HTMX dependency)
 - ✅ Bridge mock mode tested and functional
-- ✅ All 30 pytest tests pass
+- ✅ All 37 pytest tests pass
 
 ---
 
@@ -119,17 +126,18 @@ sandbox-commander/
 │   │   ├── agent_files.py        # Upload/list/delete
 │   │   └── dashboard.py          # Human UI + CRUD
 │   └── services/                 # Business logic
+│       ├── api_keys.py           # Key generation, expiry, revocation, MCP URLs
 │       ├── bridge.py             # httpx bridge client
 │       ├── execution.py          # Task tracking wrapper
-│       └── files.py              # Streaming storage + TTL
+│       └── files.py              # Streaming storage + expiry
 ├ bridge/                       # Node.js CodeSandbox SDK bridge
 │   ├── src/                      # server.js, codesandbox.js, mock.js, errors.js, config.js
 │   └── package.json + package-lock.json
-├ AGENT.md                      # Full MCP-style API guide (URLs updated to onrender.com)
+├ AGENT.md                      # Full MCP-style API guide (dynamic BASE_URL placeholders)
 ├ README.md                     # Setup + deployment instructions
 ├ Makefile                      # Build/test/dev targets
 ├ scripts/                      # dev.sh, cleanup.py, e2e_smoke.py, export_static.py, production_test.py
-├ tests/                        # 29 pytest tests + fake bridge fixture
+├ tests/                        # 37 pytest tests + fake bridge fixture
 ├ .github/workflows/ci.yml      # Ruff + pytest + Node syntax
 ├ deploy/hosting/demo.js        # Static Firebase demo shim (references Render URL)
 ├ firebase.json / .firebaserc   # Firebase Hosting config
@@ -166,7 +174,7 @@ sandbox-commander/
 - ⬜ Optional: integrate with existing infrastructure auth
 
 ### 4. Testing & CI
-- ✅ 30 pytest tests with temp SQLite + fake bridge
+- ✅ 37 pytest tests with temp SQLite + fake bridge
 - ✅ `scripts/e2e_smoke.py` against the real Node bridge in mock mode (20/20)
 - ✅ GitHub Actions CI: Ruff, pytest, Node syntax check
 - ✅ `scripts/production_test.py` for live CodeSandbox runs

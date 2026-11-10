@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}MCP connection · Sandbox Commander{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">MCP</p>
+  <h1>MCP connection</h1>
+  <p class="sub">Every connection ends at <code class="mono">/agent.md</code>. The generated URL embeds a key so an agent can read the manifest and authenticate without a second setup step.</p>
+</div>
+
+{% if new_key %}
+<section class="card" aria-label="New MCP connection">
+  <div class="card-head">
+    <div>
+      <h2>Connection ready</h2>
+      <p>{{ new_key.record.name }}</p>
+    </div>
+    <span class="badge badge-active">copy now</span>
+  </div>
+  <div class="card-body">
+    <div class="field">
+      <span class="field-label">MCP manifest URL</span>
+      <div class="copy-field">
+        <code>{{ new_key.mcp_url }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_key.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <div class="field mt-2">
+      <span class="field-label">Access token</span>
+      <div class="copy-field">
+        <code>{{ new_key.raw }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_key.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="{{ new_key.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open manifest</a>
+      <a class="btn btn-sm btn-ghost" href="/keys">Manage keys</a>
+    </div>
+    <p class="hint mt-2">This URL is a capability. Treat it like a password. It stops working when the key expires or is revoked.</p>
+  </div>
+</section>
+{% endif %}
+
+{% if generated_url and not new_key %}
+<section class="card" aria-label="Generated MCP URL">
+  <div class="card-head">
+    <div>
+      <h2>Generated URL</h2>
+      <p>Token accepted</p>
+    </div>
+    <span class="badge badge-active">ready</span>
+  </div>
+  <div class="card-body">
+    <div class="copy-field">
+      <code>{{ generated_url }}</code>
+      <button type="button" class="btn btn-sm" data-copy="{{ generated_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+    </div>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="{{ generated_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open manifest</a>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<section class="card" aria-label="Create MCP key">
+  <div class="card-head">
+    <div>
+      <h2>Generate a new connection</h2>
+      <p>Pick an expiration and copy the URL</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/dashboard/mcp/create" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="mcp-name">Connection name</label>
+        <input id="mcp-name" name="name" class="input" type="text" placeholder="coding-agent" maxlength="120" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="mcp-expiry">Expiration</label>
+        <select id="mcp-expiry" name="expires_in" class="select">
+          {% for value, label in key_expiry_options %}
+          <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon("terminal", "icon icon-sm") }} Generate MCP URL</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" aria-label="Use an existing token">
+  <div class="card-head">
+    <div>
+      <h2>Use an existing key</h2>
+      <p>Paste a key to rebuild its manifest URL</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/dashboard/mcp" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="mcp-token">Access token</label>
+        <input id="mcp-token" name="token" class="input mono" type="password" placeholder="sc_…" required autocomplete="off" spellcheck="false">
+        <p class="hint">The token is validated, then used to build <code class="mono">/agent.md?token=…</code>. It is not stored in this form.</p>
+      </div>
+      <button type="submit" class="btn">{{ icon("link", "icon icon-sm") }} Build URL</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" aria-label="Active MCP keys">
+  <div class="card-head">
+    <div>
+      <h2>Active connections</h2>
+      <p>Tap to copy a manifest URL</p>
+    </div>
+    <span class="badge">{{ keys|selectattr("mcp_url")|list|length }}</span>
+  </div>
+
+  {% if keys %}
+  <div class="list">
+    {% for row in keys %}
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot {% if row.status == 'active' %}status-active{% else %}status-error{% endif %}"></span>
+        <div>
+          <strong>{{ row.record.name }}</strong>
+          <code>{{ row.record.prefix }}…</code>
+          <div class="list-meta">
+            <span>{{ row.status }}</span>
+            <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
+          </div>
+        </div>
+      </div>
+      <div class="list-actions">
+        {% if row.mcp_url %}
+        <button type="button" class="btn btn-sm" data-copy="{{ row.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy URL</button>
+        <a class="btn btn-sm btn-ghost" href="{{ row.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open</a>
+        {% else %}
+        <span class="hint">Regenerate this key to view its URL.</span>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">
+    {{ icon("terminal", "icon") }}
+    <strong>No connections yet</strong>
+    <p>Generate a key above to get a tokenized <code class="mono">/agent.md</code> URL.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" aria-label="Endpoint shape">
+  <div class="card-head">
+    <div>
+      <h2>Endpoint shape</h2>
+      <p>What the agent receives</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <p class="field-label">Base URL</p>
+    <div class="copy-field">
+      <code>{{ base_url }}</code>
+      <button type="button" class="btn btn-sm" data-copy="{{ base_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+    </div>
+    <p class="field-label mt-2">Manifest endpoint</p>
+    <div class="copy-field">
+      <code>{{ base_url }}/agent.md?token=&lt;key&gt;</code>
+      <button type="button" class="btn btn-sm" data-copy="{{ base_url }}/agent.md?token=">{{ icon("copy", "icon icon-sm") }} Copy</button>
+    </div>
+    <p class="hint mt-2">The manifest embeds the bearer token in the examples. No CodeSandbox API key is ever included.</p>
+  </div>
+</section>
+{% endblock %}

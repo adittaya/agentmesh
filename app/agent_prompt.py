@@ -23,7 +23,8 @@ def build_agent_prompt(base_url: str, token: str) -> str:
     upload_curl = (
         f'curl -s -X POST "{base_url}/api/v1/agent/upload" \\\n'
         + (f'  -H "Authorization: Bearer {token}" \\\n' if token else "")
-        + '  -F "file=@./output.zip"'
+        + '  -F "file=@./output.zip" \\\n'
+        + '  -F "expires_in=7d"'
     )
 
     return f"""You are an AI engineering agent connected to Sandbox Commander, an MCP-style REST control plane for CodeSandbox devboxes.
@@ -41,7 +42,7 @@ Use the Sandbox Commander tools to discover sandboxes, execute code, read/write 
 4. Use the parallel orchestrator for independent tasks, not for steps that depend on each other.
 5. For large generated files (ZIPs, datasets, reports), upload them to the Dropzone and give the human the returned public link. Do not paste large base64 into chat.
 6. Never expose CodeSandbox API keys. Only use the control-plane token above. The server manages sandbox credentials.
-7. Download links expire after 7 days. Mention the expiry when handing a link to the human.
+7. Download links expire after the chosen retention (1 day, 1 week, 1 month, or never). Mention the expiry when handing a link to the human.
 
 ## Tools
 
@@ -104,7 +105,7 @@ Body:
 
 ### 8) Upload an artifact and get a public link
 {upload_curl}
-The response contains `download_url` and `expires_at` (7-day TTL). Give the human that URL.
+The response contains `download_url` and `expires_at`. `expires_in` accepts `1d`, `7d`, `30d`, or `never`. Give the human that URL and its expiry.
 Uploads require the control-plane token; downloads are public and unguessable.
 
 ### 9) List or delete your artifacts (optional)

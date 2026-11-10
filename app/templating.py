@@ -101,26 +101,14 @@ def render(
 ) -> HTMLResponse:
     """Render a template with the shared dashboard context."""
 
-    base_url = get_base_url(request)
     context.update(
         {
             "request": request,
             "csrf_token": get_csrf_token(request),
             "flashes": _pop_flashes(request),
-            "api_base_url": base_url,
-            "api_token_configured": settings.api_auth_enabled,
-            "dashboard_auth_enabled": settings.dashboard_auth_enabled,
             "environment": settings.environment,
             "file_ttl_days": settings.file_ttl_days,
             "max_upload_bytes": settings.max_upload_bytes,
-            "public_base_url": base_url,
-            "bridge_url": settings.bridge_url,
-            "control_api_token": settings.control_api_token,
-            "api_token_masked": (
-                f"••••••••{settings.control_api_token[-4:]}"
-                if settings.control_api_token
-                else "not configured"
-            ),
         }
     )
     return templates.TemplateResponse(

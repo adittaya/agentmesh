@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.config import Settings, settings
+from app.database import AsyncSessionLocal
+from app.models import ApiKey, utcnow
+from app.services.api_keys import create_api_key
 from app.services.files import safe_original_name, storage_path
 from app.services.seed import seed_default_profile
 from tests.conftest import create_profile, csrf_token, set_expired
@@ -439,3 +444,160 @@ def test_production_accepts_strong_settings() -> None:
         bridge_shared_secret="b" * 48,
     )
     assert settings.is_production
+
+
+async def _make_key(name: str, expires_in: str) -> tuple[str, str]:
+    async with AsyncSessionLocal() as db:
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in)
+        return record.id, raw
+
+
+def test_generated_api_key_authenticates_and_revokes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+
+    created = client.post(
+        "/dashboard/keys",
+        data={"name": "agent-one", "expires_in": "7d", "csrf_token": csrf_token(client)},
+    )
+    assert created.status_code == 200
+    assert "agent-one" in created.text
+    import re
+
+    match = re.search(r"(sc_[A-Za-z0-9_-]{20,})", created.text)
+    assert match, created.text
+    raw = match.group(1)
+
+    assert (
+        client.get(
+            "/api/v1/sandboxes", headers={"Authorization": f"Bearer {raw}"}
+        ).status_code
+        == 200
+    )
+
+    mcp_page = client.get("/mcp")
+    assert mcp_page.status_code == 200
+    assert raw in mcp_page.text
+
+    guide = client.get("/agent-guide")
+    assert guide.status_code == 200
+    assert raw in guide.text
+
+    async def load_key() -> ApiKey:
+        async with AsyncSessionLocal() as db:
+            record = await db.scalar(select(ApiKey).where(ApiKey.name == "agent-one"))
+            assert record is not None
+            return record
+
+    record = client.portal.call(load_key)
+    revoked = client.post(
+        f"/dashboard/keys/{record.id}/revoke",
+        data={"csrf_token": csrf_token(client)},
+        follow_redirects=False,
+    )
+    assert revoked.status_code == 303
+    assert (
+        client.get(
+            "/api/v1/sandboxes", headers={"Authorization": f"Bearer {raw}"}
+        ).status_code
+        == 401
+    )
+
+
+def test_expired_api_key_is_rejected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+
+    async def make_expired() -> str:
+        async with AsyncSessionLocal() as db:
+            record, raw = await create_api_key(db, name="short-lived", expires_in="1d")
+            record.expires_at = utcnow() - timedelta(minutes=1)
+            await db.commit()
+            return raw
+
+    raw = client.portal.call(make_expired)
+    assert (
+        client.get(
+            "/api/v1/sandboxes", headers={"Authorization": f"Bearer {raw}"}
+        ).status_code
+        == 401
+    )
+
+
+def test_agent_md_embeds_generated_token(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+    _, raw = client.portal.call(_make_key, "manifest-key", "30d")
+
+    response = client.get(f"/agent.md?token={raw}")
+    assert response.status_code == 200
+    assert raw in response.text
+    assert "<ACCESS_TOKEN>" not in response.text
+    assert "text/markdown" in response.headers["content-type"]
+    assert response.headers["cache-control"] == "no-store"
+
+    assert client.get("/agent.md?token=not-a-real-key").status_code == 401
+
+
+def test_mcp_page_builds_url_from_existing_token(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+    _, raw = client.portal.call(_make_key, "mcp-key", "30d")
+
+    response = client.post(
+        "/dashboard/mcp",
+        data={"token": raw, "csrf_token": csrf_token(client)},
+    )
+    assert response.status_code == 200
+    assert "/agent.md?token=" in response.text
+    assert raw in response.text
+
+
+def test_dashboard_upload_returns_link_and_curl_command(client: TestClient) -> None:
+    response = client.post(
+        "/dashboard/files/upload",
+        data={"expires_in": "1d", "csrf_token": csrf_token(client)},
+        files={"file": ("notes.txt", b"hello mobile", "text/plain")},
+    )
+    assert response.status_code == 200
+    assert "notes.txt" in response.text
+    assert "curl -L -o" in response.text
+
+    import re
+
+    match = re.search(r"/api/v1/agent/download/([A-Za-z0-9_-]+)", response.text)
+    assert match, response.text
+    download = client.get(f"/api/v1/agent/download/{match.group(1)}")
+    assert download.status_code == 200
+    assert download.content == b"hello mobile"
+
+
+def test_api_upload_supports_never_expiry(client: TestClient) -> None:
+    uploaded = client.post(
+        "/api/v1/agent/upload",
+        data={"expires_in": "never"},
+        files={"file": ("keep.bin", b"keep", "application/octet-stream")},
+    )
+    assert uploaded.status_code == 201
+    body = uploaded.json()
+    assert body["expires_in_days"] is None
+    assert body["expires_at"].startswith("9999-")
+
+
+def test_files_page_renders_upload_controls(client: TestClient) -> None:
+    response = client.get("/files")
+    assert response.status_code == 200
+    assert "Upload &amp; get link" in response.text
+    assert "Never expires" in response.text
+
+    keys_page = client.get("/keys")
+    assert keys_page.status_code == 200
+    assert "Generate key" in keys_page.text
+
+    mcp_page = client.get("/mcp")
+    assert mcp_page.status_code == 200
+    assert "/agent.md" in mcp_page.text

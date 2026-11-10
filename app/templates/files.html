@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}Files · Sandbox Commander{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">Dropzone</p>
+  <h1>Files</h1>
+  <p class="sub">Upload a file, choose how long the link lives, then copy the public URL or a ready-to-run command-line download command.</p>
+</div>
+
+{% if new_file %}
+<section class="card" aria-label="Uploaded file">
+  <div class="card-head">
+    <div>
+      <h2>Upload complete</h2>
+      <p>{{ new_file.record.original_name }} · {{ new_file.record.size_bytes|filesizeformat }} · {{ new_file.expiry_label }}</p>
+    </div>
+    <span class="badge badge-active">ready</span>
+  </div>
+  <div class="card-body">
+    <div class="field">
+      <span class="field-label">Public download link</span>
+      <div class="copy-field">
+        <code>{{ new_file.download_url }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_file.download_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <div class="field mt-2">
+      <span class="field-label">Command-line download</span>
+      <div class="copy-field">
+        <code>{{ new_file.command }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_file.command }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="{{ new_file.download_url }}" target="_blank" rel="noreferrer">{{ icon("download", "icon icon-sm") }} Open download</a>
+    </div>
+    <p class="hint mt-2">Anyone with this link can download the file until it expires. It is not protected by the API token.</p>
+  </div>
+</section>
+{% endif %}
+
+<section class="card" aria-label="Upload a file">
+  <div class="card-head">
+    <div>
+      <h2>Upload a file</h2>
+      <p>Max {{ max_upload_bytes|filesizeformat }} per file</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/dashboard/files/upload" enctype="multipart/form-data" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="file-drop" for="file-input">
+        <input id="file-input" name="file" type="file" required data-file-input>
+        {{ icon("cloud-upload", "icon") }}
+        <strong>Tap to choose a file</strong>
+        <span class="file-name">Tap to choose a file</span>
+        <small>Uploads are streamed to storage and capped while copying.</small>
+      </label>
+      <div class="field">
+        <label for="file-expiry">Link expiration</label>
+        <select id="file-expiry" name="expires_in" class="select">
+          {% for value, label in file_expiry_options %}
+          <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon("cloud-upload", "icon icon-sm") }} Upload &amp; get link</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" aria-label="Uploaded files">
+  <div class="card-head">
+    <div>
+      <h2>Active files</h2>
+      <p>{{ files|length }} retained</p>
+    </div>
+    <span class="badge">public links</span>
+  </div>
+
+  {% if files %}
+  <div class="list">
+    {% for row in files %}
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot {% if row.expiry_label == 'Expired' %}status-error{% else %}status-active{% endif %}"></span>
+        <div>
+          <strong>{{ row.record.original_name }}</strong>
+          <code>{{ row.record.size_bytes|filesizeformat }} · {{ row.record.download_count }} download{% if row.record.download_count != 1 %}s{% endif %}</code>
+          <div class="list-meta">
+            <span>expires {{ row.expiry_label }}</span>
+            <span>uploaded {{ row.record.created_at|timeago }}</span>
+          </div>
+        </div>
+      </div>
+      <div class="list-actions">
+        <button type="button" class="btn btn-sm" data-copy="{{ row.download_url }}">{{ icon("copy", "icon icon-sm") }} Link</button>
+        <button type="button" class="btn btn-sm" data-copy="{{ row.command }}">{{ icon("terminal", "icon icon-sm") }} curl</button>
+        <a class="btn btn-sm btn-ghost" href="{{ row.download_url }}" target="_blank" rel="noreferrer">{{ icon("download", "icon icon-sm") }} Open</a>
+        <form method="post" action="/dashboard/files/{{ row.record.token }}/delete" data-confirm="Delete {{ row.record.original_name }}? The public link will stop working.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="next_url" value="/files">
+          <button type="submit" class="icon-btn danger" title="Delete file" aria-label="Delete {{ row.record.original_name }}">{{ icon("trash", "icon icon-sm") }}</button>
+        </form>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">
+    {{ icon("file", "icon") }}
+    <strong>No files yet</strong>
+    <p>Upload a ZIP, dataset, or report to get a public link and a curl command.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

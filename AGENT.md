@@ -20,14 +20,16 @@ The control plane owns the CodeSandbox API keys. Agents never see them. Agents o
 
 | Item | Value |
 | --- | --- |
-| Base URL | `https://sandbox-commander.onrender.com` (your deployment) |
-| Auth | `Authorization: Bearer <CONTROL_API_TOKEN>` |
-| Alternate auth | `X-API-Key: <CONTROL_API_TOKEN>` |
+| Base URL | `{BASE_URL}` (your deployment) |
+| Auth | `Authorization: Bearer <ACCESS_TOKEN>` |
+| Alternate auth | `X-API-Key: <ACCESS_TOKEN>` |
+| Token sources | Dashboard-generated API key, or the static `CONTROL_API_TOKEN` |
 | Content type | `application/json` for JSON endpoints |
 | Public docs | `GET /docs` (OpenAPI), `GET /agent.md` (this file) |
+| Tokenized manifest | `GET /agent.md?token=<ACCESS_TOKEN>` embeds the token in the examples |
 | Health | `GET /healthz` (liveness/readiness), `GET /api/v1/health` (authenticated) |
 
-Every `/api/v1/*` endpoint except the public download URL requires the token when `CONTROL_API_TOKEN` is configured. In local development the token may be blank; do not expose that configuration to a network.
+Every `/api/v1/*` endpoint except the public download URL requires a token when `CONTROL_API_TOKEN` is configured. Dashboard-generated keys can expire or be revoked. In local development the token may be blank; do not expose that configuration to a network.
 
 ```bash
 export SC_BASE="http://127.0.0.1:8000"
@@ -365,19 +367,20 @@ Results are returned in input order. `status` is `success` or `error`; inspect `
 
 ### 3.8 Artifact dropzone
 
-Uploads are streamed to disk, capped while streaming, atomically moved into place, and retained for **7 days** by default.
+Uploads are streamed to disk, capped while streaming, atomically moved into place, and retained for **7 days** by default. Pass `expires_in=1d`, `7d`, `30d`, or `never` to choose a different retention.
 
 ```bash
 curl -s -X POST "$SC_BASE/api/v1/agent/upload" \
   -H "Authorization: Bearer $SC_TOKEN" \
-  -F "file=@./output.zip"
+  -F "file=@./output.zip" \
+  -F "expires_in=7d"
 ```
 
 ```json
 {
   "ok": true,
   "token": "qS8...unguessable...",
-  "download_url": "https://sandbox-commander.onrender.com/api/v1/agent/download/qS8...",
+  "download_url": "{BASE_URL}/api/v1/agent/download/qS8...",
   "filename": "output.zip",
   "size_bytes": 4821934,
   "sha256": "2f...",
@@ -385,6 +388,8 @@ curl -s -X POST "$SC_BASE/api/v1/agent/upload" \
   "expires_in_days": 7
 }
 ```
+
+`expires_in_days` is `null` for a never-expiring file.
 
 Public download:
 
@@ -765,7 +770,7 @@ Rules:
 4. Parallelize only independent tasks. Do not parallelize dependent steps.
 5. For large generated files, upload to /api/v1/agent/upload and give the human the public download_url. Do not paste large base64.
 6. Never expose CodeSandbox API keys. Use only the control-plane token.
-7. Download links expire after 7 days. Mention the expiry when handing over a link.
+7. Download links expire after the chosen retention (1 day, 1 week, 1 month, or never). Mention the expiry when handing over a link.
 
 Tools:
 - GET  {BASE_URL}/api/v1/sandboxes
@@ -791,7 +796,7 @@ Begin by listing sandboxes, then use the smallest set of commands needed.
 
 ### Security
 
-- `CONTROL_API_TOKEN` protects every agent endpoint. Set it in production.
+- `CONTROL_API_TOKEN` protects every agent endpoint. Set it in production. Dashboard-generated keys also work and can be expired or revoked per integration.
 - `DASHBOARD_USERNAME`/`DASHBOARD_PASSWORD` protect the credential dashboard with HTTP Basic.
 - CodeSandbox API keys are encrypted with Fernet, derived from `SECRET_KEY`. Rotating `SECRET_KEY` invalidates saved keys; re-enter them.
 - The Node bridge binds to `127.0.0.1` by default and requires `X-Bridge-Secret`.
@@ -803,7 +808,7 @@ Begin by listing sandboxes, then use the smallest set of commands needed.
 | Limit | Default |
 | --- | --- |
 | Upload size | 2 GiB (`MAX_UPLOAD_BYTES`) |
-| File retention | 7 days (`FILE_TTL_DAYS`) |
+| File retention | 1 day, 1 week, 1 month, or never (default 7 days via `FILE_TTL_DAYS`) |
 | Cleanup interval | 1 hour (`CLEANUP_INTERVAL_SECONDS`) |
 | Command timeout | 900 s (`timeout_seconds`) |
 | Read cap | 5,000,000 bytes |

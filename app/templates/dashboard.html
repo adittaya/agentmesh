@@ -4,531 +4,197 @@
 {% block title %}Dashboard · Sandbox Commander{% endblock %}
 
 {% block content %}
-<div
-  class="relative mx-auto max-w-7xl px-4 pb-16 pt-6 sm:px-6 sm:pt-8 lg:px-8"
-  x-data="{
-    addOpen: false,
-    editOpen: false,
-    deleteOpen: false,
-    showToken: false,
-    showAddKey: false,
-    showEditKey: false,
-    editData: { id: '', name: '', sandbox_id: '' },
-    deleteData: { id: '', name: '' },
-    openEdit(data) { this.editData = { ...data }; this.editOpen = true; },
-    openDelete(data) { this.deleteData = { ...data }; this.deleteOpen = true; }
-  }"
-  @keydown.escape.window="addOpen = false; editOpen = false; deleteOpen = false"
->
-  <!-- Hero / control room -->
-  <section class="grid items-stretch gap-4 lg:grid-cols-[1.4fr_1fr]">
-    <div class="relative overflow-hidden rounded-2xl border border-white/10 bg-[#0a0a0a] shadow-panel">
-      <div class="hero-grid absolute inset-0" aria-hidden="true"></div>
-      <div class="hero-glow absolute inset-0" aria-hidden="true"></div>
-      <div class="relative flex h-full flex-col justify-between p-5 sm:p-9">
-        <div>
-          <div class="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/[0.06] px-3 py-1.5">
-            <span class="live-ring"><span class="block h-1.5 w-1.5 rounded-full bg-white"></span></span>
-            <span class="font-mono text-[9px] font-medium uppercase tracking-[0.2em] text-white/90">MCP-style control plane</span>
-          </div>
-          <h1 class="mt-5 max-w-2xl font-display text-[1.95rem] font-semibold leading-[1.08] tracking-[-0.035em] text-white min-[380px]:text-[2.35rem] sm:text-5xl lg:text-[3.4rem]">
-            One command deck.<br>
-            <span class="text-neutral-400">Every sandbox.</span>
-          </h1>
-          <p class="mt-4 max-w-xl text-sm leading-7 text-slate-400 sm:text-[15px]">
-            Route agent workloads into isolated CodeSandbox devboxes, watch them execute in real time, and hand large artifacts back as clean public links. No credentials in chat.
-          </p>
-        </div>
+<div class="page-head">
+  <p class="eyebrow">Control plane</p>
+  <h1>Command deck</h1>
+  <p class="sub">Run the fleet, mint scoped keys, and hand out MCP or file links from one mobile-friendly page.</p>
+</div>
 
-        <div class="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <button
-            type="button"
-            x-data="{ copied: false }"
-            @click="copyAgentPrompt($el).then((ok) => { if (ok) { copied = true; setTimeout(() => copied = false, 1800); } })"
-            class="btn-primary group"
-            data-includes-token="{{ 'true' if control_api_token else 'false' }}"
-          >
-            <span x-show="!copied" class="inline-flex items-center gap-2">
-              {{ icon("copy", "h-4 w-4") }} Copy agent prompt
-            </span>
-            <span x-show="copied" x-cloak class="inline-flex items-center gap-2">
-              {{ icon("check", "h-4 w-4") }} Prompt copied
-            </span>
-          </button>
-          <a href="/agent-guide" class="btn-secondary">
-            {{ icon("book", "h-4 w-4") }}
-            Open playbook
-            {{ icon("arrow-right", "h-3.5 w-3.5 text-slate-500") }}
-          </a>
-        </div>
-        <p class="mt-3 flex items-center gap-1.5 text-[11px] text-slate-600">
-          {{ icon("shield", "h-3 w-3") }}
-          {% if control_api_token %}Prompt includes your control-plane token. Share it only with trusted agents.{% else %}No API token configured — set <code class="font-mono text-slate-500">CONTROL_API_TOKEN</code> before exposing this server.{% endif %}
-        </p>
-
-        {% if not dashboard_auth_enabled or not control_api_token %}
-        <div class="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-400/20 bg-amber-400/[0.045] px-3.5 py-3 text-[11px] leading-relaxed text-amber-100/80">
-          <span class="mt-0.5 text-amber-300">{{ icon("alert", "h-3.5 w-3.5") }}</span>
-          <span>
-            {% if not dashboard_auth_enabled %}Dashboard auth is off. Set <code class="font-mono text-amber-200">DASHBOARD_USERNAME</code> and <code class="font-mono text-amber-200">DASHBOARD_PASSWORD</code>.{% endif %}
-            {% if not dashboard_auth_enabled and not control_api_token %} {% endif %}
-            {% if not control_api_token %}Agent API auth is off. Set <code class="font-mono text-amber-200">CONTROL_API_TOKEN</code>.{% endif %}
-          </span>
-        </div>
-        {% endif %}
-      </div>
-    </div>
-
-    <!-- Connection terminal -->
-    <div class="panel relative flex flex-col overflow-hidden">
-      <div class="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
-        <div class="flex items-center gap-2">
-          <span class="h-2 w-2 rounded-full bg-red-400/70"></span>
-          <span class="h-2 w-2 rounded-full bg-amber-400/70"></span>
-          <span class="h-2 w-2 rounded-full bg-acid-400/70"></span>
-          <span class="ml-2 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Connection</span>
-        </div>
-        <span class="rounded border border-white/[0.07] px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-widest text-slate-600">REST / v1</span>
-      </div>
-
-      <div class="flex flex-1 flex-col p-4 sm:p-5">
-        <div
-          class="min-h-[3.25rem]"
-          hx-get="/dashboard/partials/system-status"
-          hx-trigger="load, every 20s"
-          hx-swap="innerHTML"
-        >
-          <div class="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
-            <span class="text-[11px] text-slate-500">Checking bridge…</span>
-          </div>
-        </div>
-
-        <div class="mt-5 space-y-4">
-          <div>
-            <div class="flex items-center justify-between">
-              <span class="field-label !mb-0">API base</span>
-              <button type="button" class="copy-trigger text-slate-500 transition hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ api_base_url }}" aria-label="Copy API base URL">
-                {{ icon("copy", "h-3.5 w-3.5") }}
-              </button>
-            </div>
-            <code class="mt-1.5 block truncate rounded-lg border border-white/[0.06] bg-black/30 px-2.5 py-2 font-mono text-[11px] text-slate-300">{{ api_base_url }}</code>
-          </div>
-
-          <div>
-            <div class="flex items-center justify-between">
-              <span class="field-label !mb-0">Agent token</span>
-              <div class="flex items-center gap-1">
-                {% if control_api_token %}
-                <button type="button" class="text-slate-500 transition hover:text-slate-200" @click="showToken = !showToken" :aria-label="showToken ? 'Hide token' : 'Reveal token'">
-                  <span x-show="!showToken">{{ icon("eye", "h-3.5 w-3.5") }}</span>
-                  <span x-show="showToken" x-cloak>{{ icon("eye-off", "h-3.5 w-3.5") }}</span>
-                </button>
-                <button type="button" class="copy-trigger text-slate-500 transition hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ control_api_token }}" aria-label="Copy API token">
-                  {{ icon("copy", "h-3.5 w-3.5") }}
-                </button>
-                {% endif %}
-              </div>
-            </div>
-            {% if control_api_token %}
-            <code x-show="!showToken" class="mt-1.5 block rounded-lg border border-white/[0.06] bg-black/30 px-2.5 py-2 font-mono text-[11px] text-slate-300">{{ api_token_masked }}</code>
-            <code x-show="showToken" x-cloak class="mt-1.5 block break-all rounded-lg border border-white/[0.06] bg-black/30 px-2.5 py-2 font-mono text-[11px] text-acid-300">{{ control_api_token }}</code>
-            {% else %}
-            <div class="mt-1.5 flex items-center gap-2 rounded-lg border border-amber-400/15 bg-amber-400/[0.04] px-2.5 py-2 font-mono text-[11px] text-amber-200/80">not configured</div>
-            {% endif %}
-          </div>
-        </div>
-
-        <div class="mt-auto pt-5">
-          <button
-            type="button"
-            x-data="{ copied: false }"
-            @click="copyAgentPrompt($el).then((ok) => { if (ok) { copied = true; setTimeout(() => copied = false, 1800); } })"
-            class="flex w-full items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.035] px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-acid-400/25 hover:bg-acid-400/[0.06] hover:text-acid-200"
-            data-includes-token="{{ 'true' if control_api_token else 'false' }}"
-          >
-            <span x-show="!copied" class="inline-flex items-center gap-2">{{ icon("sparkles", "h-3.5 w-3.5 text-acid-400") }} Copy complete MCP prompt
-    <p class="text-[10px] text-amber-400 mt-1">Expires in 7 days (TTL configured in .env).</p>
-</span>
-            <span x-show="copied" x-cloak class="inline-flex items-center gap-2">{{ icon("check", "h-3.5 w-3.5 text-acid-400") }} Copied</span>
-          </button>
-          <p class="mt-2 text-center font-mono text-[9px] uppercase tracking-[0.15em] text-slate-600">Tools + auth + examples</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 
-    <div class="mt-3 text-[10px] text-amber-400">
-      <strong>Dropzone:</strong> Files uploaded via the website are stored privately and expire after 7 days.
-    </div>
-Fleet pulse -->
-  <section class="mt-4 grid grid-cols-1 gap-3 min-[380px]:grid-cols-2 lg:grid-cols-4">
-    <div class="panel relative overflow-hidden p-4 sm:p-5">
-      <div class="flex items-center justify-between">
-        <span class="grid h-8 w-8 place-items-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-slate-400">{{ icon("server", "h-4 w-4") }}</span>
-        <span class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">Fleet</span>
-      </div>
-      <div class="mt-4 font-display text-3xl font-semibold tracking-tight text-white">{{ counts.total }}</div>
-      <div class="mt-1 text-[11px] text-slate-500">sandbox profiles</div>
-    </div>
-    <div class="panel relative overflow-hidden p-4 sm:p-5">
-      <div class="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent"></div>
-      <div class="flex items-center justify-between">
-        <span class="grid h-8 w-8 place-items-center rounded-xl border border-acid-400/15 bg-acid-400/[0.05] text-acid-400">{{ icon("activity", "h-4 w-4") }}</span>
-        <span class="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.16em] text-acid-400/60"><span class="status-dot status-active"></span>Ready</span>
-      </div>
-      <div class="mt-4 font-display text-3xl font-semibold tracking-tight text-white">{{ counts.active }}</div>
-      <div class="mt-1 text-[11px] text-slate-500">active sandboxes{% if counts.sleeping %} · {{ counts.sleeping }} sleeping{% endif %}</div>
-    </div>
-    <div class="panel relative overflow-hidden p-4 sm:p-5">
-      <div class="flex items-center justify-between">
-        <span class="grid h-8 w-8 place-items-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-slate-400">{{ icon("terminal", "h-4 w-4") }}</span>
-        <span class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">Now</span>
-      </div>
-      <div class="mt-4 font-display text-3xl font-semibold tracking-tight text-white">{{ active_tasks|length }}</div>
-      <div class="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500"><span class="live-ring"><span class="block h-1 w-1 rounded-full bg-acid-400"></span></span> live executions</div>
-    </div>
-    <div class="panel relative overflow-hidden p-4 sm:p-5">
-      <div class="flex items-center justify-between">
-        <span class="grid h-8 w-8 place-items-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-slate-400">{{ icon("cloud-upload", "h-4 w-4") }}</span>
-        <span class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">{{ file_ttl_days }}d TTL</span>
-      </div>
-      <div class="mt-4 font-display text-3xl font-semibold tracking-tight text-white">{{ file_count }}</div>
-      <div class="mt-1 text-[11px] text-slate-500">{{ storage_bytes|filesizeformat }} in the dropzone</div>
-    </div>
-  </section>
-
-  <div class="mt-6 grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(20rem,0.9fr)]">
-    <div class="min-w-0 space-y-6">
-      <!-- Sandboxes -->
-      <section id="sandboxes" class="panel overflow-hidden">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
-          <div>
-            <div class="flex items-center gap-2">
-              <h2 class="font-display text-base font-semibold text-white">Sandbox fleet</h2>
-              <span class="rounded-full border border-white/[0.07] bg-white/[0.025] px-2 py-0.5 font-mono text-[9px] text-slate-500">{{ profiles|length }}</span>
-            </div>
-            <p class="mt-0.5 text-[11px] text-slate-500">CodeSandbox devboxes available to your agents</p>
-          </div>
-          <button type="button" @click="addOpen = true" class="btn-secondary !min-h-9 !rounded-lg !px-3 !py-1.5 !text-[11px]">
-            {{ icon("plus", "h-3.5 w-3.5 text-acid-400") }} Add sandbox
-          </button>
-        </div>
-
-        {% if profiles %}
-        <div class="divide-y divide-white/[0.055]">
-          {% for profile in profiles %}
-          <article class="group px-4 py-4 transition hover:bg-white/[0.018] sm:px-5">
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <div class="flex min-w-0 flex-1 items-start gap-3.5">
-                <div class="relative mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-slate-400 transition group-hover:border-white/[0.14] group-hover:text-slate-200">
-                  {{ icon("server", "h-[18px] w-[18px]") }}
-                  <span class="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0b121c] {% if profile.status == 'active' %}status-active{% elif profile.status == 'sleeping' %}status-sleeping{% else %}status-error{% endif %}"></span>
-                </div>
-                <div class="min-w-0">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="max-w-full truncate font-display text-sm font-semibold text-white">{{ profile.name }}</h3>
-                    {% if profile.status == 'active' %}
-                    <span class="inline-flex items-center gap-1.5 rounded-full border border-acid-400/15 bg-acid-400/[0.055] px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-acid-300"><span class="status-dot status-active animate-pulse-soft"></span>active</span>
-                    {% elif profile.status == 'sleeping' %}
-                    <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/15 bg-amber-400/[0.05] px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-amber-300"><span class="status-dot status-sleeping"></span>sleeping</span>
-                    {% else %}
-                    <span class="inline-flex items-center gap-1.5 rounded-full border border-red-400/15 bg-red-400/[0.05] px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-red-300"><span class="status-dot status-error"></span>error</span>
-                    {% endif %}
-                  </div>
-                  <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
-                    <button type="button" class="copy-trigger inline-flex max-w-full items-center gap-1.5 font-mono text-[10px] text-slate-500 transition hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ profile.csb_sandbox_id }}" aria-label="Copy CodeSandbox ID">
-                      <span class="truncate">{{ profile.csb_sandbox_id }}</span>
-                      {{ icon("copy", "h-3 w-3 shrink-0") }}
-                    </button>
-                    <span class="inline-flex items-center gap-1 text-slate-600">{{ icon("key", "h-3 w-3") }} encrypted key</span>
-                    <span class="inline-flex items-center gap-1 text-slate-600">{{ icon("clock", "h-3 w-3") }} added {{ profile.created_at|timeago }}</span>
-                    {% if active_task_counts.get(profile.id) %}
-                    <span class="inline-flex items-center gap-1 rounded border border-acid-400/10 bg-acid-400/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-acid-300/80">{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>
-                    {% endif %}
-                  </div>
-                  {% if profile.last_error %}
-                  <p class="mt-1.5 max-w-xl truncate text-[10px] text-red-300/70" title="{{ profile.last_error }}">{{ profile.last_error }}</p>
-                  {% endif %}
-                </div>
-              </div>
-
-              <div class="flex shrink-0 items-center justify-between gap-1 border-t border-white/[0.08] pt-3 sm:justify-end sm:border-0 sm:pt-0">
-                <form method="post" action="/dashboard/sandbox/{{ profile.id }}/refresh" class="inline">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="icon-btn" title="Refresh status" aria-label="Refresh {{ profile.name }} status">{{ icon("refresh", "h-3.5 w-3.5") }}</button>
-                </form>
-                {% if profile.status == 'active' %}
-                <form method="post" action="/dashboard/sandbox/{{ profile.id }}/hibernate" class="inline">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="icon-btn" title="Hibernate sandbox" aria-label="Hibernate {{ profile.name }}">{{ icon("moon", "h-3.5 w-3.5") }}</button>
-                </form>
-                {% else %}
-                <form method="post" action="/dashboard/sandbox/{{ profile.id }}/resume" class="inline">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="icon-btn" title="Wake sandbox" aria-label="Wake {{ profile.name }}">{{ icon("sun", "h-3.5 w-3.5") }}</button>
-                </form>
-                {% endif %}
-                <button type="button" class="icon-btn" title="Edit sandbox" aria-label="Edit {{ profile.name }}" @click='openEdit({{ {"id": profile.id, "name": profile.name, "sandbox_id": profile.csb_sandbox_id}|tojson }})'>
-                  {{ icon("edit", "h-3.5 w-3.5") }}
-                </button>
-                <button type="button" class="icon-btn icon-btn-danger" title="Delete sandbox" aria-label="Delete {{ profile.name }}" @click='openDelete({{ {"id": profile.id, "name": profile.name}|tojson }})'>
-                  {{ icon("trash", "h-3.5 w-3.5") }}
-                </button>
-              </div>
-            </div>
-          </article>
-          {% endfor %}
-        </div>
-        {% else %}
-        <div class="flex flex-col items-center justify-center px-5 py-14 text-center">
-          <span class="grid h-14 w-14 place-items-center rounded-2xl border border-acid-400/15 bg-acid-400/[0.04] text-acid-400">{{ icon("rocket", "h-6 w-6") }}</span>
-          <h3 class="mt-4 font-display text-base font-semibold text-white">Connect your first devbox</h3>
-          <p class="mt-1 max-w-sm text-xs leading-relaxed text-slate-500">Add a CodeSandbox API token and sandbox ID. The key is encrypted before it touches SQLite.</p>
-          <button type="button" @click="addOpen = true" class="btn-primary mt-5 !min-h-9 !rounded-lg !px-4 !py-2 !text-[11px]">
-            {{ icon("plus", "h-3.5 w-3.5") }} Add sandbox
-          </button>
-        </div>
-        {% endif %}
-      </section>
-
-      <!-- Live tasks -->
-      <section
-        class="panel overflow-hidden"
-        hx-get="/dashboard/partials/tasks"
-        hx-trigger="every 5s"
-        hx-swap="innerHTML"
-        hx-target="this"
-        aria-label="Live execution tasks"
-      >
-        {% include "partials/tasks.html" %}
-      </section>
-    </div>
-
-    <!-- Right rail -->
-    <aside class="min-w-0 space-y-6">
-      <!-- Dropzone -->
-      <section class="panel overflow-hidden">
-        <div class="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
-          <div class="flex items-center gap-2.5">
-            <span class="grid h-8 w-8 place-items-center rounded-lg border border-cyan-400/15 bg-cyan-400/[0.04] text-cyan-300">{{ icon("cloud-upload", "h-4 w-4") }}</span>
-            <div>
-              <h2 class="font-display text-sm font-semibold text-white">Dropzone</h2>
-              <p class="text-[10px] text-slate-500">Public links · {{ file_ttl_days }}-day TTL</p>
-            </div>
-          </div>
-          <span class="font-mono text-[9px] uppercase tracking-widest text-slate-600">{{ file_count }} files</span>
-        </div>
-
-        <div class="p-4">
-          {% if recent_files %}
-          <div class="space-y-1.5">
-            {% for item in recent_files %}
-            <div class="group flex items-start gap-2.5 rounded-xl border border-transparent px-2 py-2 transition hover:border-white/[0.06] hover:bg-white/[0.02]">
-              <span class="mt-0.5 text-slate-500">{{ icon("file", "h-3.5 w-3.5") }}</span>
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-[11px] font-medium text-slate-300" title="{{ item.record.original_name }}">{{ item.record.original_name }}</p>
-                <p class="mt-0.5 text-[9px] text-slate-600">{{ item.record.size_bytes|filesizeformat }} · expires {{ item.record.expires_at|timeuntil }}</p>
-              </div>
-              <div class="flex shrink-0 items-center gap-0.5 opacity-70 transition group-hover:opacity-100">
-                <button type="button" class="icon-btn !h-9 !w-9 !min-h-9 !min-w-9 copy-trigger" title="Copy download link" aria-label="Copy download link" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ item.download_url }}">{{ icon("copy", "h-3 w-3") }}</button>
-                <a href="{{ item.download_url }}" target="_blank" rel="noreferrer" class="icon-btn !h-9 !w-9 !min-h-9 !min-w-9" title="Open download" aria-label="Open {{ item.record.original_name }}">{{ icon("external", "h-3 w-3") }}</a>
-                <form method="post" action="/dashboard/files/{{ item.record.token }}/delete" class="inline">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="icon-btn icon-btn-danger !h-9 !w-9 !min-h-9 !min-w-9" title="Delete file" aria-label="Delete {{ item.record.original_name }}">{{ icon("trash", "h-3 w-3") }}</button>
-                </form>
-              </div>
-            </div>
-            {% endfor %}
-          </div>
-          {% else %}
-          <div class="flex flex-col items-center py-6 text-center">
-            <span class="grid h-10 w-10 place-items-center rounded-xl border border-white/[0.07] bg-white/[0.025] text-slate-500">{{ icon("cloud-upload", "h-4 w-4") }}</span>
-            <p class="mt-3 text-xs font-medium text-slate-300">No artifacts yet</p>
-            <p class="mt-1 max-w-[15rem] text-[10px] leading-relaxed text-slate-500">When an agent uploads a ZIP or dataset, its public link appears here.</p>
-          </div>
-          {% endif %}
-
-          <div class="mt-4 rounded-xl border border-white/[0.06] bg-black/25 p-3">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-[9px] uppercase tracking-[0.15em] text-slate-600">Upload endpoint</span>
-              <button type="button" class="copy-trigger text-slate-500 hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ api_base_url }}/api/v1/agent/upload" aria-label="Copy upload endpoint">{{ icon("copy", "h-3 w-3") }}</button>
-            </div>
-            <code class="mt-1 block break-all font-mono text-[10px] text-slate-500">{{ api_base_url }}/api/v1/agent/upload</code>
-          </div>
-          <a href="/agent-guide#dropzone" class="btn-ghost mt-2 w-full !justify-between">
-            Upload / download guide
-            {{ icon("arrow-right", "h-3 w-3") }}
-          </a>
-        </div>
-      </section>
-
-      <!-- Agent quickstart -->
-      <section class="panel overflow-hidden">
-        <div class="border-b border-white/[0.06] px-5 py-4">
-          <div class="flex items-center gap-2.5">
-            <span class="grid h-8 w-8 place-items-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-slate-300">{{ icon("code", "h-4 w-4") }}</span>
-            <div>
-              <h2 class="font-display text-sm font-semibold text-white">First contact</h2>
-              <p class="text-[10px] text-slate-500">Verify auth, then discover a sandbox</p>
-            </div>
-          </div>
-        </div>
-        <div class="p-4">
-          <div class="space-y-2.5">
-            <div class="flex items-start gap-2.5">
-              <span class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-acid-400/20 bg-acid-400/[0.05] font-mono text-[9px] text-acid-300">1</span>
-              <p class="text-[11px] leading-relaxed text-slate-400">Copy the agent prompt above into your chat.</p>
-            </div>
-            <div class="flex items-start gap-2.5">
-              <span class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-acid-400/20 bg-acid-400/[0.05] font-mono text-[9px] text-acid-300">2</span>
-              <p class="text-[11px] leading-relaxed text-slate-400">The agent lists the fleet and chooses a profile ID.</p>
-            </div>
-            <div class="flex items-start gap-2.5">
-              <span class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-acid-400/20 bg-acid-400/[0.05] font-mono text-[9px] text-acid-300">3</span>
-              <p class="text-[11px] leading-relaxed text-slate-400">Run, write, read, or fan out work in parallel.</p>
-            </div>
-          </div>
-
-          <div class="code-shell mt-4">
-            <div class="flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
-              <span class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Quick check</span>
-              <button type="button" class="copy-trigger text-slate-500 hover:text-acid-300" onclick="scCopyFromId('quick-curl', this)" aria-label="Copy quick check command">{{ icon("copy", "h-3 w-3") }}</button>
-            </div>
-            <pre id="quick-curl" class="!p-3 !text-[10px] !leading-6">{{ quick_curl }}</pre>
-          </div>
-
-          <div class="mt-3 grid grid-cols-2 gap-2">
-            <a href="/agent-guide" class="btn-secondary !min-h-9 !rounded-lg !px-2 !text-[10px]">{{ icon("book", "h-3.5 w-3.5") }} Playbook</a>
-            <a href="/agent.md" target="_blank" rel="noreferrer" class="btn-secondary !min-h-9 !rounded-lg !px-2 !text-[10px]">{{ icon("file", "h-3.5 w-3.5") }} agent.md</a>
-          </div>
-        </div>
-      </section>
-
-      {% if counts.error %}
-      <section class="rounded-2xl border border-red-400/15 bg-red-400/[0.035] p-4">
-        <div class="flex items-start gap-2.5">
-          <span class="mt-0.5 text-red-300">{{ icon("alert", "h-4 w-4") }}</span>
-          <div>
-            <h3 class="text-xs font-semibold text-red-200">{{ counts.error }} sandbox{% if counts.error != 1 %}es{% endif %} need{% if counts.error == 1 %}s{% endif %} attention</h3>
-            <p class="mt-1 text-[10px] leading-relaxed text-red-200/60">Refresh status, check the CodeSandbox token, or wake the sandbox to retry.</p>
-          </div>
-        </div>
-      </section>
-      {% endif %}
-    </aside>
+<section class="stat-grid" aria-label="Fleet summary">
+  <div class="stat">
+    <span>Fleet</span>
+    <strong>{{ counts.total }}</strong>
+    <small>{{ counts.active }} active · {{ counts.sleeping }} sleeping</small>
   </div>
+  <div class="stat">
+    <span>Live tasks</span>
+    <strong>{{ active_tasks|length }}</strong>
+    <small>executions in flight</small>
+  </div>
+  <div class="stat">
+    <span>Files</span>
+    <strong>{{ file_count }}</strong>
+    <small>{{ storage_bytes|filesizeformat }}</small>
+  </div>
+  <div class="stat">
+    <span>Retention</span>
+    <strong>{{ file_ttl_days }}d</strong>
+    <small>default artifact TTL</small>
+  </div>
+</section>
 
-  <!-- Add sandbox modal (teleported so it layers above the sticky header) -->
-  <template x-teleport="body">
-  <div x-show="addOpen" x-cloak class="modal-backdrop" @click.self="addOpen = false" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
-    <div class="modal-card" x-transition.opacity>
-      <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-5">
-        <div>
-          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-acid-400/70">New connection</p>
-          <h2 id="add-modal-title" class="mt-1 font-display text-xl font-semibold text-white">Add a sandbox</h2>
-          <p class="mt-1 text-xs text-slate-500">Credentials are encrypted at rest and never shown again.</p>
-        </div>
-        <button type="button" class="icon-btn shrink-0" @click="addOpen = false" aria-label="Close dialog">{{ icon("x", "h-4 w-4") }}</button>
+<section class="quick-grid" aria-label="Quick actions">
+  <a class="quick" href="/keys">
+    {{ icon("key") }}
+    <span><strong>API keys</strong><small>Create, copy, revoke</small></span>
+  </a>
+  <a class="quick" href="/mcp">
+    {{ icon("terminal") }}
+    <span><strong>MCP URL</strong><small>Tokenized /agent.md</small></span>
+  </a>
+  <a class="quick" href="/files">
+    {{ icon("cloud-upload") }}
+    <span><strong>Upload file</strong><small>Link + curl command</small></span>
+  </a>
+  <a class="quick" href="/agent-guide">
+    {{ icon("book") }}
+    <span><strong>Agent guide</strong><small>Prompts and examples</small></span>
+  </a>
+</section>
+
+<section class="card" aria-label="System status">
+  <div class="card-head">
+    <div>
+      <h2>System</h2>
+      <p>Bridge and runtime health</p>
+    </div>
+    <span class="badge">live</span>
+  </div>
+  <div class="card-body" data-poll-url="/dashboard/partials/system-status" data-poll-interval="20000">
+    {% include "partials/system_status.html" %}
+  </div>
+</section>
+
+{% if counts.error %}
+<div class="card card-danger">
+  <div class="card-body">
+    <div class="status-row">
+      <span class="status-dot status-error"></span>
+      <div>
+        <strong>{{ counts.error }} sandbox{% if counts.error != 1 %}es{% endif %} need attention</strong>
+        <small>Refresh status or re-enter the CodeSandbox token below.</small>
       </div>
-      <form method="post" action="/dashboard/sandbox" class="space-y-4 px-6 py-5">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <div>
-          <label class="field-label" for="add-name">Display name</label>
-          <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
-        </div>
-        <div>
-          <label class="field-label" for="add-sandbox-id">CodeSandbox sandbox ID</label>
-          <input id="add-sandbox-id" name="csb_sandbox_id" class="input font-mono text-xs" type="text" placeholder="abc123def456" maxlength="160" required autocomplete="off" spellcheck="false">
-          <p class="field-help">Find this in the CodeSandbox editor URL or workspace.</p>
-        </div>
-        <div>
-          <label class="field-label" for="add-key">CodeSandbox API token</label>
-          <div class="relative">
-            <input id="add-key" name="csb_api_key" class="input pr-11 font-mono text-xs" :type="showAddKey ? 'text' : 'password'" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
-            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:text-slate-200" @click="showAddKey = !showAddKey" aria-label="Toggle API key visibility">
-              <span x-show="!showAddKey">{{ icon("eye", "h-4 w-4") }}</span>
-              <span x-show="showAddKey" x-cloak>{{ icon("eye-off", "h-4 w-4") }}</span>
-            </button>
-          </div>
-          <p class="field-help">Encrypted with SECRET_KEY. Create tokens at codesandbox.io/t/api.</p>
-        </div>
-        <div class="flex flex-col-reverse gap-2 border-t border-white/[0.06] pt-4 sm:flex-row sm:justify-end">
-          <button type="button" class="btn-secondary" @click="addOpen = false">Cancel</button>
-          <button type="submit" class="btn-primary">{{ icon("plus", "h-4 w-4") }} Add sandbox</button>
-        </div>
-      </form>
     </div>
   </div>
-  </template>
+</div>
+{% endif %}
 
-  <!-- Edit sandbox modal -->
-  <template x-teleport="body">
-  <div x-show="editOpen" x-cloak class="modal-backdrop" @click.self="editOpen = false" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
-    <div class="modal-card" x-transition.opacity>
-      <div class="flex items-start justify-between gap-4 border-b border-white/[0.07] px-6 py-5">
-        <div>
-          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300/70">Edit connection</p>
-          <h2 id="edit-modal-title" class="mt-1 font-display text-xl font-semibold text-white">Update sandbox</h2>
-          <p class="mt-1 text-xs text-slate-500">Leave the token blank to keep the current credential.</p>
-        </div>
-        <button type="button" class="icon-btn shrink-0" @click="editOpen = false" aria-label="Close dialog">{{ icon("x", "h-4 w-4") }}</button>
-      </div>
-      <form method="post" :action="'/dashboard/sandbox/' + editData.id + '/edit'" class="space-y-4 px-6 py-5">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <div>
-          <label class="field-label" for="edit-name">Display name</label>
-          <input id="edit-name" name="name" class="input" type="text" x-model="editData.name" maxlength="120" required autocomplete="off">
-        </div>
-        <div>
-          <label class="field-label" for="edit-sandbox-id">CodeSandbox sandbox ID</label>
-          <input id="edit-sandbox-id" name="csb_sandbox_id" class="input font-mono text-xs" type="text" x-model="editData.sandbox_id" maxlength="160" required autocomplete="off" spellcheck="false">
-        </div>
-        <div>
-          <label class="field-label" for="edit-key">Replace API token <span class="normal-case tracking-normal text-slate-600">(optional)</span></label>
-          <div class="relative">
-            <input id="edit-key" name="csb_api_key" class="input pr-11 font-mono text-xs" :type="showEditKey ? 'text' : 'password'" placeholder="Leave blank to keep current token" autocomplete="new-password" spellcheck="false">
-            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:text-slate-200" @click="showEditKey = !showEditKey" aria-label="Toggle API key visibility">
-              <span x-show="!showEditKey">{{ icon("eye", "h-4 w-4") }}</span>
-              <span x-show="showEditKey" x-cloak>{{ icon("eye-off", "h-4 w-4") }}</span>
-            </button>
-          </div>
-        </div>
-        <div class="flex flex-col-reverse gap-2 border-t border-white/[0.06] pt-4 sm:flex-row sm:justify-end">
-          <button type="button" class="btn-secondary" @click="editOpen = false">Cancel</button>
-          <button type="submit" class="btn-primary">{{ icon("check", "h-4 w-4") }} Save changes</button>
-        </div>
-      </form>
+<section class="card" id="sandboxes">
+  <div class="card-head">
+    <div>
+      <h2>Sandbox fleet</h2>
+      <p>CodeSandbox devboxes available to your agents</p>
     </div>
+    <span class="badge">{{ profiles|length }}</span>
   </div>
-  </template>
 
-  <!-- Delete confirmation -->
-  <template x-teleport="body">
-  <div x-show="deleteOpen" x-cloak class="modal-backdrop" @click.self="deleteOpen = false" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
-    <div class="modal-card !max-w-md" x-transition.opacity>
-      <div class="px-6 py-6">
-        <span class="grid h-11 w-11 place-items-center rounded-2xl border border-red-400/20 bg-red-400/[0.06] text-red-300">{{ icon("trash", "h-5 w-5") }}</span>
-        <h2 id="delete-modal-title" class="mt-4 font-display text-xl font-semibold text-white">Delete sandbox profile?</h2>
-        <p class="mt-2 text-sm leading-relaxed text-slate-400">
-          <span class="font-semibold text-slate-200" x-text="deleteData.name"></span> will be removed from the control plane. The CodeSandbox devbox itself is not deleted, but its stored API token will be.
-        </p>
-        <form method="post" :action="'/dashboard/sandbox/' + deleteData.id + '/delete'" class="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+  <div class="card-body">
+    <details class="panel">
+      <summary>{{ icon("plus", "icon icon-sm") }} Add a sandbox</summary>
+      <div class="details-body">
+        <form method="post" action="/dashboard/sandbox" class="form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="button" class="btn-secondary" @click="deleteOpen = false">Cancel</button>
-          <button type="submit" class="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-red-400/30 bg-red-500/15 px-4 text-xs font-semibold text-red-200 transition hover:bg-red-500/25">
-            {{ icon("trash", "h-4 w-4") }} Delete profile
-          </button>
+          <div class="field">
+            <label for="add-name">Display name</label>
+            <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="add-sandbox-id">CodeSandbox sandbox ID</label>
+            <input id="add-sandbox-id" name="csb_sandbox_id" class="input mono" type="text" placeholder="gl24xk" maxlength="160" required autocomplete="off" spellcheck="false">
+            <p class="hint">Use the short API sandbox ID, not the dashboard URL slug.</p>
+          </div>
+          <div class="field">
+            <label for="add-key">CodeSandbox API token</label>
+            <input id="add-key" name="csb_api_key" class="input mono" type="password" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
+            <p class="hint">Encrypted at rest. Never shown again after saving.</p>
+          </div>
+          <button type="submit" class="btn btn-primary">{{ icon("plus", "icon icon-sm") }} Add sandbox</button>
         </form>
       </div>
-    </div>
+    </details>
   </div>
-  </template>
-</div>
-{% endblock %}
 
-{% block scripts %}
-<script>
-  window.SC_AGENT_PROMPT = {{ agent_prompt|tojson }};
-</script>
+  {% if profiles %}
+  <div class="list">
+    {% for profile in profiles %}
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot status-{{ profile.status if profile.status in ['active', 'sleeping', 'error'] else 'error' }}"></span>
+        <div>
+          <strong>{{ profile.name }}</strong>
+          <code>{{ profile.csb_sandbox_id }}</code>
+          <div class="list-meta">
+            <span>{{ profile.status }}</span>
+            <span>added {{ profile.created_at|timeago }}</span>
+            {% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}
+            {% if active_task_counts.get(profile.id) %}
+            <span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>
+            {% endif %}
+          </div>
+          {% if profile.last_error %}
+          <p class="hint text-danger" title="{{ profile.last_error }}">{{ profile.last_error }}</p>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="list-actions">
+        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/refresh">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="icon-btn" title="Refresh status" aria-label="Refresh {{ profile.name }} status">{{ icon("refresh", "icon icon-sm") }}</button>
+        </form>
+
+        {% if profile.status == 'active' %}
+        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/hibernate">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="icon-btn" title="Hibernate sandbox" aria-label="Hibernate {{ profile.name }}">{{ icon("moon", "icon icon-sm") }}</button>
+        </form>
+        {% else %}
+        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/resume">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="icon-btn" title="Wake sandbox" aria-label="Wake {{ profile.name }}">{{ icon("sun", "icon icon-sm") }}</button>
+        </form>
+        {% endif %}
+
+        <details class="panel row-menu">
+          <summary>{{ icon("edit", "icon icon-sm") }} Manage</summary>
+          <div class="details-body">
+            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/edit" class="form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <div class="field">
+                <label for="edit-name-{{ profile.id }}">Display name</label>
+                <input id="edit-name-{{ profile.id }}" name="name" class="input" type="text" value="{{ profile.name }}" maxlength="120" required autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="edit-id-{{ profile.id }}">Sandbox ID</label>
+                <input id="edit-id-{{ profile.id }}" name="csb_sandbox_id" class="input mono" type="text" value="{{ profile.csb_sandbox_id }}" maxlength="160" required autocomplete="off" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="edit-key-{{ profile.id }}">Replace token (optional)</label>
+                <input id="edit-key-{{ profile.id }}" name="csb_api_key" class="input mono" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" spellcheck="false">
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">{{ icon("check", "icon icon-sm") }} Save changes</button>
+            </form>
+            <hr class="divider">
+            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/delete" class="form" data-confirm="Delete {{ profile.name }}? The devbox itself is not deleted, but its stored token is.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Delete profile</button>
+            </form>
+          </div>
+        </details>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">
+    {{ icon("server", "icon") }}
+    <strong>No sandboxes yet</strong>
+    <p>Add a CodeSandbox API token and sandbox ID to give your agents a target.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" data-poll-url="/dashboard/partials/tasks" data-poll-interval="5000">
+  {% include "partials/tasks.html" %}
+</section>
 {% endblock %}

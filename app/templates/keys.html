@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}API keys · Sandbox Commander{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">Access</p>
+  <h1>API keys</h1>
+  <p class="sub">Mint scoped control-plane keys, choose how long they live, and copy the tokenized MCP URL without exposing a CodeSandbox credential.</p>
+</div>
+
+{% if new_key %}
+<section class="card" aria-label="New API key">
+  <div class="card-head">
+    <div>
+      <h2>Key created</h2>
+      <p>{{ new_key.record.name }}</p>
+    </div>
+    <span class="badge badge-active">copy now</span>
+  </div>
+  <div class="card-body">
+    <p class="hint">This is the only time the raw key is shown separately. The MCP URL below also embeds it, so store both somewhere safe.</p>
+    <div class="field mt-2">
+      <span class="field-label">Secret key</span>
+      <div class="copy-field">
+        <code>{{ new_key.raw }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_key.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <div class="field mt-2">
+      <span class="field-label">MCP manifest URL</span>
+      <div class="copy-field">
+        <code>{{ new_key.mcp_url }}</code>
+        <button type="button" class="btn btn-sm" data-copy="{{ new_key.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+      </div>
+    </div>
+    <p class="hint mt-2">Anyone with the manifest URL can call the API until the key expires or is revoked.</p>
+  </div>
+</section>
+{% endif %}
+
+<section class="card" aria-label="Create API key">
+  <div class="card-head">
+    <div>
+      <h2>Create a key</h2>
+      <p>One key per agent or integration</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/dashboard/keys" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="field">
+        <label for="key-name">Key name</label>
+        <input id="key-name" name="name" class="input" type="text" placeholder="ci-deploy-agent" maxlength="120" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="key-expiry">Expiration</label>
+        <select id="key-expiry" name="expires_in" class="select">
+          {% for value, label in key_expiry_options %}
+          <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint">Expired and revoked keys stop working immediately. “Never” is available, but rotation is safer.</p>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon("key", "icon icon-sm") }} Generate key</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" aria-label="Existing API keys">
+  <div class="card-head">
+    <div>
+      <h2>Your keys</h2>
+      <p>{{ keys|length }} total</p>
+    </div>
+  </div>
+
+  {% if keys %}
+  <div class="list">
+    {% for row in keys %}
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot {% if row.status == 'active' %}status-active{% elif row.status == 'expired' or row.status == 'revoked' %}status-error{% else %}status-sleeping{% endif %}"></span>
+        <div>
+          <strong>{{ row.record.name }}</strong>
+          <code>{{ row.record.prefix }}…</code>
+          <div class="list-meta">
+            <span>created {{ row.record.created_at|timeago }}</span>
+            <span>
+              {% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}
+            </span>
+            <span>
+              {% if row.record.last_used_at %}used {{ row.record.last_used_at|timeago }}{% else %}never used{% endif %}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="list-actions">
+        <span class="badge badge-{{ row.status }}">{{ row.status }}</span>
+        {% if row.mcp_url and row.status == 'active' %}
+        <button type="button" class="btn btn-sm" data-copy="{{ row.mcp_url }}">{{ icon("copy", "icon icon-sm") }} MCP URL</button>
+        {% endif %}
+        {% if row.status == 'active' %}
+        <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any integration using it will stop working.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Revoke</button>
+        </form>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">
+    {{ icon("key", "icon") }}
+    <strong>No API keys yet</strong>
+    <p>Generate one above to connect an agent without sharing the static control-plane token.</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

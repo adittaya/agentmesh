@@ -81,6 +81,29 @@ class AgentFile(Base):
     )
 
 
+class ApiKey(Base):
+    """A generated control-plane API key with an optional expiry.
+
+    Only a SHA-256 hash is used for authentication. An encrypted copy is kept
+    so the dashboard can rebuild the tokenized /agent.md URL later; rotating
+    SECRET_KEY makes that copy unreadable but does not invalidate the hash.
+    """
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class TaskRun(Base):
     """A tracked execution (or filesystem operation) for the dashboard."""
 

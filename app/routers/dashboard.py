@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,11 +21,35 @@ from app.security import (
     CredentialError,
     decrypt_secret,
     encrypt_secret,
+    find_valid_api_key,
     require_dashboard_auth,
     validate_csrf,
 )
+from app.services.api_keys import (
+    EXPIRY_OPTIONS,
+    build_mcp_url,
+    create_api_key,
+    key_rows,
+    list_api_keys,
+    reveal_key,
+    revoke_api_key,
+)
 from app.services.bridge import BridgeClient, get_bridge_client
-from app.services.files import build_download_url, delete_agent_file
+from app.services.files import (
+    FILE_EXPIRY_OPTIONS,
+    build_download_command,
+    build_download_url,
+    delete_agent_file,
+    delete_stored_file,
+    expires_in_days,
+    expiry_label,
+    make_stored_name,
+    make_token,
+    resolve_file_expiry,
+    safe_content_type,
+    safe_original_name,
+    store_upload_stream,
+)
 from app.templating import flash, get_base_url, render, render_partial
 
 logger = logging.getLogger(__name__)
@@ -76,6 +101,26 @@ async def _task_sets(db: AsyncSession) -> tuple[list[TaskRun], list[TaskRun]]:
     return active, recent
 
 
+def _file_rows(records: list[AgentFile], base_url: str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for record in records:
+        download_url = build_download_url(base_url, record.token)
+        rows.append(
+            {
+                "record": record,
+                "download_url": download_url,
+                "command": build_download_command(download_url, record.original_name),
+                "expiry_label": expiry_label(record.expires_at),
+                "expires_in_days": expires_in_days(record.expires_at),
+            }
+        )
+    return rows
+
+
+async def _key_rows(db: AsyncSession, base_url: str) -> list[dict[str, Any]]:
+    return key_rows(await list_api_keys(db), base_url)
+
+
 @router.get("/")
 async def dashboard(request: Request, db: DbDep) -> Any:
     profiles = list(
@@ -117,33 +162,6 @@ async def dashboard(request: Request, db: DbDep) -> Any:
             )
         )
     ).one()
-    recent_files = list(
-        (
-            await db.scalars(
-                select(AgentFile).order_by(desc(AgentFile.created_at)).limit(5)
-            )
-        ).all()
-    )
-    base_url = get_base_url(request)
-    files = [
-        {
-            "record": item,
-            "download_url": build_download_url(base_url, item.token),
-        }
-        for item in recent_files
-    ]
-
-    agent_prompt = build_agent_prompt(base_url, settings.control_api_token)
-    token_header = (
-        f'Authorization: Bearer {settings.control_api_token}'
-        if settings.control_api_token
-        else "X-No-Auth: local-development"
-    )
-    quick_curl = (
-        f"curl -s {base_url}/api/v1/sandboxes \\\n"
-        f'  -H "{token_header}"'
-    )
-
     return render(
         request,
         "dashboard.html",
@@ -154,10 +172,6 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         active_task_counts=active_task_counts,
         file_count=int(file_stats[0] or 0),
         storage_bytes=int(file_stats[1] or 0),
-        recent_files=files,
-        agent_prompt=agent_prompt,
-        control_api_token=settings.control_api_token,
-        quick_curl=quick_curl,
         current_page="dashboard",
     )
 
@@ -388,15 +402,17 @@ async def delete_file(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
+    target = next_url if next_url.startswith("/") and not next_url.startswith("//") else "/"
     record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
     if record is None:
         flash(request, "That file no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(target)
     await delete_agent_file(db, record)
     flash(request, "File removed.")
-    return _redirect("/")
+    return _redirect(target)
 
 
 @router.get("/dashboard/partials/tasks")
@@ -430,21 +446,251 @@ async def system_status_partial(request: Request, bridge: BridgeDep) -> Any:
     )
 
 
-@router.get("/agent-guide")
-async def agent_guide(request: Request) -> Any:
+@router.get("/keys")
+async def keys_page(request: Request, db: DbDep) -> Any:
     base_url = get_base_url(request)
-    agent_prompt = build_agent_prompt(base_url, settings.control_api_token)
-    auth_value = (
-        f"Authorization: Bearer {settings.control_api_token}"
-        if settings.control_api_token
-        else "X-No-Auth: local-development"
+    return render(
+        request,
+        "keys.html",
+        keys=await _key_rows(db, base_url),
+        key_expiry_options=EXPIRY_OPTIONS,
+        new_key=None,
+        current_page="keys",
+    )
+
+
+@router.post("/dashboard/keys")
+async def create_key(
+    request: Request,
+    db: DbDep,
+    name: Annotated[str, Form()],
+    expires_in: Annotated[str, Form()] = "7d",
+    csrf_token: Annotated[str, Form()] = "",
+) -> Any:
+    _csrf_guard(request, csrf_token)
+    base_url = get_base_url(request)
+    try:
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in)
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect("/keys")
+    return render(
+        request,
+        "keys.html",
+        keys=await _key_rows(db, base_url),
+        key_expiry_options=EXPIRY_OPTIONS,
+        new_key={
+            "record": record,
+            "raw": raw,
+            "mcp_url": build_mcp_url(base_url, raw),
+        },
+        current_page="keys",
+    )
+
+
+@router.post("/dashboard/keys/{key_id}/revoke")
+async def revoke_key(
+    key_id: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    record = await revoke_api_key(db, key_id)
+    if record is None:
+        flash(request, "That key no longer exists.", "error")
+    else:
+        flash(request, f"Revoked {record.name}.", "success")
+    return _redirect("/keys")
+
+
+@router.get("/mcp")
+async def mcp_page(request: Request, db: DbDep) -> Any:
+    base_url = get_base_url(request)
+    return render(
+        request,
+        "mcp.html",
+        base_url=base_url,
+        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
+        key_expiry_options=EXPIRY_OPTIONS,
+        generated_url=None,
+        new_key=None,
+        current_page="mcp",
+    )
+
+
+@router.post("/dashboard/mcp/create")
+async def create_mcp_key(
+    request: Request,
+    db: DbDep,
+    name: Annotated[str, Form()],
+    expires_in: Annotated[str, Form()] = "7d",
+    csrf_token: Annotated[str, Form()] = "",
+) -> Any:
+    _csrf_guard(request, csrf_token)
+    base_url = get_base_url(request)
+    try:
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in)
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect("/mcp")
+    return render(
+        request,
+        "mcp.html",
+        base_url=base_url,
+        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
+        key_expiry_options=EXPIRY_OPTIONS,
+        generated_url=build_mcp_url(base_url, raw),
+        new_key={
+            "record": record,
+            "raw": raw,
+            "mcp_url": build_mcp_url(base_url, raw),
+        },
+        current_page="mcp",
+    )
+
+
+@router.post("/dashboard/mcp")
+async def resolve_mcp_token(
+    request: Request,
+    db: DbDep,
+    token: Annotated[str, Form()],
+    csrf_token: Annotated[str, Form()] = "",
+) -> Any:
+    _csrf_guard(request, csrf_token)
+    base_url = get_base_url(request)
+    raw = token.strip()
+    record = await find_valid_api_key(db, raw)
+    static_ok = bool(settings.control_api_token) and hmac.compare_digest(
+        raw, settings.control_api_token
+    )
+    if record is None and not static_ok:
+        flash(request, "That token is invalid, expired, or revoked.", "error")
+        return _redirect("/mcp")
+    return render(
+        request,
+        "mcp.html",
+        base_url=base_url,
+        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
+        key_expiry_options=EXPIRY_OPTIONS,
+        generated_url=build_mcp_url(base_url, raw),
+        new_key=None,
+        current_page="mcp",
+    )
+
+
+@router.get("/files")
+async def files_page(request: Request, db: DbDep) -> Any:
+    base_url = get_base_url(request)
+    records = list(
+        (
+            await db.scalars(
+                select(AgentFile)
+                .where(AgentFile.expires_at > utcnow())
+                .order_by(desc(AgentFile.created_at))
+                .limit(100)
+            )
+        ).all()
     )
     return render(
         request,
+        "files.html",
+        base_url=base_url,
+        files=_file_rows(records, base_url),
+        file_expiry_options=FILE_EXPIRY_OPTIONS,
+        new_file=None,
+        current_page="files",
+    )
+
+
+@router.post("/dashboard/files/upload")
+async def upload_dashboard_file(
+    request: Request,
+    db: DbDep,
+    file: Annotated[UploadFile, File()],
+    expires_in: Annotated[str, Form()] = "7d",
+    csrf_token: Annotated[str, Form()] = "",
+) -> Any:
+    _csrf_guard(request, csrf_token)
+    try:
+        expires_at = resolve_file_expiry(expires_in)
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect("/files")
+
+    original_name = safe_original_name(file.filename)
+    token = make_token()
+    stored_name = make_stored_name(original_name, token)
+    content_type = safe_content_type(file.content_type)
+    try:
+        try:
+            size_bytes, sha256 = await store_upload_stream(
+                file, stored_name, content_type, settings.max_upload_bytes
+            )
+        except ValueError as exc:
+            flash(request, f"Upload failed: {exc}", "error")
+            return _redirect("/files")
+    finally:
+        await file.close()
+
+    record = AgentFile(
+        token=token,
+        original_name=original_name,
+        stored_name=stored_name,
+        content_type=content_type,
+        size_bytes=size_bytes,
+        sha256=sha256,
+        expires_at=expires_at,
+    )
+    db.add(record)
+    try:
+        await db.commit()
+        await db.refresh(record)
+    except Exception:
+        await delete_stored_file(stored_name)
+        raise
+
+    base_url = get_base_url(request)
+    records = list(
+        (
+            await db.scalars(
+                select(AgentFile)
+                .where(AgentFile.expires_at > utcnow())
+                .order_by(desc(AgentFile.created_at))
+                .limit(100)
+            )
+        ).all()
+    )
+    return render(
+        request,
+        "files.html",
+        base_url=base_url,
+        files=_file_rows(records, base_url),
+        file_expiry_options=FILE_EXPIRY_OPTIONS,
+        new_file=_file_rows([record], base_url)[0],
+        current_page="files",
+    )
+
+
+@router.get("/agent-guide")
+async def agent_guide(request: Request, db: DbDep) -> Any:
+    base_url = get_base_url(request)
+    active_keys = [
+        row for row in await _key_rows(db, base_url) if row["status"] == "active"
+    ]
+    prompt_token = settings.control_api_token
+    for row in active_keys:
+        raw = reveal_key(row["record"])
+        if raw:
+            prompt_token = raw
+            break
+    agent_prompt = build_agent_prompt(base_url, prompt_token)
+    return render(
+        request,
         "agent_guide.html",
+        base_url=base_url,
+        keys=active_keys,
         agent_prompt=agent_prompt,
-        control_api_token=settings.control_api_token,
-        auth_value=auth_value,
         current_page="guide",
     )
 
@@ -452,13 +698,53 @@ async def agent_guide(request: Request) -> Any:
 public_router = APIRouter(include_in_schema=False)
 
 
-@public_router.get("/agent.md", response_class=FileResponse)
-async def agent_markdown() -> FileResponse:
+@public_router.get("/agent.md", response_class=PlainTextResponse)
+async def agent_markdown(
+    request: Request,
+    db: DbDep,
+    token: str | None = None,
+) -> PlainTextResponse:
+    """Serve the agent manifest, optionally with a generated token embedded.
+
+    The tokenized URL ends in ``/agent.md?token=...`` and is the value shown
+    on the MCP page. It is treated as a capability URL: no cache, no referrer,
+    and no indexing.
+    """
+
     path = BASE_DIR / "AGENT.md"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="AGENT.md is not installed.")
-    return FileResponse(
-        path,
+
+    base_url = get_base_url(request)
+    text = path.read_text(encoding="utf-8")
+    # The manifest is a template: the deployment hostname is injected at runtime.
+    text = text.replace("{BASE_URL}", base_url)
+
+    headers = {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Robots-Tag": "noindex, nofollow",
+    }
+    if token:
+        record = await find_valid_api_key(db, token)
+        static_ok = bool(settings.control_api_token) and hmac.compare_digest(
+            token, settings.control_api_token
+        )
+        if record is None and not static_ok:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired token.",
+                headers={"Cache-Control": "no-store"},
+            )
+        text = (
+            text.replace("<CONTROL_API_TOKEN>", token)
+            .replace("<ACCESS_TOKEN>", token)
+            .replace("{CONTROL_API_TOKEN}", token)
+            .replace("replace-with-your-control-plane-token", token)
+        )
+
+    return PlainTextResponse(
+        text,
         media_type="text/markdown; charset=utf-8",
-        headers={"Cache-Control": "public, max-age=300"},
+        headers=headers,
     )

@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import secrets
+import shlex
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -23,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import AgentFile, utcnow
+from app.models import AgentFile, as_utc, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,24 @@ _SAFE_EXTENSION = re.compile(r"^[A-Za-z0-9]{1,12}$")
 _CHUNK_SIZE = 1024 * 1024
 _SUPABASE_TIMEOUT = httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0)
 _SUPABASE_SIGNED_URL_SECONDS = 300
+
+# A far-future sentinel keeps ``expires_at`` non-null for the existing schema
+# while representing a file that should never be cleaned up.
+NEVER_EXPIRY = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+
+FILE_EXPIRY_CHOICES: dict[str, int | None] = {
+    "1d": 1,
+    "7d": 7,
+    "30d": 30,
+    "never": None,
+}
+
+FILE_EXPIRY_OPTIONS: list[tuple[str, str]] = [
+    ("1d", "1 day"),
+    ("7d", "1 week"),
+    ("30d", "1 month"),
+    ("never", "Never expires"),
+]
 
 
 class StorageObjectMissing(RuntimeError):
@@ -395,8 +415,53 @@ def make_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def new_expiry():
-    return utcnow() + timedelta(days=settings.file_ttl_days)
+def resolve_file_expiry(choice: str | None, *, default_days: int | None = None) -> datetime:
+    """Resolve an upload retention choice to an expiry datetime."""
+
+    value = (choice or "").strip().lower()
+    if not value:
+        days = settings.file_ttl_days if default_days is None else default_days
+        return utcnow() + timedelta(days=days)
+    if value in {"never", "none", "0"}:
+        return NEVER_EXPIRY
+    days = FILE_EXPIRY_CHOICES.get(value)
+    if days is None:
+        raise ValueError("Choose 1 day, 1 week, 1 month, or never.")
+    return utcnow() + timedelta(days=days)
+
+
+def expires_in_days(value: datetime | None) -> int | None:
+    """Whole days left, or ``None`` for a never-expiring file."""
+
+    if value is None:
+        return None
+    value = as_utc(value)
+    if value.year >= 9999:
+        return None
+    remaining = max(0.0, (value - utcnow()).total_seconds())
+    return max(0, math.ceil(remaining / 86400))
+
+
+def expiry_label(value: datetime | None) -> str:
+    if value is None or as_utc(value).year >= 9999:
+        return "Never"
+    remaining = expires_in_days(value)
+    if not remaining:
+        return "Expired"
+    labels = {1: "1 day", 7: "1 week", 30: "1 month"}
+    return labels.get(remaining, f"{remaining} days")
+
+
+def build_download_command(url: str, filename: str) -> str:
+    """A copy-paste curl command for the public download link."""
+
+    return f"curl -L -o {shlex.quote(filename or 'download.bin')} {shlex.quote(url)}"
+
+
+def new_expiry(days: int | None = None):
+    if days is None:
+        days = settings.file_ttl_days
+    return utcnow() + timedelta(days=days)
 
 
 async def cli_purge() -> None:

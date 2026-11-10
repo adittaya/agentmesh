@@ -2,7 +2,7 @@
 
 A production-oriented control plane for managing multiple CodeSandbox devboxes on behalf of AI agents.
 
-It combines a FastAPI control plane, an async SQLite database, a local Node.js bridge built on `@codesandbox/sdk`, a server-rendered dashboard, parallel orchestration, automatic wake-up of hibernated sandboxes, and a tokenized 7-day file dropzone.
+It combines a FastAPI control plane, an async SQLite database, a local Node.js bridge built on `@codesandbox/sdk`, a mobile-first server-rendered dashboard, generated API keys with tokenized MCP manifests, parallel orchestration, automatic wake-up of hibernated sandboxes, and a tokenized file dropzone with configurable retention.
 
 ```
 Browser / agent
@@ -117,13 +117,14 @@ any VPS; the app itself is unchanged.
 
 ## Features
 
-- **Dashboard** — add, edit, delete, refresh, wake, and hibernate sandbox profiles; live task stream via HTMX; artifact list; copy-to-clipboard agent prompt.
+- **Mobile-first dashboard** — a self-contained app shell with bottom navigation, fleet controls, live task polling, and no Tailwind/HTMX/Alpine CDN dependency.
+- **API keys & MCP** — generate scoped keys with 1-day, 1-week, 1-month, or never expiry; copy a tokenized `/agent.md` manifest URL; revoke instantly. Keys are stored as SHA-256 hashes plus an encrypted copy for URL regeneration.
 - **Agent API** — list profiles, run shell/Python, read/write files, collect specs, check status, resume, hibernate.
 - **Parallel orchestration** — round-robin or least-loaded scheduling across active sandboxes with `asyncio.gather` and bounded concurrency.
 - **Auto-wake** — bridge reconnects hibernated sessions and retries once; FastAPI adds a second resume/retry layer.
-- **File dropzone** — streamed uploads with a hard size cap, SHA-256, atomic move, unguessable public links, 7-day TTL, hourly cleanup worker, lazy expiry checks.
-- **Security** — encrypted credentials, optional bearer auth, optional dashboard Basic auth, CSRF tokens, CSP/security headers, trusted proxy handling, bridge shared secret.
-- **MCP-style guide** — `/agent.md` and `/agent-guide` provide copy-paste prompts, tool schemas, and endpoint examples.
+- **File dropzone** — dashboard upload with 1-day, 1-week, 1-month, or never expiry; public link plus a copy-ready `curl` command; streamed uploads with a hard size cap, SHA-256, atomic move, hourly cleanup, and lazy expiry checks.
+- **Security** — encrypted credentials, hashed API keys, optional bearer auth, optional dashboard Basic auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, bridge shared secret.
+- **MCP-style guide** — `/agent.md` can be fetched with a generated token, and `/agent-guide` provides copy-paste prompts, tool schemas, and endpoint examples.
 
 ## Requirements
 
@@ -249,9 +250,12 @@ curl -s -X POST "$SC_BASE/api/v1/sandbox/PROFILE_ID/run" \
 
 ## Dashboard
 
-- `/` — fleet, live tasks, dropzone, copy agent prompt.
-- `/agent-guide` — full human-readable playbook with copy buttons.
-- `/agent.md` — machine-readable markdown guide.
+- `/` — fleet controls, system status, live task stream, and quick actions.
+- `/keys` — generate, copy, and revoke API keys with an expiry.
+- `/mcp` — generate a tokenized `/agent.md` URL, or rebuild one from an existing key.
+- `/files` — upload a file, choose retention, copy the public link or `curl` command.
+- `/agent-guide` — human-readable playbook with copy buttons.
+- `/agent.md` — machine-readable markdown guide; add `?token=<key>` to embed a generated key.
 - `/docs` — OpenAPI/Swagger UI.
 - `/healthz` — public readiness (database + bridge).
 
@@ -260,15 +264,16 @@ curl -s -X POST "$SC_BASE/api/v1/sandbox/PROFILE_ID/run" \
 ```bash
 curl -s -X POST "$SC_BASE/api/v1/agent/upload" \
   -H "Authorization: Bearer $SC_TOKEN" \
-  -F "file=@./output.zip"
+  -F "file=@./output.zip" \
+  -F "expires_in=7d"
 ```
 
-The response contains `download_url`, `sha256`, and `expires_at`. Downloads are public and require no auth. The cleanup worker removes expired files hourly; `scripts/cleanup.py` runs the same cleanup on demand.
+The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: the configured `FILE_TTL_DAYS`). The response contains `download_url`, `sha256`, `expires_at`, and `expires_in_days` (`null` for never). Downloads are public and require no auth. The cleanup worker removes expired files hourly; `scripts/cleanup.py` runs the same cleanup on demand.
 
 ## Tests
 
 ```bash
-make test    # 29 pytest tests (temp SQLite + fake bridge)
+make test    # 37 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
@@ -303,9 +308,9 @@ app/
   main.py                 FastAPI app, lifespan, health, error handlers
   config.py               Environment settings + production validation
   database.py             Async engine, WAL pragmas, sessions
-  models.py               SandboxProfile, AgentFile, TaskRun
+  models.py               SandboxProfile, AgentFile, ApiKey, TaskRun
   schemas.py              Pydantic request/response models
-  security.py             Fernet, bearer/basic auth, CSRF
+  security.py             Fernet, hashed keys, bearer/basic auth, CSRF
   middleware.py           Trusted proxy headers
   agent_prompt.py         Copy-paste prompt generator
   templating.py           Jinja environment, filters, flash messages
@@ -313,13 +318,14 @@ app/
     api.py                Sandbox execution API
     orchestrate.py        Parallel fan-out
     agent_files.py        Upload/list/delete/public download
-    dashboard.py          Human UI, CRUD, HTMX partials, /agent.md
+    dashboard.py          UI, CRUD, keys, MCP URL, files, /agent.md
   services/
+    api_keys.py           Key generation, expiry, revocation, MCP URLs
     bridge.py             httpx bridge client + auto-wake
     execution.py          Task tracking + shared execution wrapper
-    files.py              Streaming storage, links, TTL cleanup
-  templates/              Jinja2 dashboard and guide
-  static/                 CSS, JS, favicon
+    files.py              Streaming storage, links, expiry, cleanup
+  templates/              Mobile app shell, keys, MCP, files, guide
+  static/                 Local CSS and JS (no CDN dependency)
 bridge/
   src/server.js           Express bridge, auth, error mapping
   src/codesandbox.js      SDK sessions, commands, fs, specs, auto-resume

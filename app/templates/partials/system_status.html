@@ -1,17 +1,13 @@
-{% from "macros/icons.html" import icon %}
-<div class="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
-  <div class="flex min-w-0 items-center gap-2">
-    <span class="{% if bridge_online %}text-acid-400{% else %}text-red-400{% endif %}">
-      {% if bridge_online %}{{ icon("wifi", "h-3.5 w-3.5") }}{% else %}{{ icon("wifi-off", "h-3.5 w-3.5") }}{% endif %}
-    </span>
-    <span class="truncate text-[11px] font-medium {% if bridge_online %}text-slate-300{% else %}text-red-200{% endif %}">
-      {% if bridge_online %}Node bridge online{% else %}Node bridge offline{% endif %}
-    </span>
-    {% if bridge_mock %}
-    <span class="rounded border border-amber-400/20 bg-amber-400/[0.06] px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-wider text-amber-300">mock</span>
-    {% endif %}
+<div class="status-row">
+  <span class="status-dot {% if bridge_online %}status-active{% else %}status-error{% endif %}"></span>
+  <div>
+    <strong>{% if bridge_online %}Node bridge online{% else %}Node bridge offline{% endif %}</strong>
+    <small>
+      {% if bridge_online %}
+        {{ bridge_health.version|default("1.0.0") }}{% if bridge_mock %} · mock mode{% endif %}
+      {% else %}
+        Check the bridge process
+      {% endif %}
+    </small>
   </div>
-  <span class="shrink-0 font-mono text-[9px] text-slate-600">
-    {% if bridge_online %}{{ bridge_health.version|default("1.0.0") }}{% else %}check process{% endif %}
-  </span>
 </div>
