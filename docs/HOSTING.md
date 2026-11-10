@@ -63,7 +63,11 @@ processes into one container keeps usage at ~730 hours/month.
 | Data | Free solution |
 | --- | --- |
 | Profiles / task history | **Supabase Postgres** free project via the IPv4 session pooler (`aws-1-<region>.pooler.supabase.com:5432`). Set `DATABASE_URL`. |
-| Uploaded artifacts | **Supabase Storage** private bucket (`agent-files`), created automatically. Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`. |
+| Uploaded artifacts | **Supabase Storage** private bucket (`agent-files`), created automatically. Files that exceed the Supabase 50 MB object limit or upload errors automatically fall back to **gofile.io** (unlimited size, no key required, guest links). |
+| Backend toggle | `STORAGE_BACKEND=local|supabase|gofile|auto`; default `auto`. |
+| Supabase upload cap | `SUPABASE_MAX_UPLOAD_BYTES=52428800` (50 MB). Adjust if you increase your storage tier. |
+| Supabase bucket URL | `SUPABASE_URL` (e.g. `https://<ref>.supabase.co`). |
+| Storage key per row | The `AgentFile` table now stores `storage_backend`, `storage_key` and `remote_url` so downloads route correctly even after restart. |
 | Local development | SQLite plus `STORAGE_DIR`; no Supabase variables needed. |
 
 The app normalises `postgresql://...?sslmode=require` to the asyncpg form and
