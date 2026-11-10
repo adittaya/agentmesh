@@ -185,10 +185,11 @@ async def dashboard_redirect() -> RedirectResponse:
 async def create_sandbox(
     request: Request,
     db: DbDep,
+    bridge: BridgeDep,
     name: Annotated[str, Form()],
     csb_api_key: Annotated[str, Form()],
-    csb_sandbox_id: Annotated[str, Form()],
     csrf_token: Annotated[str, Form()],
+    csb_sandbox_id: Annotated[str, Form()] = "",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     clean_name = " ".join(name.split()).strip()
@@ -198,15 +199,24 @@ async def create_sandbox(
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
         return _redirect("/")
+    if not api_key:
+        flash(request, "A CodeSandbox API token is required.", "error")
+        return _redirect("/")
+
+    if not clean_sandbox_id:
+        try:
+            created = await bridge.create_sandbox(api_key)
+            clean_sandbox_id = str(created.get("sandbox_id") or "").strip()
+        except Exception as exc:
+            logger.exception("Could not create a CodeSandbox sandbox")
+            flash(request, "Could not create a CodeSandbox sandbox from that API key.", "error")
+            return _redirect("/")
     if not SANDBOX_ID_RE.match(clean_sandbox_id):
         flash(
             request,
             "Sandbox ID may only contain letters, numbers, dots, dashes and underscores.",
             "error",
         )
-        return _redirect("/")
-    if not api_key:
-        flash(request, "A CodeSandbox API token is required.", "error")
         return _redirect("/")
 
     profile = SandboxProfile(
@@ -226,9 +236,10 @@ async def edit_sandbox(
     profile_id: str,
     request: Request,
     db: DbDep,
+    bridge: BridgeDep,
     name: Annotated[str, Form()],
-    csb_sandbox_id: Annotated[str, Form()],
     csrf_token: Annotated[str, Form()],
+    csb_sandbox_id: Annotated[str, Form()] = "",
     csb_api_key: Annotated[str, Form()] = "",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
@@ -244,6 +255,19 @@ async def edit_sandbox(
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
         return _redirect("/")
+
+    if not clean_sandbox_id:
+        if api_key:
+            try:
+                created = await bridge.create_sandbox(api_key)
+                clean_sandbox_id = str(created.get("sandbox_id") or "").strip()
+            except Exception:
+                logger.exception("Could not create a CodeSandbox sandbox")
+                flash(request, "Could not create a CodeSandbox sandbox from that API key.", "error")
+                return _redirect("/")
+        else:
+            clean_sandbox_id = profile.csb_sandbox_id
+
     if not SANDBOX_ID_RE.match(clean_sandbox_id):
         flash(
             request,

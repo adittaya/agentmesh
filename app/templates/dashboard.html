@@ -100,7 +100,7 @@
           </div>
           <div class="field">
             <label for="add-sandbox-id">CodeSandbox sandbox ID</label>
-            <input id="add-sandbox-id" name="csb_sandbox_id" class="input mono" type="text" placeholder="gl24xk" maxlength="160" required autocomplete="off" spellcheck="false">
+            <input id="add-sandbox-id" name="csb_sandbox_id" class="input mono" type="text" placeholder="Leave blank to create one" maxlength="160" autocomplete="off" spellcheck="false">
             <p class="hint">Use the short API sandbox ID, not the dashboard URL slug.</p>
           </div>
           <div class="field">
@@ -166,7 +166,7 @@
               </div>
               <div class="field">
                 <label for="edit-id-{{ profile.id }}">Sandbox ID</label>
-                <input id="edit-id-{{ profile.id }}" name="csb_sandbox_id" class="input mono" type="text" value="{{ profile.csb_sandbox_id }}" maxlength="160" required autocomplete="off" spellcheck="false">
+                <input id="edit-id-{{ profile.id }}" name="csb_sandbox_id" class="input mono" type="text" value="{{ profile.csb_sandbox_id }}" maxlength="160" autocomplete="off" spellcheck="false">
               </div>
               <div class="field">
                 <label for="edit-key-{{ profile.id }}">Replace token (optional)</label>

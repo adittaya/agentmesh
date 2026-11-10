@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,6 +65,7 @@ async def list_sandboxes(db: DbDep) -> SandboxListResponse:
 async def create_sandbox_profile(
     body: SandboxCreateRequest,
     db: DbDep,
+    bridge: BridgeDep,
 ) -> SandboxPublic:
     """Create a sandbox profile from a curl/agent request.
 
@@ -72,10 +73,26 @@ async def create_sandbox_profile(
     encrypted before it is stored and is never returned.
     """
 
+    sandbox_id = (body.csb_sandbox_id or "").strip()
+    if not sandbox_id:
+        try:
+            created = await bridge.create_sandbox(body.csb_api_key)
+            sandbox_id = str(created.get("sandbox_id") or "").strip()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Could not create a CodeSandbox sandbox: {exc}",
+            ) from exc
+    if not sandbox_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="CodeSandbox did not return a sandbox id.",
+        )
+
     profile = SandboxProfile(
         name=body.name,
         csb_api_key=encrypt_secret(body.csb_api_key),
-        csb_sandbox_id=body.csb_sandbox_id,
+        csb_sandbox_id=sandbox_id,
         status="active",
     )
     db.add(profile)

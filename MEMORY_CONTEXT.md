@@ -253,3 +253,11 @@ make dev    # or: bash scripts/dev.sh
 - **Dashboard login:** username `commander`, password from `DASHBOARD_PASSWORD` in `.env.render`.
 - **Known limitation:** Render origin is still directly reachable if its hostname is known; Cloudflare is a proxy, not a network firewall.
 - **Memory/context files and code are updated locally but not yet committed or pushed.**
+
+## Update (2026-11-10 — API-key-only sandbox profiles)
+
+- Sandbox profiles can now be created with only a CodeSandbox API key.
+- The CodeSandbox sandbox ID is auto-created by the bridge when omitted.
+- Dashboard and `/api/v1/sandboxes` both support omitting `csb_sandbox_id`.
+- Bridge gained `POST /v1/sandboxes` and `createSandbox()` using `sdk.sandboxes.create()`.
+- All 37 tests pass.

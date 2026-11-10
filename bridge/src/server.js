@@ -5,6 +5,7 @@ import { config } from "./config.js";
 import { BridgeError, toBridgeError } from "./errors.js";
 import {
   closeBridgeSessions,
+  createSandbox,
   getSandboxSpecs,
   getSandboxStatus,
   hibernateSandbox,
@@ -15,6 +16,7 @@ import {
   writeSandboxFile,
 } from "./codesandbox.js";
 import {
+  mockCreateSandbox,
   mockExecute,
   mockHealth,
   mockHibernate,
@@ -109,6 +111,17 @@ app.get("/v1/health", (_req, res) => {
     uptime_seconds: Math.round(process.uptime()),
   });
 });
+
+app.post(
+  "/v1/sandboxes",
+  asyncHandler(async (req, res) => {
+    const apiKey = requireString(req.body, "apiKey", { max: 2000 });
+    const result = config.mock
+      ? await mockCreateSandbox()
+      : await createSandbox(apiKey);
+    res.json({ ok: true, ...result });
+  }),
+);
 
 app.post(
   "/v1/execute",

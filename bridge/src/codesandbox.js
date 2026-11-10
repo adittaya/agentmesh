@@ -186,6 +186,17 @@ async function readOutputFile(client, filePath, maxBytes) {
   }
 }
 
+export async function createSandbox(apiKey) {
+  const sdk = new CodeSandbox(apiKey);
+  const sandbox = await sdk.sandboxes.create({
+    title: "Sandbox Commander",
+  });
+  if (!sandbox || !sandbox.id) {
+    throw new Error("CodeSandbox did not return a sandbox id.");
+  }
+  return { sandbox_id: sandbox.id, bootup_type: sandbox.bootupType || "RUNNING" };
+}
+
 export async function runCommand(
   apiKey,
   sandboxId,

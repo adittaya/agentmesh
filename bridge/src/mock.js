@@ -173,6 +173,12 @@ export async function mockSpecs(sandboxId) {
   };
 }
 
+export async function mockCreateSandbox() {
+  const sandboxId = `mock-sandbox-${Math.random().toString(36).slice(2, 10)}`;
+  getSandbox(sandboxId);
+  return { sandbox_id: sandboxId, bootup_type: "RUNNING", status: "active" };
+}
+
 export function mockHealth() {
   return {
     status: "ok",

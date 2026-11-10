@@ -15,7 +15,9 @@ class SandboxCreateRequest(BaseModel):
     """Create a sandbox profile without the dashboard."""
 
     name: str = Field(..., min_length=1, max_length=120)
-    csb_sandbox_id: str = Field(..., min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._-]+$")
+    csb_sandbox_id: str | None = Field(
+        default=None, max_length=160, pattern=r"^[A-Za-z0-9._-]+$"
+    )
     csb_api_key: str = Field(..., min_length=1, max_length=2000)
 
     @field_validator("name")

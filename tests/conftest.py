@@ -118,6 +118,10 @@ class FakeBridge:
         self.record("hibernate", sandbox_id=sandbox_id)
         return {"status": "sleeping"}
 
+    async def create_sandbox(self, api_key: str, **kwargs: Any) -> dict[str, Any]:
+        self.record("create_sandbox", api_key=api_key, **kwargs)
+        return {"sandbox_id": "csb-test-1", "bootup_type": "RUNNING", "status": "active"}
+
 
 async def _truncate() -> None:
     async with AsyncSessionLocal() as db:
@@ -177,17 +181,19 @@ def create_profile(
     client: TestClient,
     *,
     name: str = "test-box",
-    sandbox_id: str = "csb-test-1",
+    sandbox_id: str | None = "csb-test-1",
     api_key: str = "fake-key",
 ) -> dict[str, Any]:
+    data = {
+        "name": name,
+        "csb_api_key": api_key,
+        "csrf_token": csrf_token(client),
+    }
+    if sandbox_id is not None:
+        data["csb_sandbox_id"] = sandbox_id
     response = client.post(
         "/dashboard/sandbox",
-        data={
-            "name": name,
-            "csb_sandbox_id": sandbox_id,
-            "csb_api_key": api_key,
-            "csrf_token": csrf_token(client),
-        },
+        data=data,
         follow_redirects=False,
     )
     assert response.status_code == 303, response.text
