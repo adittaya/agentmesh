@@ -9,6 +9,8 @@ htmlcov/
 
 # Runtime data
 .env
+.env.render
+.env.production
 *.db
 *.db-shm
 *.db-wal

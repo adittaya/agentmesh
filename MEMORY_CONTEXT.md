@@ -10,17 +10,19 @@ The project is now **complete** with all core features implemented, tested, and 
 - **UI/UX:** Monochrome black-and-white design system, mobile-first. 390px audit passes
   (no horizontal overflow, touch targets >= 36px, modal layers above the sticky header).
   Screenshots live in `screenshots/`.
-- **Permanent HTTPS (no billing):** Render free Docker blueprint (`render.yaml` +
-  `Dockerfile`) runs FastAPI and the Node bridge in one container on a stable
-  `https://*.onrender.com` URL. No card required; sleeps after 15 min idle.
+- **Permanent HTTPS (no billing):** Live at <https://sandbox-commander.onrender.com>.
+  Render free Docker blueprint (`render.yaml` + `Dockerfile`) runs FastAPI and the
+  Node bridge in one container. No card required; sleeps after 15 min idle.
+  Verified live: health, Supabase DB, profile create/list/delete, upload/download/delete.
 - **Local HTTPS fallback:** `make https` uses a Cloudflare quick tunnel; requires the
   laptop to stay on. Verified create/run/specs/delete over the public URL.
-- **Persistence:** optional Neon Postgres via `DATABASE_URL` (asyncpg normalisation
-  implemented); otherwise SQLite plus `SEED_CSB_*` bootstrap on cold start.
-- **Hosted demo:** <https://sandbox-commander-9f3a.web.app> — Firebase Hosting (Spark/free).
-  Static snapshot of the real templates plus `deploy/hosting/demo.js`; Cloud Run is
-  impossible without a billing account, so the backend stays local.
-- **Tests:** 29 pytest tests (`tests/`), 20/20 Node-bridge E2E checks
+- **Persistence:** Supabase Postgres via the IPv4 session pooler (`DATABASE_URL`,
+  asyncpg normalisation) and private Supabase Storage (`agent-files` bucket) for
+  uploads. The bucket is created on startup; downloads use short-lived signed URLs.
+  No `SEED_CSB_*` variables are configured; accounts are added via the website/API.
+- **Hosted demo:** <https://sandbox-commander-9f3a.web.app> — Firebase Hosting
+  (Spark/free), static snapshot only. The real backend is Render.
+- **Tests:** 30 pytest tests (`tests/`), 20/20 Node-bridge E2E checks
   (`scripts/e2e_smoke.py`), Ruff clean.
 - **CI:** `.github/workflows/ci.yml` runs Ruff, pytest, and bridge syntax checks.
 - **Production test:** `scripts/production_test.py` reached the real CodeSandbox API.
@@ -214,8 +216,8 @@ make dev    # or: bash scripts/dev.sh
 ## git / GitHub Status
 - ✅ Local repo initialized with `git init`; original 2 commits on `main`
 - ✅ Remote configured: `https://github.com/adittaya/sandbox-commander`
-- ✅ UI, tests, CI, Firebase demo, Render blueprint, and production test committed as `46e9c7f` and pushed to `main`
+- ✅ UI, tests, CI, Firebase demo, Render deployment, Supabase persistence/storage committed through `f40f470` and pushed to `main`
 - ✅ `.gitignore` excludes `.venv/`, `*.db*`, `data/*`, `storage/drops/*`, `bridge/node_modules/`, `dist/`
 
 ---
-*Memory context updated 2026-11-10. Core features, tests, CI, Firebase demo, and a free Render Docker blueprint are pushed. Render deployment itself needs the owner to authorize the GitHub app once; real CodeSandbox VM start is still blocked by an upstream workspace freeze.*
+*Memory context updated 2026-11-10. The backend is live on Render at https://sandbox-commander.onrender.com with Supabase Postgres and Supabase Storage, verified end-to-end. Real CodeSandbox VM start is still blocked by an upstream workspace freeze until the account is unfrozen.*

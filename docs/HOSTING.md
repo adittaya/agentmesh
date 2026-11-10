@@ -58,24 +58,29 @@ processes into one container keeps usage at ~730 hours/month.
   lost on restart or deploy.
 - 0.1 CPU / 512 MB RAM. Enough for a control plane, not for heavy builds.
 
-### Persistence options
+### Persistence (configured)
 
 | Data | Free solution |
 | --- | --- |
-| Profiles / task history | Optional **Neon** Postgres (free, no card, 0.5 GB). Set `DATABASE_URL`. |
-| Profiles on SQLite | Auto-seed one profile from `SEED_CSB_*` at startup. Fine for curl use. |
-| Uploaded artifacts | Ephemeral. Add S3/R2/Supabase Storage if artifacts must survive. |
+| Profiles / task history | **Supabase Postgres** free project via the IPv4 session pooler (`aws-1-<region>.pooler.supabase.com:5432`). Set `DATABASE_URL`. |
+| Uploaded artifacts | **Supabase Storage** private bucket (`agent-files`), created automatically. Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`. |
+| Local development | SQLite plus `STORAGE_DIR`; no Supabase variables needed. |
 
 The app normalises `postgresql://...?sslmode=require` to the asyncpg form and
-skips SQLite pragmas automatically, so a Neon URL works without code changes.
+skips SQLite pragmas automatically. Downloads are redirected to short-lived
+signed Storage URLs, so artifact bytes do not pass through the Render container.
 
 ## Deploy
 
 1. Create a free Render account with GitHub (no card).
 2. **New → Blueprint**, connect `adittaya/sandbox-commander`, apply `render.yaml`.
-3. Set `SEED_CSB_SANDBOX_ID` and `SEED_CSB_API_KEY` when prompted.
+3. Add a Supabase `DATABASE_URL`, `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY`. Do **not** put CodeSandbox credentials in the
+   blueprint: each account is added through the website/API after deploy.
 4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the service's
    Environment tab.
-5. Call `https://<service>.onrender.com` with curl.
+5. Open `https://<service>.onrender.com`, sign in, and add one sandbox profile
+   per CodeSandbox account from the dashboard.
+6. Call the same URL with curl.
 
 There is no Cloudflare, no tunnel, and no process running on your laptop.

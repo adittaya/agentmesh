@@ -41,24 +41,30 @@ Render runs the real backend on a stable `https://<service>.onrender.com` URL,
 not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
 Node bridge in one free container; `render.yaml` is a one-click blueprint.
 
+The production instance is **<https://sandbox-commander.onrender.com>**. Sign in
+with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`, then add one profile per
+CodeSandbox account from the dashboard. CodeSandbox API keys are encrypted in the
+database and never stored in the repository or the blueprint.
+
 1. Create a free Render account with GitHub (no payment details).
 2. Click the button above, or **New → Blueprint** and connect this repository.
-3. When prompted, set `SEED_CSB_SANDBOX_ID` (for example `gl24xk`) and
-   `SEED_CSB_API_KEY`. The profile is re-created automatically after a cold start.
+3. Set `DATABASE_URL` (Supabase/Neon session pooler) and the `SUPABASE_*`
+   storage variables when prompted. Without them the service falls back to
+   ephemeral SQLite and local files.
 4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the Render Environment tab.
-5. Use the service URL exactly like the local API.
+5. Open the service URL, add a sandbox account, and use the API.
 
 ```bash
-export SC_BASE='https://sandbox-commander-xxxx.onrender.com'
+export SC_BASE='https://sandbox-commander.onrender.com'
 export SC_TOKEN='the Render-generated API token'
 
 curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
 ```
 
 Free-tier behaviour: sleeps after 15 minutes idle (~1 minute cold start), 750
-instance-hours/month, ephemeral filesystem. For persistence across restarts, set
-`DATABASE_URL` to a free Neon Postgres URL. See [`docs/HOSTING.md`](docs/HOSTING.md)
-for the full provider comparison and limits.
+instance-hours/month, ephemeral filesystem. Profiles and uploads survive restarts
+because they live in Supabase Postgres and a private Supabase Storage bucket. See
+[`docs/HOSTING.md`](docs/HOSTING.md) for the full provider comparison and limits.
 
 ## Local HTTPS tunnel (no account, laptop must stay on)
 
@@ -206,9 +212,12 @@ returns `sandbox_not_found` from CodeSandbox.
 | `COOKIE_SECURE` | `false` | Secure session cookie |
 | `TRUST_PROXY_HEADERS` | `true` | Honor `X-Forwarded-*` from trusted peers |
 | `TRUSTED_PROXY_HOSTS` | `127.0.0.1,::1` | Comma-separated trusted proxy addresses |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./data/sandbox_commander.db` | Async SQLAlchemy URL |
-| `STORAGE_DIR` | `./storage/drops` | Uploaded artifact storage |
-| `MAX_UPLOAD_BYTES` | `2147483648` | Per-file upload cap |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./data/sandbox_commander.db` | Async SQLAlchemy URL (Supabase/Neon session pooler on port 5432) |
+| `STORAGE_DIR` | `./storage/drops` | Local uploaded-artifact storage (ignored when Supabase is configured) |
+| `SUPABASE_URL` | blank | Supabase project URL, e.g. `https://<ref>.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | blank | Server-only key; enables private Supabase Storage uploads |
+| `SUPABASE_STORAGE_BUCKET` | `agent-files` | Private bucket created automatically at startup |
+| `MAX_UPLOAD_BYTES` | `2147483648` | Per-file upload cap (set `52428800` on Supabase free) |
 | `FILE_TTL_DAYS` | `7` | Artifact retention |
 | `CLEANUP_ENABLED` | `true` | Run the in-process cleanup worker |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | Cleanup frequency |
