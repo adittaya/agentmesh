@@ -382,6 +382,26 @@ def test_postgres_url_normalized_for_asyncpg() -> None:
     assert blank.database_url.startswith("sqlite+aiosqlite:///")
 
 
+def test_supabase_storage_settings() -> None:
+    configured = Settings(
+        _env_file=None,
+        supabase_url="https://demo.supabase.co/",
+        supabase_service_role_key="service-role-key",
+        supabase_storage_bucket="agent-files",
+    )
+    assert configured.supabase_storage_enabled
+    assert configured.supabase_url == "https://demo.supabase.co"
+
+    disabled = Settings(_env_file=None)
+    assert not disabled.supabase_storage_enabled
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, supabase_url="https://demo.supabase.co")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, supabase_storage_bucket="Bad Bucket!")
+
+
 def test_production_rejects_placeholder_secret() -> None:
     with pytest.raises(ValidationError):
         Settings(

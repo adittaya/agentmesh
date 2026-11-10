@@ -10,11 +10,14 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import aiofiles
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +29,13 @@ logger = logging.getLogger(__name__)
 
 _SAFE_EXTENSION = re.compile(r"^[A-Za-z0-9]{1,12}$")
 _CHUNK_SIZE = 1024 * 1024
+_SUPABASE_TIMEOUT = httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0)
+_SUPABASE_SIGNED_URL_SECONDS = 300
+
+
+class StorageObjectMissing(RuntimeError):
+    """Raised when a remote storage object no longer exists."""
+
 
 
 def safe_original_name(name: str | None) -> str:
@@ -66,6 +76,136 @@ def build_download_url(request_base_url: str, token: str) -> str:
     return f"{base}/api/v1/agent/download/{quote(token)}"
 
 
+def supabase_base_url() -> str:
+    return f"{settings.supabase_url.rstrip('/')}/storage/v1"
+
+
+def _supabase_headers(content_type: str | None = None) -> dict[str, str]:
+    key = settings.supabase_service_role_key
+    headers = {"Authorization": f"Bearer {key}", "apikey": key}
+    if content_type:
+        headers["Content-Type"] = content_type
+    return headers
+
+
+def _object_url(stored_name: str) -> str:
+    encoded = quote(stored_name, safe="")
+    return f"{supabase_base_url()}/object/{settings.supabase_storage_bucket}/{encoded}"
+
+
+def _storage_error(response: httpx.Response) -> str:
+    detail = (response.text or "").strip().replace("\n", " ")[:300]
+    return f"Supabase Storage returned HTTP {response.status_code}: {detail}"
+
+
+async def ensure_supabase_bucket() -> None:
+    """Create the configured private bucket if it does not exist yet."""
+
+    if not settings.supabase_storage_enabled:
+        return
+
+    bucket = settings.supabase_storage_bucket
+    async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+        existing = await client.get(
+            f"{supabase_base_url()}/bucket/{bucket}", headers=_supabase_headers()
+        )
+        if existing.status_code == 200:
+            logger.info("Supabase Storage bucket %r is ready.", bucket)
+            return
+        if existing.status_code not in {400, 404}:
+            raise RuntimeError(_storage_error(existing))
+
+        created = await client.post(
+            f"{supabase_base_url()}/bucket",
+            headers=_supabase_headers("application/json"),
+            json={"id": bucket, "name": bucket, "public": False},
+        )
+    if created.status_code in {200, 201}:
+        logger.info("Created private Supabase Storage bucket %r.", bucket)
+    elif created.status_code == 409 or "already exists" in created.text.lower():
+        logger.info("Supabase Storage bucket %r already exists.", bucket)
+    else:
+        raise RuntimeError(_storage_error(created))
+
+
+async def _upload_to_supabase(source: Path, stored_name: str, content_type: str) -> None:
+    async def body() -> AsyncIterator[bytes]:
+        async with aiofiles.open(source, "rb") as handle:
+            while True:
+                chunk = await handle.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+
+    headers = _supabase_headers(content_type)
+    headers["x-upsert"] = "false"
+    async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+        response = await client.post(_object_url(stored_name), headers=headers, content=body())
+    if response.status_code not in {200, 201}:
+        raise RuntimeError(_storage_error(response))
+
+
+async def create_download_url(stored_name: str) -> str:
+    """Return a short-lived signed URL for one private object."""
+
+    url = (
+        f"{supabase_base_url()}/object/sign/"
+        f"{settings.supabase_storage_bucket}/{quote(stored_name, safe='')}"
+    )
+    async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+        response = await client.post(
+            url,
+            headers=_supabase_headers("application/json"),
+            json={"expiresIn": _SUPABASE_SIGNED_URL_SECONDS},
+        )
+    if response.status_code == 404 or (
+        response.status_code == 400
+        and "not_found" in response.text.lower()
+    ):
+        raise StorageObjectMissing("Storage object not found.")
+    if response.status_code >= 400:
+        raise RuntimeError(_storage_error(response))
+
+    signed = (response.json() or {}).get("signedURL") or ""
+    if not signed:
+        raise StorageObjectMissing("Supabase did not return a signed URL.")
+    if signed.startswith(("http://", "https://")):
+        return signed
+    if signed.startswith("/"):
+        return f"{supabase_base_url()}{signed}"
+    return f"{supabase_base_url()}/{signed}"
+
+
+async def delete_stored_file(stored_name: str) -> bool:
+    """Delete bytes from Supabase Storage or the local storage directory."""
+
+    if settings.supabase_storage_enabled:
+        try:
+            async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+                response = await client.delete(
+                    _object_url(stored_name), headers=_supabase_headers()
+                )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Remote storage delete failed for %s: %s", stored_name, type(exc).__name__
+            )
+            return False
+        if response.status_code in {200, 204, 404}:
+            return True
+        logger.warning(
+            "Remote storage delete for %s returned HTTP %s.", stored_name, response.status_code
+        )
+        return False
+
+    try:
+        path = storage_path(stored_name)
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+        return True
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not remove agent file %s: %s", stored_name, exc)
+        return False
+
+
 def temp_storage_dir() -> Path:
     path = settings.storage_dir.parent / ".tmp"
     path.mkdir(parents=True, exist_ok=True)
@@ -82,10 +222,8 @@ async def delete_agent_file(
 
     removed = False
     try:
-        path = storage_path(record.stored_name)
-        await asyncio.to_thread(path.unlink, missing_ok=True)
-        removed = True
-    except (OSError, ValueError) as exc:
+        removed = await delete_stored_file(record.stored_name)
+    except Exception as exc:  # defensive: metadata must still be removable
         logger.warning("Could not remove agent file %s: %s", record.id, exc)
 
     await db.delete(record)
@@ -117,18 +255,17 @@ async def purge_expired_files(
         known_names: set[str] = set()
         for record in records:
             known_names.add(record.stored_name)
-            try:
-                path = storage_path(record.stored_name)
-                size = path.stat().st_size if path.exists() else 0
-                await asyncio.to_thread(path.unlink, missing_ok=True)
-                stats["bytes_reclaimed"] += size
+            if await delete_stored_file(record.stored_name):
+                stats["bytes_reclaimed"] += record.size_bytes
                 stats["expired"] += 1
-            except (OSError, ValueError) as exc:
-                logger.warning("Failed deleting expired file %s: %s", record.id, exc)
-            await db.delete(record)
+                await db.delete(record)
+            else:
+                logger.warning(
+                    "Keeping metadata for expired file %s; storage delete failed.", record.id
+                )
         await db.commit()
 
-        if clean_orphans:
+        if clean_orphans and not settings.supabase_storage_enabled:
             all_names = set((await db.scalars(select(AgentFile.stored_name))).all())
             threshold = time.time() - max(settings.file_ttl_days * 86400, 86400)
             root = settings.storage_dir
@@ -212,8 +349,6 @@ async def write_upload_stream(file_obj: Any, destination: Path, max_bytes: int) 
 
     import hashlib
 
-    import aiofiles
-
     hasher = hashlib.sha256()
     size = 0
     async with aiofiles.open(destination, "wb") as handle:
@@ -228,6 +363,32 @@ async def write_upload_stream(file_obj: Any, destination: Path, max_bytes: int) 
             await _write_chunk(handle, chunk)
     await asyncio.to_thread(os.chmod, destination, 0o600)
     return size, hasher.hexdigest()
+
+
+async def store_upload_stream(
+    file_obj: Any,
+    stored_name: str,
+    content_type: str,
+    max_bytes: int,
+) -> tuple[int, str]:
+    """Stream an upload to its final backend, returning (size, sha256).
+
+    The bytes are always hashed while streaming. On hosted deployments they are
+    then pushed to Supabase Storage; locally they are moved atomically into
+    STORAGE_DIR. The temporary file is removed in all cases.
+    """
+
+    temp_path = _new_temp_path()
+    try:
+        size, sha256 = await write_upload_stream(file_obj, temp_path, max_bytes)
+        if settings.supabase_storage_enabled:
+            await _upload_to_supabase(temp_path, stored_name, content_type)
+        else:
+            destination = storage_path(stored_name)
+            await asyncio.to_thread(os.replace, temp_path, destination)
+        return size, sha256
+    finally:
+        await asyncio.to_thread(temp_path.unlink, missing_ok=True)
 
 
 def make_token() -> str:

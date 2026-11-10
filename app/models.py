@@ -12,12 +12,21 @@ from app.database import Base
 
 
 def utcnow() -> datetime:
-    """Naive UTC timestamps for consistent SQLite storage.
+    """Return the current UTC time as a timezone-aware datetime.
 
-    API responses add a ``Z`` suffix explicitly.
+    Postgres returns aware datetimes while SQLite drops the offset; use
+    :func:`as_utc` before comparing values read from the database.
     """
 
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(timezone.utc)
+
+
+def as_utc(value: datetime) -> datetime:
+    """Normalise a database datetime (naive SQLite or aware Postgres) to UTC."""
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def new_uuid() -> str:

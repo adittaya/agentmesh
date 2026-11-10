@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 from typing import Annotated
 
 from fastapi import (
@@ -18,28 +16,30 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.exceptions import UploadTooLarge
-from app.models import AgentFile, utcnow
+from app.models import AgentFile, as_utc, utcnow
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
 from app.security import require_api_token
 from app.services.execution import iso_utc
 from app.services.files import (
-    _new_temp_path,
+    StorageObjectMissing,
     build_download_url,
+    create_download_url,
     delete_agent_file,
+    delete_stored_file,
     make_stored_name,
     make_token,
     new_expiry,
     safe_content_type,
     safe_original_name,
     storage_path,
-    write_upload_stream,
+    store_upload_stream,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,22 +79,17 @@ async def upload_agent_file(
     original_name = safe_original_name(file.filename)
     token = make_token()
     stored_name = make_stored_name(original_name, token)
-    destination = storage_path(stored_name)
-    temp_path = _new_temp_path()
+    content_type = safe_content_type(file.content_type)
 
     try:
         try:
-            size_bytes, sha256 = await write_upload_stream(
-                file, temp_path, settings.max_upload_bytes
+            size_bytes, sha256 = await store_upload_stream(
+                file, stored_name, content_type, settings.max_upload_bytes
             )
         except ValueError as exc:
             raise UploadTooLarge(
                 f"Upload exceeds the {settings.max_upload_bytes} byte limit."
             ) from exc
-        await asyncio.to_thread(os.replace, temp_path, destination)
-    except Exception:
-        await asyncio.to_thread(temp_path.unlink, missing_ok=True)
-        raise
     finally:
         await file.close()
 
@@ -102,7 +97,7 @@ async def upload_agent_file(
         token=token,
         original_name=original_name,
         stored_name=stored_name,
-        content_type=safe_content_type(file.content_type),
+        content_type=content_type,
         size_bytes=size_bytes,
         sha256=sha256,
         expires_at=new_expiry(),
@@ -112,7 +107,7 @@ async def upload_agent_file(
         await db.commit()
         await db.refresh(record)
     except Exception:
-        await asyncio.to_thread(destination.unlink, missing_ok=True)
+        await delete_stored_file(stored_name)
         raise
 
     return AgentUploadResponse(
@@ -184,22 +179,52 @@ async def delete_agent_file_api(token: str, db: DbDep) -> dict[str, bool]:
     "/download/{token}",
     name="download_agent_file",
     summary="Public tokenized file download",
+    response_model=None,
 )
 async def download_agent_file(
     db: DbDep,
     token: str = Path(..., min_length=20, max_length=128),
-) -> FileResponse:
+) -> FileResponse | RedirectResponse:
     """Public download endpoint. The UUID-grade token is the capability."""
 
     record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
 
-    if record.expires_at <= utcnow():
+    if as_utc(record.expires_at) <= utcnow():
         await delete_agent_file(db, record)
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
             detail="This download link has expired.",
+        )
+
+    if settings.supabase_storage_enabled:
+        try:
+            signed_url = await create_download_url(record.stored_name)
+        except StorageObjectMissing:
+            await delete_agent_file(db, record)
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="The file is no longer available.",
+            )
+        except Exception:
+            logger.exception("Could not sign download URL for agent file %s.", record.id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Storage backend is temporarily unavailable.",
+            )
+
+        record.download_count += 1
+        record.last_downloaded_at = utcnow()
+        await db.commit()
+        return RedirectResponse(
+            signed_url,
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Robots-Tag": "noindex, nofollow",
+            },
         )
 
     try:

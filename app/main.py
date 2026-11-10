@@ -22,7 +22,11 @@ from app.exceptions import AppError
 from app.middleware import TrustedProxyHeadersMiddleware
 from app.routers import agent_files, api, dashboard, orchestrate
 from app.services.bridge import BridgeClient
-from app.services.files import cleanup_worker, mark_stale_tasks_interrupted
+from app.services.files import (
+    cleanup_worker,
+    ensure_supabase_bucket,
+    mark_stale_tasks_interrupted,
+)
 from app.services.seed import seed_default_profile
 
 logging.basicConfig(
@@ -37,6 +41,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.ensure_directories()
     settings.log_security_warnings()
     await init_db()
+    if settings.supabase_storage_enabled:
+        try:
+            await ensure_supabase_bucket()
+        except Exception:
+            logger.exception("Supabase Storage bucket check failed; uploads may fail.")
     await seed_default_profile()
     stale = await mark_stale_tasks_interrupted()
     if stale:

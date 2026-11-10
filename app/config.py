@@ -7,6 +7,7 @@ file).  Secrets are never printed by the application.
 from __future__ import annotations
 
 import logging
+import re
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -62,6 +63,13 @@ class Settings(BaseSettings):
     cleanup_enabled: bool = True
     cleanup_interval_seconds: int = 3600
 
+    # Optional Supabase Storage for uploaded artifacts. When both the URL and
+    # the service-role key are set, uploads go to this private bucket instead of
+    # the local filesystem (which is ephemeral on Render).
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+    supabase_storage_bucket: str = "agent-files"
+
     bridge_url: str = "http://127.0.0.1:8787"
     bridge_shared_secret: str = "dev-bridge-secret"
     bridge_timeout_seconds: float = 180.0
@@ -72,12 +80,23 @@ class Settings(BaseSettings):
     seed_csb_api_key: str = ""
     seed_profile_name: str = "default"
 
-    @field_validator("public_base_url", "bridge_url")
+    @field_validator("public_base_url", "bridge_url", "supabase_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         value = value.strip().rstrip("/")
         if value and not value.startswith(("http://", "https://")):
             raise ValueError("URL settings must start with http:// or https://.")
+        return value
+
+    @field_validator("supabase_storage_bucket")
+    @classmethod
+    def _validate_bucket_name(cls, value: str) -> str:
+        value = value.strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,62}", value):
+            raise ValueError(
+                "SUPABASE_STORAGE_BUCKET must be 2-63 lowercase letters, digits, "
+                "hyphens or underscores."
+            )
         return value
 
     @field_validator("storage_dir", mode="before")
@@ -144,6 +163,11 @@ class Settings(BaseSettings):
             raise ValueError("MAX_UPLOAD_BYTES must be greater than zero.")
         if self.cleanup_interval_seconds < 60:
             raise ValueError("CLEANUP_INTERVAL_SECONDS must be at least 60 seconds.")
+        if bool(self.supabase_url) != bool(self.supabase_service_role_key):
+            raise ValueError(
+                "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must either both be set "
+                "or both be blank."
+            )
         if self.is_production:
             if (
                 len(self.secret_key) < 32
@@ -178,6 +202,10 @@ class Settings(BaseSettings):
     @property
     def api_auth_enabled(self) -> bool:
         return bool(self.control_api_token)
+
+    @property
+    def supabase_storage_enabled(self) -> bool:
+        return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property
     def trusted_proxies(self) -> list[str]:

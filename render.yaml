@@ -28,12 +28,23 @@ services:
         value: "true"
       - key: TRUST_PROXY_HEADERS
         value: "true"
-      - key: SEED_PROFILE_NAME
-        value: default
-      # Optional: seed one profile on first boot (recommended on free/ephemeral).
-      - key: SEED_CSB_SANDBOX_ID
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      # Persistent profiles/task history. Use the Supabase "session pooler"
+      # host (IPv4) on port 5432, not the IPv6-only db.* host.
+      - key: DATABASE_URL
         sync: false
-      - key: SEED_CSB_API_KEY
+      # Private Supabase Storage bucket for the file dropzone.
+      - key: SUPABASE_URL
         sync: false
-      # Optional persistence: add DATABASE_URL manually in the Render dashboard
-      # with a Neon/Supabase Postgres URL. Without it the service uses SQLite.
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: agent-files
+      # Supabase free plan caps a single object at 50 MB.
+      - key: MAX_UPLOAD_BYTES
+        value: "52428800"
+      - key: FILE_TTL_DAYS
+        value: "7"
+      # CodeSandbox accounts are added through the website/API, one profile per
+      # account. No credentials are stored in this blueprint.
