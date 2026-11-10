@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime data
+.env
+*.db
+*.db-shm
+*.db-wal
+data/*
+!data/.gitkeep
+storage/drops/*
+!storage/drops/.gitkeep
+storage/.tmp/
+*.log
+
+# Node
+bridge/node_modules/
+bridge/npm-debug.log*
+node_modules/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

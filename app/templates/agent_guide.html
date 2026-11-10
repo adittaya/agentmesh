@@ -1,0 +1,460 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% macro snippet(id, code, title="") %}
+<div class="code-shell">
+  <div class="flex items-center justify-between border-b border-white/[0.06] px-3 py-2">
+    <span class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">{{ title }}</span>
+    <button type="button" class="copy-trigger inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-slate-500 transition hover:bg-white/[0.05] hover:text-acid-300" onclick="scCopyFromId('{{ id }}', this)" aria-label="Copy code">
+      {{ icon("copy", "h-3 w-3") }}
+      <span class="text-[9px]">copy</span>
+    </button>
+  </div>
+  <pre><code id="{{ id }}">{{ code }}</code></pre>
+</div>
+{% endmacro %}
+
+{% block title %}Agent playbook · Sandbox Commander{% endblock %}
+
+{% block content %}
+{% set list_curl %}curl -s "{{ api_base_url }}/api/v1/sandboxes" \
+  -H "{{ auth_value }}"{% endset %}
+{% set run_curl %}curl -s -X POST "{{ api_base_url }}/api/v1/sandbox/<PROFILE_ID>/run" \
+  -H "{{ auth_value }}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "command": "python3 -c \"print(42)\"",
+    "mode": "shell",
+    "cwd": "/project/sandbox",
+    "timeout_seconds": 120
+  }'{% endset %}
+{% set write_body %}{
+  "path": "/project/sandbox/report.txt",
+  "content": "hello from the agent",
+  "encoding": "text",
+  "create_dirs": true,
+  "overwrite": true
+}{% endset %}
+{% set read_body %}{
+  "path": "/project/sandbox/report.txt",
+  "encoding": "text",
+  "max_bytes": 2000000
+}{% endset %}
+{% set parallel_body %}{
+  "tasks": [
+    {
+      "name": "unit tests",
+      "action": "run",
+      "command": "pytest -q",
+      "cwd": "/project/sandbox"
+    },
+    {
+      "name": "production build",
+      "action": "run",
+      "command": "npm run build",
+      "cwd": "/project/sandbox"
+    },
+    {
+      "name": "read build log",
+      "action": "fs_read",
+      "path": "/project/sandbox/build.log"
+    }
+  ],
+  "strategy": "least_loaded",
+  "max_concurrency": 8
+}{% endset %}
+{% set upload_curl %}curl -s -X POST "{{ api_base_url }}/api/v1/agent/upload" \
+  -H "{{ auth_value }}" \
+  -F "file=@./output.zip"{% endset %}
+{% set upload_response %}{
+  "ok": true,
+  "token": "qS8...unguessable...",
+  "download_url": "{{ api_base_url }}/api/v1/agent/download/qS8...",
+  "filename": "output.zip",
+  "size_bytes": 4821934,
+  "sha256": "2f...",
+  "expires_at": "2026-11-17T09:30:00Z",
+  "expires_in_days": 7
+}{% endset %}
+{% set error_body %}{
+  "error": {
+    "code": "sandbox_suspended",
+    "message": "The sandbox was resumed but did not become ready in time.",
+    "details": {
+      "sandbox_id": "d3b07384-d9a0-4f0d-8c1a-2c4a7d6b4c11"
+    }
+  }
+}{% endset %}
+{% set mcp_tools %}[
+  {
+    "type": "function",
+    "function": {
+      "name": "list_sandboxes",
+      "description": "List CodeSandbox profiles available to this control plane.",
+      "parameters": { "type": "object", "properties": {} }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_command",
+      "description": "Run a shell or Python command inside a sandbox.",
+      "parameters": {
+        "type": "object",
+        "required": ["sandbox_id", "command"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "command": { "type": "string" },
+          "mode": { "type": "string", "enum": ["shell", "python"] },
+          "cwd": { "type": "string" },
+          "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 900 }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "write_sandbox_file",
+      "description": "Write a file inside a sandbox.",
+      "parameters": {
+        "type": "object",
+        "required": ["sandbox_id", "path", "content"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "path": { "type": "string" },
+          "content": { "type": "string" },
+          "encoding": { "type": "string", "enum": ["text", "base64"] }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_sandbox_file",
+      "description": "Read a file from a sandbox.",
+      "parameters": {
+        "type": "object",
+        "required": ["sandbox_id", "path"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "path": { "type": "string" },
+          "max_bytes": { "type": "integer" }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "orchestrate_parallel",
+      "description": "Distribute independent tasks across multiple active sandboxes.",
+      "parameters": {
+        "type": "object",
+        "required": ["tasks"],
+        "properties": {
+          "tasks": { "type": "array", "items": { "type": "object" } },
+          "sandbox_ids": { "type": "array", "items": { "type": "string" } },
+          "strategy": { "type": "string", "enum": ["round_robin", "least_loaded"] },
+          "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 20 }
+        }
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "upload_artifact",
+      "description": "Upload a large generated file and get a public, expiring download URL.",
+      "parameters": {
+        "type": "object",
+        "required": ["file"],
+        "properties": { "file": { "type": "string", "format": "binary" } }
+      }
+    }
+  }
+]{% endset %}
+
+<div class="relative mx-auto max-w-7xl px-4 pb-20 pt-8 sm:px-6 lg:px-8">
+  <!-- Hero -->
+  <section class="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0a1119] p-6 shadow-panel sm:p-9">
+    <div class="hero-grid absolute inset-0" aria-hidden="true"></div>
+    <div class="hero-glow absolute inset-0" aria-hidden="true"></div>
+    <div class="relative max-w-3xl">
+      <div class="inline-flex items-center gap-2 rounded-full border border-cyan-400/20 bg-cyan-400/[0.045] px-3 py-1.5">
+        <span class="font-mono text-[9px] uppercase tracking-[0.2em] text-cyan-300/90">Agent playbook / MCP-style tools</span>
+      </div>
+      <h1 class="mt-5 font-display text-3xl font-semibold leading-tight tracking-[-0.03em] text-white sm:text-5xl">Teach your agent<br><span class="bg-gradient-to-r from-cyan-300 via-acid-300 to-acid-400 bg-clip-text text-transparent">to command the fleet.</span></h1>
+      <p class="mt-4 max-w-2xl text-sm leading-7 text-slate-400">A complete, copy-paste guide for tool calling: discovery, execution, parallel fan-out, file transfer, auto-wake and a 7-day public artifact dropzone.</p>
+      <div class="mt-6 flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          x-data="{ copied: false }"
+          @click="copyAgentPrompt($el).then((ok) => { if (ok) { copied = true; setTimeout(() => copied = false, 1800); } })"
+          class="btn-primary"
+          data-includes-token="{{ 'true' if control_api_token else 'false' }}"
+        >
+          <span x-show="!copied" class="inline-flex items-center gap-2">{{ icon("copy", "h-4 w-4") }} Copy full agent prompt</span>
+          <span x-show="copied" x-cloak class="inline-flex items-center gap-2">{{ icon("check", "h-4 w-4") }} Copied</span>
+        </button>
+        <a href="/agent.md" target="_blank" rel="noreferrer" class="btn-secondary">{{ icon("file", "h-4 w-4") }} Open agent.md {{ icon("external", "h-3.5 w-3.5 text-slate-500") }}</a>
+        <a href="/docs" target="_blank" rel="noreferrer" class="btn-secondary">{{ icon("code", "h-4 w-4") }} OpenAPI</a>
+      </div>
+      <p class="mt-3 flex items-center gap-1.5 text-[11px] text-slate-600">{{ icon("shield", "h-3 w-3") }} The prompt includes your API token if one is configured. Treat it like a password.</p>
+    </div>
+  </section>
+
+  {% if not control_api_token %}
+  <div class="mt-4 flex items-start gap-2.5 rounded-2xl border border-amber-400/20 bg-amber-400/[0.045] px-4 py-3 text-xs leading-relaxed text-amber-100/80">
+    <span class="mt-0.5 text-amber-300">{{ icon("alert", "h-4 w-4") }}</span>
+    <span>No <code class="font-mono">CONTROL_API_TOKEN</code> is configured. The snippets below will work locally without auth, but you must set a token before exposing this control plane.</span>
+  </div>
+  {% endif %}
+
+  <div class="mt-8 grid items-start gap-8 lg:grid-cols-[13rem_minmax(0,1fr)]">
+    <!-- TOC -->
+    <aside class="sticky top-24 hidden lg:block">
+      <p class="px-2 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-600">On this page</p>
+      <nav class="mt-3 space-y-0.5 border-l border-white/[0.07]">
+        <a href="#connection" class="guide-toc-link">Connection</a>
+        <a href="#quickstart" class="guide-toc-link">Quickstart</a>
+        <a href="#tools" class="guide-toc-link">Tool reference</a>
+        <a href="#parallel" class="guide-toc-link">Parallel fan-out</a>
+        <a href="#dropzone" class="guide-toc-link">Artifact dropzone</a>
+        <a href="#errors" class="guide-toc-link">Auto-wake &amp; errors</a>
+        <a href="#mcp" class="guide-toc-link">MCP tool schema</a>
+        <a href="#prompt" class="guide-toc-link">Full prompt</a>
+      </nav>
+    </aside>
+
+    <div class="min-w-0 space-y-6">
+      <!-- Connection -->
+      <section id="connection" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300/70">01 / Connection</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">Point the agent at this server</h2>
+          <p class="mt-1 text-xs text-slate-500">Every agent API call uses the control-plane token. CodeSandbox keys never leave the server.</p>
+        </div>
+        <div class="space-y-4 p-5">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="rounded-xl border border-white/[0.06] bg-black/25 p-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="field-label !mb-0">Base URL</span>
+                <button type="button" class="copy-trigger text-slate-500 hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ api_base_url }}" aria-label="Copy base URL">{{ icon("copy", "h-3 w-3") }}</button>
+              </div>
+              <code class="mt-1.5 block truncate font-mono text-[11px] text-slate-300">{{ api_base_url }}</code>
+            </div>
+            <div class="rounded-xl border border-white/[0.06] bg-black/25 p-3" x-data="{ show: false }">
+              <div class="flex items-center justify-between gap-2">
+                <span class="field-label !mb-0">Bearer token</span>
+                {% if control_api_token %}
+                <div class="flex items-center gap-1.5">
+                  <button type="button" class="text-slate-500 hover:text-slate-200" @click="show = !show" aria-label="Toggle token visibility">
+                    <span x-show="!show">{{ icon("eye", "h-3 w-3") }}</span>
+                    <span x-show="show" x-cloak>{{ icon("eye-off", "h-3 w-3") }}</span>
+                  </button>
+                  <button type="button" class="copy-trigger text-slate-500 hover:text-acid-300" onclick="scCopy(this.dataset.copy, this)" data-copy="{{ control_api_token }}" aria-label="Copy token">{{ icon("copy", "h-3 w-3") }}</button>
+                </div>
+                {% endif %}
+              </div>
+              {% if control_api_token %}
+              <code x-show="!show" class="mt-1.5 block font-mono text-[11px] text-slate-300">{{ api_token_masked }}</code>
+              <code x-show="show" x-cloak class="mt-1.5 block break-all font-mono text-[10px] text-acid-300">{{ control_api_token }}</code>
+              {% else %}
+              <code class="mt-1.5 block font-mono text-[11px] text-amber-300">not configured</code>
+              {% endif %}
+            </div>
+          </div>
+          <div class="rounded-xl border border-cyan-400/10 bg-cyan-400/[0.025] p-4">
+            <p class="text-xs leading-relaxed text-slate-400">Agents discover the actual profile IDs by calling the sandbox list first. The <code class="font-mono text-cyan-300">sandbox_id</code> path parameter is the <em>profile</em> ID returned by that endpoint — not the raw CodeSandbox ID.</p>
+          </div>
+          {{ snippet("guide-list", list_curl, "Discover sandboxes") }}
+          <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">Response</p>
+            <pre class="mt-2 overflow-x-auto font-mono text-[10px] leading-6 text-slate-400">{
+  "sandboxes": [
+    {
+      "id": "d3b07384-d9a0-4f0d-8c1a-2c4a7d6b4c11",
+      "name": "build-runner-01",
+      "sandbox_id": "abc123def456",
+      "status": "active",
+      "active_tasks": 0,
+      "created_at": "2026-11-10T09:30:00Z"
+    }
+  ]
+}</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quickstart -->
+      <section id="quickstart" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-acid-400/70">02 / Quickstart</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">One command in 30 seconds</h2>
+          <p class="mt-1 text-xs text-slate-500">The agent lists the fleet, then runs a shell command inside the chosen devbox.</p>
+        </div>
+        <div class="space-y-4 p-5">
+          {{ snippet("guide-run", run_curl, "POST /sandbox/{id}/run") }}
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+              <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">Exit code 0</p>
+              <p class="mt-2 text-xs leading-relaxed text-slate-400">Command succeeded. Read <code class="font-mono text-slate-300">stdout</code> and <code class="font-mono text-slate-300">stderr</code>.</p>
+            </div>
+            <div class="rounded-xl border border-amber-400/10 bg-amber-400/[0.025] p-3">
+              <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-amber-300/60">Non-zero exit</p>
+              <p class="mt-2 text-xs leading-relaxed text-slate-400">Still HTTP 200. Inspect <code class="font-mono text-slate-300">exit_code</code>, <code class="font-mono text-slate-300">stdout</code>, <code class="font-mono text-slate-300">stderr</code> before reporting success.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tool reference -->
+      <section id="tools" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300/70">03 / Tools</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">The complete toolbox</h2>
+          <p class="mt-1 text-xs text-slate-500">All endpoints except public downloads require the bearer token.</p>
+        </div>
+        <div class="divide-y divide-white/[0.055]">
+          <div class="p-5">
+            <div class="flex flex-wrap items-center gap-2"><span class="method method-get">GET</span><code class="font-mono text-xs text-slate-300">/api/v1/sandbox/{sandbox_id}/specs</code></div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-500">Returns CPU core count, <code class="font-mono text-slate-400">free -h</code> memory output, <code class="font-mono text-slate-400">df -h</code> disk output and a raw combined report.</p>
+          </div>
+          <div class="p-5">
+            <div class="flex flex-wrap items-center gap-2"><span class="method method-post">POST</span><code class="font-mono text-xs text-slate-300">/api/v1/sandbox/{sandbox_id}/fs/write</code></div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-500">Write text or base64 binary content. Creates parent directories by default.</p>
+            {{ snippet("guide-write", write_body, "JSON body") }}
+          </div>
+          <div class="p-5">
+            <div class="flex flex-wrap items-center gap-2"><span class="method method-post">POST</span><code class="font-mono text-xs text-slate-300">/api/v1/sandbox/{sandbox_id}/fs/read</code></div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-500">Read a file with a hard <code class="font-mono text-slate-400">max_bytes</code> cap. Use base64 encoding for binary content.</p>
+            {{ snippet("guide-read", read_body, "JSON body") }}
+          </div>
+          <div class="p-5">
+            <div class="flex flex-wrap items-center gap-2"><span class="method method-get">GET</span><code class="font-mono text-xs text-slate-300">/api/v1/sandbox/{sandbox_id}/status</code><span class="method method-post">POST</span><code class="font-mono text-xs text-slate-300">/resume</code></div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-500">Status checks never wake a sandbox. Resume waits for the agent session to boot. Normal execution endpoints auto-wake hibernated devboxes.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Parallel -->
+      <section id="parallel" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-acid-400/70">04 / Orchestration</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">Fan out independent work</h2>
+          <p class="mt-1 text-xs text-slate-500">Tasks are distributed round-robin or least-loaded and executed with <code class="font-mono">asyncio.gather</code>.</p>
+        </div>
+        <div class="space-y-4 p-5">
+          {{ snippet("guide-parallel", parallel_body, "POST /api/v1/orchestrate/parallel") }}
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Default pool</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400">All active profiles. Pin a task with <code class="font-mono">sandbox_id</code> to target a specific devbox.</p></div>
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Strategies</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400"><code class="font-mono">round_robin</code> or <code class="font-mono">least_loaded</code>. Concurrency is capped at 20.</p></div>
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Results</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400">One entry per task in input order, with <code class="font-mono">status</code>, <code class="font-mono">result</code>, <code class="font-mono">error</code> and timing.</p></div>
+          </div>
+          <div class="rounded-xl border border-amber-400/10 bg-amber-400/[0.025] p-4 text-xs leading-relaxed text-slate-400">Do not parallelize dependent steps. Build in one task, test in another only if the artifact is already available to both.</div>
+        </div>
+      </section>
+
+      <!-- Dropzone -->
+      <section id="dropzone" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300/70">05 / Artifact dropzone</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">A public link for big outputs</h2>
+          <p class="mt-1 text-xs text-slate-500">Agents upload a ZIP or dataset, then paste the unguessable public link into chat. Files self-destruct after {{ file_ttl_days }} days.</p>
+        </div>
+        <div class="space-y-4 p-5">
+          {{ snippet("guide-upload", upload_curl, "Upload") }}
+          {{ snippet("guide-upload-response", upload_response, "Response") }}
+          <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+            <div class="flex flex-wrap items-center gap-2"><span class="method method-get">GET</span><code class="font-mono text-xs text-slate-300">/api/v1/agent/download/{token}</code><span class="rounded border border-acid-400/15 bg-acid-400/[0.05] px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-wider text-acid-300">public</span></div>
+            <p class="mt-2 text-xs leading-relaxed text-slate-500">No auth header is required for the download itself. The 256-bit token is the capability. Links return <code class="font-mono">410 Gone</code> once expired or deleted.</p>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Streaming</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400">Uploads are streamed to a temp file and atomically moved into place.</p></div>
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Limit</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400">{{ max_upload_bytes|filesizeformat }} per file by default; enforced during streaming.</p></div>
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3"><p class="font-mono text-[9px] uppercase tracking-widest text-slate-600">Cleanup</p><p class="mt-1.5 text-xs leading-relaxed text-slate-400">A background worker and lazy download checks remove expired files every hour.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Errors -->
+      <section id="errors" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-acid-400/70">06 / Resilience</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">Auto-wake &amp; error contract</h2>
+          <p class="mt-1 text-xs text-slate-500">Sleeping devboxes are resumed automatically, then the operation is retried once.</p>
+        </div>
+        <div class="space-y-4 p-5">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="rounded-xl border border-acid-400/10 bg-acid-400/[0.025] p-4">
+              <p class="text-xs font-semibold text-acid-200">What happens on suspend</p>
+              <ol class="mt-2 space-y-1.5 text-[11px] leading-relaxed text-slate-400">
+                <li>1. The bridge detects a hibernated/closed session.</li>
+                <li>2. It calls <code class="font-mono">sandboxes.resume()</code> and reconnects.</li>
+                <li>3. The original command is retried once.</li>
+                <li>4. The response includes <code class="font-mono">woke: true</code>.</li>
+              </ol>
+            </div>
+            <div class="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+              <p class="text-xs font-semibold text-slate-200">Stable error envelope</p>
+              <p class="mt-2 text-[11px] leading-relaxed text-slate-400">All failures use the same shape. HTTP 4xx means the request or sandbox state needs action; 5xx means upstream or bridge trouble.</p>
+            </div>
+          </div>
+          {{ snippet("guide-errors", error_body, "Error shape") }}
+          <div class="grid gap-2 text-[11px] text-slate-400 sm:grid-cols-2">
+            <p><code class="font-mono text-slate-300">sandbox_suspended</code> — wake failed; retry later.</p>
+            <p><code class="font-mono text-slate-300">codesandbox_auth_failed</code> — check the profile token.</p>
+            <p><code class="font-mono text-slate-300">bridge_unavailable</code> — Node bridge is down.</p>
+            <p><code class="font-mono text-slate-300">upload_too_large</code> — raise MAX_UPLOAD_BYTES or split file.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- MCP schema -->
+      <section id="mcp" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300/70">07 / Tool schema</p>
+          <h2 class="mt-1 font-display text-xl font-semibold text-white">Drop-in function definitions</h2>
+          <p class="mt-1 text-xs text-slate-500">Use these with an OpenAI-compatible tool-calling loop, or adapt them for any MCP host that accepts HTTP tools.</p>
+        </div>
+        <div class="p-5">
+          {{ snippet("guide-mcp-tools", mcp_tools, "JSON function definitions") }}
+          <p class="mt-3 text-[11px] leading-relaxed text-slate-500">Sandbox Commander is an MCP-style HTTP control plane, not a stdio MCP server. If your host requires native MCP transport, wrap these routes in a thin MCP adapter that proxies to the same endpoints.</p>
+        </div>
+      </section>
+
+      <!-- Full prompt -->
+      <section id="prompt" class="guide-section panel overflow-hidden">
+        <div class="border-b border-white/[0.06] px-5 py-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-acid-400/70">08 / Copy &amp; go</p>
+              <h2 class="mt-1 font-display text-xl font-semibold text-white">Full agent prompt</h2>
+              <p class="mt-1 text-xs text-slate-500">Paste this into a new agent session, then let it discover the fleet.</p>
+            </div>
+            <button type="button" class="btn-secondary" onclick="scCopyFromId('guide-prompt', this)">{{ icon("copy", "h-4 w-4") }} Copy prompt</button>
+          </div>
+        </div>
+        <div class="p-5">
+          <pre id="guide-prompt" class="max-h-[38rem] overflow-auto rounded-xl border border-white/[0.06] bg-black/30 p-4 font-mono text-[10px] leading-6 text-slate-400">{{ agent_prompt }}</pre>
+        </div>
+      </section>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-white/[0.02] px-5 py-4">
+        <p class="text-xs text-slate-500">Prefer machine-readable docs? The OpenAPI schema is live.</p>
+        <div class="flex gap-2">
+          <a href="/agent.md" class="btn-secondary !min-h-9 !rounded-lg !px-3 !text-[11px]">{{ icon("file", "h-3.5 w-3.5") }} agent.md</a>
+          <a href="/docs" class="btn-secondary !min-h-9 !rounded-lg !px-3 !text-[11px]">{{ icon("code", "h-3.5 w-3.5") }} Swagger</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.SC_AGENT_PROMPT = {{ agent_prompt|tojson }};
+</script>
+{% endblock %}

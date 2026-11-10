@@ -1,0 +1,239 @@
+"""Sandbox Commander FastAPI application entrypoint."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+from typing import Any, AsyncIterator
+
+from fastapi import Depends, FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.sessions import SessionMiddleware
+
+from app.config import BASE_DIR, settings
+from app.database import engine, get_db, init_db
+from app.exceptions import AppError
+from app.middleware import TrustedProxyHeadersMiddleware
+from app.routers import agent_files, api, dashboard, orchestrate
+from app.services.bridge import BridgeClient
+from app.services.files import cleanup_worker, mark_stale_tasks_interrupted
+
+logging.basicConfig(
+    level=logging.DEBUG if settings.debug else logging.INFO,
+    format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings.ensure_directories()
+    settings.log_security_warnings()
+    await init_db()
+    stale = await mark_stale_tasks_interrupted()
+    if stale:
+        logger.warning("Marked %s interrupted task(s) as failed on startup.", stale)
+
+    app.state.bridge = BridgeClient()
+    cleanup_task: asyncio.Task[None] | None = None
+    if settings.cleanup_enabled:
+        cleanup_task = asyncio.create_task(cleanup_worker(), name="agent-file-cleanup")
+        logger.info(
+            "File retention worker started (TTL=%s days, interval=%ss).",
+            settings.file_ttl_days,
+            settings.cleanup_interval_seconds,
+        )
+    try:
+        yield
+    finally:
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup_task
+        await app.state.bridge.close()
+        await engine.dispose()
+
+
+app = FastAPI(
+    title="Sandbox Commander",
+    description=(
+        "A multi-tenant CodeSandbox control plane for AI agents. "
+        "MCP-style REST tools, auto-wake, parallel orchestration and a 7-day file dropzone."
+    ),
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url=None,
+)
+
+if settings.trust_proxy_headers:
+    app.add_middleware(
+        TrustedProxyHeadersMiddleware,
+        trusted_hosts=settings.trusted_proxies,
+    )
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.secret_key,
+    session_cookie="sandbox_commander_session",
+    max_age=12 * 60 * 60,
+    same_site="lax",
+    https_only=settings.cookie_secure,
+)
+
+app.mount("/static", StaticFiles(directory=BASE_DIR / "app" / "static"), name="static")
+
+app.include_router(api.router)
+app.include_router(orchestrate.router)
+app.include_router(agent_files.router)
+app.include_router(dashboard.public_router)
+app.include_router(dashboard.router)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
+        "https://cdn.tailwindcss.com https://unpkg.com https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data:; connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    )
+    if settings.cookie_secure or (settings.public_base_url or "").startswith("https://"):
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    path = request.url.path
+    if path == "/" or path.startswith("/dashboard") or path.startswith("/agent-guide"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/healthz", include_in_schema=False)
+async def healthz(db: AsyncSession = Depends(get_db)) -> JSONResponse:
+    """Public liveness/readiness summary (never includes secrets)."""
+
+    try:
+        await db.execute(text("SELECT 1"))
+        database_ok = True
+    except Exception:
+        database_ok = False
+
+    bridge = getattr(app.state, "bridge", None)
+    bridge_online = False
+    bridge_info: dict[str, Any] = {}
+    if bridge is not None:
+        try:
+            bridge_info = await bridge.health()
+            bridge_online = True
+        except Exception:
+            bridge_online = False
+
+    healthy = database_ok and bridge_online
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={
+            "status": "ok" if healthy else "degraded",
+            "database": "ok" if database_ok else "error",
+            "bridge": "online" if bridge_online else "offline",
+            "bridge_info": bridge_info,
+            "mock": bool(bridge_info.get("mock")),
+        },
+    )
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(BASE_DIR / "app" / "static" / "favicon.svg")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots() -> Any:
+    return RedirectResponse("/static/robots.txt", status_code=307)
+
+
+@app.exception_handler(AppError)
+async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": exc.code,
+                "message": exc.message,
+                "details": exc.details,
+            }
+        },
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(
+    _request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    detail = exc.detail if isinstance(exc.detail, str) else "Request failed."
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "error": {
+                "code": f"http_{exc.status_code}",
+                "message": detail,
+                "details": {},
+            }
+        },
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(
+    _request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    errors = [
+        {
+            "loc": list(error.get("loc", [])),
+            "msg": error.get("msg", "Invalid value."),
+            "type": error.get("type", "value_error"),
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "error": {
+                "code": "validation_error",
+                "message": "Request validation failed.",
+                "details": {"errors": errors},
+            }
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled exception")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {
+                "code": "internal_error",
+                "message": "An internal server error occurred.",
+                "details": {},
+            }
+        },
+    )
