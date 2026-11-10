@@ -99,11 +99,6 @@
             <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
           </div>
           <div class="field">
-            <label for="add-sandbox-id">CodeSandbox sandbox ID</label>
-            <input id="add-sandbox-id" name="csb_sandbox_id" class="input mono" type="text" placeholder="Leave blank to create one" maxlength="160" autocomplete="off" spellcheck="false">
-            <p class="hint">Use the short API sandbox ID, not the dashboard URL slug.</p>
-          </div>
-          <div class="field">
             <label for="add-key">CodeSandbox API token</label>
             <input id="add-key" name="csb_api_key" class="input mono" type="password" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
             <p class="hint">Encrypted at rest. Never shown again after saving.</p>
@@ -163,10 +158,6 @@
               <div class="field">
                 <label for="edit-name-{{ profile.id }}">Display name</label>
                 <input id="edit-name-{{ profile.id }}" name="name" class="input" type="text" value="{{ profile.name }}" maxlength="120" required autocomplete="off">
-              </div>
-              <div class="field">
-                <label for="edit-id-{{ profile.id }}">Sandbox ID</label>
-                <input id="edit-id-{{ profile.id }}" name="csb_sandbox_id" class="input mono" type="text" value="{{ profile.csb_sandbox_id }}" maxlength="160" autocomplete="off" spellcheck="false">
               </div>
               <div class="field">
                 <label for="edit-key-{{ profile.id }}">Replace token (optional)</label>
