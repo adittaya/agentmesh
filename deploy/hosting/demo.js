@@ -1,193 +1,234 @@
 /* Static site shim for the Sandbox Commander dashboard.
  *
- * The real application runs on Render at https://sandbox-commander.onrender.com.
- * This file provides basic interactivity for the published static snapshot.
- * No network requests are made; all UI state is local to the browser.
+ * Static preview only; no backend is connected. This file provides local-only
+ * interactivity for the snapshot. No network requests are made and no real
+ * keys or files are created.
  */
 
 (function () {
   "use strict";
 
-  const toast = (message, type) =>
-    window.scToast ? window.scToast(message, type || "info", 2800) : console.info(message);
+  const toastRoot = document.getElementById("toast-root");
 
-  const titleCase = (value) =>
-    String(value || "")
-      .replace(/[-_]/g, " ")
-      .replace(/^\w/, (char) => char.toUpperCase());
-
-  function statusBadge(status) {
-    const base =
-      "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider";
-    if (status === "active") {
-      return `<span class="${base} border-white/25 bg-white/10 text-white"><span class="status-dot status-active"></span>active</span>`;
+  function toast(message, type) {
+    if (!toastRoot) {
+      console.info(message);
+      return;
     }
-    if (status === "sleeping") {
-      return `<span class="${base} border-white/20 bg-white/5 text-neutral-300"><span class="status-dot status-sleeping"></span>sleeping</span>`;
-    }
-    return `<span class="${base} border-white/30 bg-transparent text-neutral-200"><span class="status-dot status-error"></span>error</span>`;
+    const node = document.createElement("div");
+    node.className = "toast";
+    node.dataset.type = type || "info";
+    node.setAttribute("role", "status");
+    node.textContent = message;
+    toastRoot.appendChild(node);
+    window.setTimeout(() => {
+      node.classList.add("is-leaving");
+      window.setTimeout(() => node.remove(), 220);
+    }, 3400);
   }
 
-  function setStatus(card, status) {
-    if (!card) return;
-    const badge = [...card.querySelectorAll("span")].find((node) =>
-      ["active", "sleeping", "error"].includes(node.textContent.trim()),
+  function formPath(form) {
+    try {
+      return new URL(form.action, window.location.href).pathname;
+    } catch (_error) {
+      return "";
+    }
+  }
+
+  function closeDetails(form) {
+    const details = form.closest("details");
+    if (details) details.removeAttribute("open");
+  }
+
+  function articleFor(form) {
+    return form.closest("article");
+  }
+
+  function setDot(article, status) {
+    const dot = article?.querySelector(".status-dot");
+    if (!dot) return;
+    dot.classList.remove("status-active", "status-sleeping", "status-error");
+    dot.classList.add(`status-${status}`);
+  }
+
+  function setBadge(article, status) {
+    const badge = article?.querySelector(".badge");
+    if (!badge) return;
+    badge.className = `badge badge-${status}`;
+    badge.textContent = status;
+  }
+
+  function addSandbox(form) {
+    const data = new FormData(form);
+    const name = String(data.get("name") || "Demo sandbox").trim();
+    const sandboxId = String(data.get("csb_sandbox_id") || "demo-sandbox").trim();
+    const section = document.querySelector("#sandboxes");
+    let list = section?.querySelector(".list");
+    if (section && !list) {
+      list = document.createElement("div");
+      list.className = "list";
+      section.appendChild(list);
+    }
+    section?.querySelector(".empty")?.remove();
+
+    if (list) {
+      const item = document.createElement("article");
+      item.className = "list-item";
+      const main = document.createElement("div");
+      main.className = "list-main";
+      const dot = document.createElement("span");
+      dot.className = "status-dot status-active";
+      const copy = document.createElement("div");
+      const heading = document.createElement("strong");
+      heading.textContent = name;
+      const code = document.createElement("code");
+      code.textContent = sandboxId;
+      const meta = document.createElement("div");
+      meta.className = "list-meta";
+      const status = document.createElement("span");
+      status.textContent = "active";
+      const added = document.createElement("span");
+      added.textContent = "added just now (demo)";
+      meta.append(status, added);
+      copy.append(heading, code, meta);
+      main.append(dot, copy);
+      item.append(main);
+      list.prepend(item);
+    }
+
+    const fleet = document.querySelector(".stat-grid .stat strong");
+    if (fleet) fleet.textContent = String(Number(fleet.textContent || 0) + 1);
+    closeDetails(form);
+    form.reset();
+    toast(`Demo: “${name}” added locally. The real app stores credentials on the server.`, "success");
+  }
+
+  function editSandbox(form) {
+    const item = articleFor(form);
+    const data = new FormData(form);
+    const name = String(data.get("name") || "").trim();
+    const sandboxId = String(data.get("csb_sandbox_id") || "").trim();
+    if (item) {
+      const heading = item.querySelector(".list-main strong");
+      const code = item.querySelector(".list-main code");
+      if (heading) heading.textContent = name;
+      if (code) code.textContent = sandboxId;
+    }
+    closeDetails(form);
+    toast("Demo: sandbox profile updated locally.", "success");
+  }
+
+  function removeItem(form, message) {
+    articleFor(form)?.remove();
+    closeDetails(form);
+    toast(message, "success");
+  }
+
+  function setSandboxState(form, state) {
+    const item = articleFor(form);
+    setDot(item, state);
+    const label = item?.querySelector(".list-meta span");
+    if (label) label.textContent = state;
+    toast(`Demo: sandbox marked ${state}.`, "success");
+  }
+
+  function revokeKey(form) {
+    const item = articleFor(form);
+    setDot(item, "error");
+    setBadge(item, "revoked");
+    item?.querySelectorAll("button[data-copy], form").forEach((node) => node.remove());
+    const actions = item?.querySelector(".list-actions");
+    if (actions) {
+      const note = document.createElement("span");
+      note.className = "hint";
+      note.textContent = "Revoked in demo";
+      actions.appendChild(note);
+    }
+    toast("Demo: key revoked locally. The real app invalidates it immediately.", "success");
+  }
+
+  function uploadFile(form) {
+    const input = form.querySelector('input[type="file"]');
+    const file = input?.files?.[0];
+    const label = form.querySelector(".file-name");
+    if (label) label.textContent = "Tap to choose a file";
+    form.reset();
+    toast(
+      file
+        ? `Demo: “${file.name}” was not uploaded. This preview does not store real files.`
+        : "Demo: this preview does not store real files.",
+      "info",
     );
-    if (badge) badge.outerHTML = statusBadge(status);
-    const dot = card.querySelector('[class*="rounded-full border-2"]');
-    if (dot) {
-      dot.classList.remove("status-active", "status-sleeping", "status-error");
-      dot.classList.add(`status-${status}`);
-    }
   }
 
-  function closeModal(form) {
-    const modal = form.closest(".modal-backdrop");
-    if (modal) modal.style.display = "none";
-  }
-
-  function profileIdFromForm(form) {
-    const match = new URL(form.action, window.location.href).pathname.match(
-      /\/dashboard\/sandbox\/([^/]+)\//,
-    );
-    return match ? match[1] : null;
-  }
-
-  function addCard(name, sandboxId) {
-    const list = document.querySelector("#sandboxes .divide-y");
-    if (!list) return;
-    const template = list.querySelector("article");
-    if (!template) return;
-    const node = template.cloneNode(true);
-    const heading = node.querySelector("h3");
-    if (heading) heading.textContent = name;
-    const copy = node.querySelector(".copy-trigger");
-    if (copy) {
-      copy.dataset.copy = sandboxId;
-      const label = copy.querySelector("span");
-      if (label) label.textContent = sandboxId;
-    }
-    setStatus(node, "active");
-    list.prepend(node);
-  }
-
-  function submitForm(event) {
+  document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
-    const path = new URL(form.action, window.location.href).pathname;
-    if (!path.startsWith("/dashboard/")) return;
+    if (event.defaultPrevented) return;
 
+    const action = formPath(form);
+    if (!action.startsWith("/dashboard/")) return;
     event.preventDefault();
-    const data = new FormData(form);
 
-    if (path === "/dashboard/sandbox") {
-      const name = String(data.get("name") || "Sandbox").trim();
-      const sandboxId = String(data.get("csb_sandbox_id") || "").trim();
-      addCard(name, sandboxId);
-      closeModal(form);
-      toast(`Sandbox “${name}” added to the fleet.`, "success");
+    if (action === "/dashboard/sandbox") {
+      addSandbox(form);
+      return;
+    }
+    if (action.endsWith("/edit")) {
+      editSandbox(form);
+      return;
+    }
+    if (action.endsWith("/delete") && action.includes("/sandbox/")) {
+      removeItem(form, "Demo: sandbox profile removed locally.");
+      return;
+    }
+    if (action.endsWith("/refresh")) {
+      toast("Demo: status checked. The bridge is online in the connected backend.", "info");
+      return;
+    }
+    if (action.endsWith("/resume")) {
+      setSandboxState(form, "active");
+      return;
+    }
+    if (action.endsWith("/hibernate")) {
+      setSandboxState(form, "sleeping");
+      return;
+    }
+    if (action.endsWith("/revoke")) {
+      revokeKey(form);
+      return;
+    }
+    if (action === "/dashboard/files/upload") {
+      uploadFile(form);
+      return;
+    }
+    if (action.startsWith("/dashboard/files/")) {
+      removeItem(form, "Demo: file removed locally.");
+      return;
+    }
+    if (action.startsWith("/dashboard/keys") || action.startsWith("/dashboard/mcp")) {
+      closeDetails(form);
+      toast(
+        "Demo: this preview does not create real keys.",
+        "info",
+      );
       return;
     }
 
-    if (path.endsWith("/edit")) {
-      const id = profileIdFromForm(form);
-      const card = findCard(id);
-      if (card) {
-        const name = String(data.get("name") || "").trim();
-        const sandboxId = String(data.get("csb_sandbox_id") || "").trim();
-        const heading = card.querySelector("h3");
-        if (heading) heading.textContent = name;
-        const copy = card.querySelector(".copy-trigger");
-        if (copy) {
-          copyDatasetCopy = sandboxId;
-          const label = copy.querySelector("span");
-          if (label) label.textContent = sandboxId;
-        }
-      }
-      closeModal(form);
-      toast("Sandbox profile updated.", "success");
-      return;
-    }
-
-    if (path.endsWith("/delete")) {
-      const id = profileIdFromForm(form);
-      const card = findCard(id);
-      card?.remove();
-      closeModal(form);
-      toast("Sandbox profile deleted.", "success");
-      return;
-    }
-
-    if (path.endsWith("/resume")) {
-      const id = profileIdFromForm(form);
-      const card = findCard(id);
-      if (card) setStatus(card, "active");
-      toast("Sandbox resumed.", "success");
-      return;
-    }
-
-    if (path.endsWith("/hibernate")) {
-      const id = profileIdFromForm(form);
-      const card = findCard(id);
-      if (card) setStatus(card, "sleeping");
-      toast("Sandbox hibernated.", "success");
-      return;
-    }
-
-    if (path.endsWith("/refresh")) {
-      const id = profileIdFromForm(form);
-      const card = findCard(id);
-      if (card) toast("Status refreshed.", "info");
-      return;
-    }
-
-    if (path.startsWith("/dashboard/files/")) {
-      const card = event.target.closest(".article");
-      card?.remove();
-      toast("Artifact removed.", "success");
-      return;
-    }
-
-    toast("Action completed.", "success");
-  }
-
-  function findCard(id) {
-    return document.querySelector(`article[data-id="${id}"]`);
-  }
-
-  function updateCopyButton(element, sandboxId) {
-    if (!element) return;
-    element.dataset.copy = sandboxId || "";
-    const label = element.querySelector("span");
-    if (label) label.textContent = sandboxId || "";
-  }
-
-  document.addEventListener("submit", submitForm);
-
-  document.addEventListener("click", (event) => {
-    const link = event.target.closest?.('a[href^="/api/"], a[href^="http://testserver"]');
-    if (!link) return;
-    event.preventDefault();
-    toast("The API is not part of the static preview. Run `make dev` locally.", "error");
+    toast("Demo: action simulated in your browser.", "info");
   });
 
-  document.addEventListener("DOMContentLoaded", () => {
-    // Initialize copy buttons
-    document.querySelectorAll(".copy-trigger").forEach((button) => {
-      const card = button.closest(".article");
-      if (!card) return;
-      const id = card.dataset?.id;
-      if (id) {
-        const copy = button;
-        const label = copy.querySelector("span");
-        if (label) {
-          // Fetch the sandbox ID from the card's hidden input or metadata
-          const idInput = card.querySelector('input[name="csb_sandbox_id"]');
-          const savedId = idInput ? idInput.value : "";
-          copyDatasetCopy = savedId;
-          if (label) label.textContent = savedId || "Sandbox";
-        }
-      }
-    });
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest?.("a[href]");
+    if (!link) return;
+    const href = link.getAttribute("href") || "";
+    if (
+      href.startsWith("/api/") ||
+      href.startsWith("/dashboard/") ||
+      href.includes("testserver")
+    ) {
+      event.preventDefault();
+      toast("This route belongs to the backend, not the static preview.", "error");
+    }
   });
 })();

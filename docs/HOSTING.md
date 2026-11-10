@@ -19,16 +19,19 @@ table below reflects the providers checked for this project.
 | Fly.io | No free tier for new users | Yes | Yes | Yes | Card required. |
 | Railway | Trial credit only | No | Yes | Yes | Not a lasting free tier. |
 | Vercel / Netlify | Yes | No | Functions only | No | Serverless time limits; no persistent bridge. |
-| Cloudflare Workers | Yes | No | No | Limited | Would require rewriting both services; CPU/time limits. |
+| **Cloudflare Workers** | Yes | No | No | N/A (proxy) | **Deployed front door.** Reverse-proxies Render; 100 MB request bodies and same-origin auth fit the free plan. |
 | Cloudflare Quick Tunnel | Yes | No | N/A | Yes | Only while your machine is running. |
 | GitHub Codespaces | 60–120 core-hours/month | No | Yes | Yes | Stops when idle; not permanent. |
 | PythonAnywhere | Yes | No | No | No | No Node/WebSocket bridge. |
 | Oracle Cloud Always Free | Yes | **Yes** | Yes | Yes | Card required for signup. |
 
-## Recommended architecture: Render
+## Recommended architecture: Cloudflare in front of Render
 
 ```
-https://<service>.onrender.com
+https://sandbox-commander.pages.dev
+            │  Cloudflare Pages (public, same-origin proxy)
+            ▼
+https://<service>.onrender.com  (private origin)
             │
             ▼
    ┌──────────────────────────┐
@@ -48,6 +51,36 @@ https://<service>.onrender.com
 Why one container: Render grants **750 free instance-hours per workspace per
 month**. Two always-on services would need roughly 1,460 hours. Combining both
 processes into one container keeps usage at ~730 hours/month.
+
+### Public front door: Cloudflare Worker
+
+The Worker in [`cloudflare/pages/_worker.js`](../cloudflare/pages/_worker.js) forwards every
+method, header, cookie, redirect, and streamed body to `BACKEND_ORIGIN`. It
+rewrites generated absolute URLs and `Location` headers to the public host, and
+strips `rndr-*` / `x-render-*` response headers. The Render hostname stays in the
+Worker secret, not in the UI.
+
+- Public URL: **https://sandbox-commander.pages.dev** (the older workers.dev URL remains available as a fallback)
+- Free plan: 100,000 dynamic requests/day, 100 MB request body, no card.
+- Verified through the Worker: dashboard auth and CSRF, key create/revoke, MCP
+  manifest token, and a 50 MB upload/download with matching SHA-256.
+- `workers.dev` routes use `<worker>.<account-subdomain>.workers.dev`. The exact
+  single-label `sandbox-commander.workers.dev` is not assignable; use a custom
+  domain for a shorter production hostname.
+
+Deploy:
+
+```bash
+export CLOUDFLARE_API_TOKEN='...'
+export CLOUDFLARE_ACCOUNT_ID='...'
+npx wrangler deploy --config cloudflare/wrangler.toml
+printf '%s' 'https://<service>.onrender.com' | \
+  npx wrangler secret put BACKEND_ORIGIN --config cloudflare/wrangler.toml
+```
+
+Keep `PUBLIC_BASE_URL` on Render pointed at the Cloudflare URL when possible. The
+Worker also rewrites old Render and Firebase URLs in HTML, JSON, text, and
+redirects as a safety net.
 
 ### Free-tier limits to expect
 
@@ -81,8 +114,9 @@ signed Storage URLs, so artifact bytes do not pass through the Render container.
    blueprint: each account is added through the website/API after deploy.
 4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the service's
    Environment tab.
-5. Open `https://<service>.onrender.com`, sign in, and add one sandbox profile
-   per CodeSandbox account from the dashboard.
-6. Call the same URL with curl.
+5. Open the Cloudflare URL above, sign in, and add one sandbox profile per
+   CodeSandbox account from the dashboard.
+6. Call the same Cloudflare URL with curl.
 
-There is no Cloudflare, no tunnel, and no process running on your laptop.
+Cloudflare is only the public proxy; Render still runs both processes. There is
+no tunnel and no process running on your laptop.

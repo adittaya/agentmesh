@@ -1,0 +1,10 @@
+name = "sandbox-commander"
+main = "pages/_worker.js"
+compatibility_date = "2026-11-10"
+workers_dev = true
+
+[vars]
+LEGACY_ORIGINS = "https://sandbox-commander.adityazyrogami.workers.dev,https://sandbox-commander-9f3a.web.app"
+
+[observability]
+enabled = true

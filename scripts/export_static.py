@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Export a static, interactive demo of the dashboard for Firebase Hosting.
+"""Export a static, interactive preview of Sandbox Commander for Firebase Hosting.
 
 Firebase Hosting's free (Spark) tier can only serve static assets. This script
 renders the real Jinja templates with seeded demo data and adds a small client
-side shim so the UI remains interactive without the FastAPI backend.
+side shim so the preview remains interactive without the FastAPI backend.
+
+Firebase is the public frontend URL. This snapshot contains no backend hostname;
+API calls and generated keys require a connected application backend.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -24,12 +28,19 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 BRIDGE_PORT = 8798
-PROJECT_URL = "https://sandbox-commander-9f3a.web.app"
+PROJECT_URL = "https://sandbox-commander.pages.dev"
+
+# Demo credentials are visible in the published static files on purpose. They
+# are not valid against a production API; they only make the tokenized MCP preview
+# look and behave like the real dashboard.
+DEMO_KEY = "sc_static_preview_" + "A" * 43
+EXPIRED_KEY = "sc_static_expired_" + "B" * 43
 
 SAMPLES = [
-    ("release-2026.11.10.zip", b"PK\x03\x04 demo artifact\n" * 64, "application/zip"),
-    ("eval-results.csv", b"suite,score\nunit,0.98\nintegration,0.94\n", "text/csv"),
-    ("build-manifest.json", b'{"entry":"app.js","hash":"9f3a"}\n', "application/json"),
+    ("release-2026.11.10.zip", b"PK\x03\x04 demo artifact\n" * 64, "application/zip", "7d"),
+    ("eval-results.csv", b"suite,score\nunit,0.98\nintegration,0.94\n", "text/csv", "30d"),
+    ("build-manifest.json", b'{"entry":"app.js","hash":"9f3a"}\n', "application/json", "1d"),
+    ("design-review.pdf", b"%PDF-1.4\n% static demo file\n", "application/pdf", "never"),
 ]
 
 
@@ -60,9 +71,13 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.database import AsyncSessionLocal, init_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import AgentFile, SandboxProfile, TaskRun, utcnow  # noqa: E402
-from app.security import encrypt_secret  # noqa: E402
-from app.services.files import new_expiry, storage_path  # noqa: E402
+from app.models import AgentFile, ApiKey, SandboxProfile, TaskRun, utcnow  # noqa: E402
+from app.security import encrypt_secret, hash_api_key  # noqa: E402
+from app.services.files import (  # noqa: E402
+    NEVER_EXPIRY,
+    new_expiry,
+    storage_path,
+)
 
 
 def start_bridge() -> subprocess.Popen[bytes]:
@@ -88,6 +103,13 @@ def start_bridge() -> subprocess.Popen[bytes]:
             time.sleep(0.1)
     proc.terminate()
     raise RuntimeError("Mock bridge did not start.")
+
+
+def expiry_for(choice: str):
+    if choice == "never":
+        return NEVER_EXPIRY
+    days = {"1d": 1, "7d": 7, "30d": 30}[choice]
+    return new_expiry(days)
 
 
 async def seed() -> None:
@@ -173,7 +195,7 @@ async def seed() -> None:
         ]
         db.add_all(tasks)
 
-        for index, (name, payload, content_type) in enumerate(SAMPLES):
+        for index, (name, payload, content_type, retention) in enumerate(SAMPLES):
             token = sample_token(index)
             stored = f"{token}{Path(name).suffix}"
             path = storage_path(stored)
@@ -187,144 +209,240 @@ async def seed() -> None:
                     size_bytes=len(payload),
                     sha256="0" * 64,
                     created_at=now - timedelta(hours=index * 3),
-                    expires_at=new_expiry(),
+                    expires_at=expiry_for(retention),
                     download_count=index * 2,
                 )
             )
 
+        db.add_all(
+            [
+                ApiKey(
+                    name="firebase-preview",
+                    prefix=DEMO_KEY[:12],
+                    key_hash=hash_api_key(DEMO_KEY),
+                    key_encrypted=encrypt_secret(DEMO_KEY),
+                    created_at=now - timedelta(days=3),
+                    last_used_at=now - timedelta(minutes=4),
+                ),
+                ApiKey(
+                    name="old-ci-key",
+                    prefix=EXPIRED_KEY[:12],
+                    key_hash=hash_api_key(EXPIRED_KEY),
+                    key_encrypted=encrypt_secret(EXPIRED_KEY),
+                    created_at=now - timedelta(days=40),
+                    expires_at=now - timedelta(days=2),
+                ),
+            ]
+        )
+
         await db.commit()
 
 
-def rewrite_links(html: str) -> str:
-    replacements = {
-        'href="/static/': 'href="static/',
-        'src="/static/': 'src="static/',
-        'href="/agent-guide#': 'href="agent-guide.html#',
-        'href="/agent-guide"': 'href="agent-guide.html"',
-        'href="/agent.md"': 'href="agent.md"',
-        'href="/docs"': 'href="docs.html"',
-        'href="/healthz"': 'href="healthz.html"',
-        'href="/#sandboxes"': 'href="index.html#sandboxes"',
-        'href="/"': 'href="index.html"',
-    }
-    for old, new in replacements.items():
-        html = html.replace(old, new)
-    return html
+def rewrite_links(document: str) -> str:
+    replacements = [
+        ('href="/static/', 'href="static/'),
+        ('src="/static/', 'src="static/'),
+        ('href="/agent-guide#', 'href="agent-guide.html#'),
+        ('href="/agent-guide"', 'href="agent-guide.html"'),
+        ('href="/keys"', 'href="keys.html"'),
+        ('href="/mcp"', 'href="mcp.html"'),
+        ('href="/files"', 'href="files.html"'),
+        ('href="/docs"', 'href="docs.html"'),
+        ('href="/healthz"', 'href="healthz.html"'),
+        ('href="/agent.md"', 'href="agent.md"'),
+        ('href="/#sandboxes"', 'href="index.html#sandboxes"'),
+        ('href="/"', 'href="index.html"'),
+    ]
+    for old, new in replacements:
+        document = document.replace(old, new)
+    return document
 
 
-def rewrite_downloads(html: str) -> str:
-    for index, (name, _payload, _content_type) in enumerate(SAMPLES):
-        token = sample_token(index)
-        url = f"{PROJECT_URL}/api/v1/agent/download/{token}"
-        html = html.replace(url, f"files/{quote(name)}")
-    return html
+def rewrite_downloads(document: str) -> str:
+    for index, (name, _payload, _content_type, _retention) in enumerate(SAMPLES):
+        url = f"{PROJECT_URL}/api/v1/agent/download/{sample_token(index)}"
+        document = document.replace(url, f"{PROJECT_URL}/files/{quote(name)}")
+    return document
 
 
-def strip_htmx(html: str) -> str:
-    return re.sub(r'\s+hx-[a-z-]+="[^"]*"', "", html)
+def strip_polling(document: str) -> str:
+    return re.sub(r'\s+data-poll-(?:url|interval)="[^"]*"', "", document)
 
 
-def inject_demo(html: str, *, page: str) -> str:
-    banner = """
-<div class="border-b border-white/10 bg-black" data-demo-banner>
-  <div class="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-2.5 text-[11px] text-neutral-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
-    <p><span class="mr-1.5 inline-block rounded border border-white/30 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-white">demo</span> Static UI preview on Firebase Hosting. Actions are simulated in your browser.</p>
-    <p class="font-mono text-[10px] text-neutral-500">Run the real API locally with <code class="text-neutral-300">make dev</code></p>
+def demo_notice() -> str:
+    return """
+<section class="card" data-demo-banner>
+  <div class="card-body">
+    <div class="status-row">
+      <span class="status-dot status-sleeping" aria-hidden="true"></span>
+      <div>
+        <strong>Demo workspace</strong>
+        <small>Sample data and simulated actions. Explore the dashboard, keys, MCP, and file flows from this Firebase frontend.</small>
+      </div>
+    </div>
   </div>
-</div>
+</section>
 """
-    html = re.sub(r"(<body[^>]*>)", r"\1" + banner, html, count=1)
-    html = html.replace(
+
+
+def inject_demo(document: str, *, page: str) -> str:
+    document = document.replace(
+        '<main id="main" class="page">',
+        '<main id="main" class="page">' + demo_notice(),
+        1,
+    )
+    return document.replace(
         "</body>",
-        '<script>window.SC_DEMO = true; window.SC_PAGE = %s;</script>'
+        "<script>window.SC_DEMO = true; window.SC_PAGE = %s;</script>"
         '<script src="static/js/demo.js" defer></script></body>' % json.dumps(page),
-    )
-    return html
-
-
-def inject_status(html: str, status_html: str) -> str:
-    pattern = re.compile(
-        r'<div class="flex items-center justify-between gap-2 rounded-xl border border-white/\[0\.06\] bg-white/\[0\.02\] px-3 py-2\.5">\s*'
-        r'<span class="text-\[11px\] text-slate-500">Checking bridge…</span>\s*</div>',
-        re.S,
-    )
-    if pattern.search(html):
-        return pattern.sub(status_html, html, count=1)
-    # Fallback: insert after the hx-swap container opening.
-    return re.sub(
-        r'(hx-swap="innerHTML"\s*>)',
-        r"\1" + status_html,
-        html,
-        count=1,
+        1,
     )
 
 
-def build_docs() -> str:
-    return """<!doctype html>
-<html lang="en" class="scroll-smooth">
+def shell(title: str, body: str, page: str) -> str:
+    return f"""<!doctype html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#050505">
-  <title>API reference · Sandbox Commander</title>
+  <meta name="theme-color" content="#09090b">
+  <title>{html.escape(title)}</title>
   <link rel="icon" type="image/svg+xml" href="static/favicon.svg">
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui.css">
   <link rel="stylesheet" href="static/css/app.css">
-  <style>
-    body { background:#050505; color:#e5e5e5; }
-    .swagger-ui { color:#e5e5e5; }
-    .swagger-ui .topbar { display:none; }
-    .swagger-ui .info .title, .swagger-ui .opblock-tag { color:#fff; }
-    .swagger-ui .opblock { border-color:#262626; background:#0c0c0c; }
-    .swagger-ui .opblock-summary { border-color:#262626; }
-    .swagger-ui .opblock .opblock-summary-method { background:#fff; color:#000; }
-  </style>
+  <script src="static/js/app.js" defer></script>
 </head>
-<body class="font-sans antialiased">
-  <header class="border-b border-white/10">
-    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
-      <a href="index.html" class="flex items-center gap-3">
-        <span class="grid h-9 w-9 place-items-center rounded-lg border border-white/25 bg-white/[0.06] text-white">
-          <svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg>
-        </span>
-        <span class="text-sm font-semibold text-white">Sandbox Commander</span>
-      </a>
-      <nav class="flex items-center gap-3 text-xs text-neutral-400">
-        <a class="hover:text-white" href="index.html">Dashboard</a>
-        <a class="hover:text-white" href="agent-guide.html">Agent guide</a>
-        <a class="hover:text-white" href="agent.md">agent.md</a>
-      </nav>
-    </div>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Sandbox Commander home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg>
+      </span>
+      <span class="brand-copy">
+        <strong>Sandbox Commander</strong>
+        <small>Control plane</small>
+      </span>
+    </a>
+    <nav class="desktop-nav" aria-label="Primary">
+      <a href="index.html">Dashboard</a>
+      <a href="keys.html">Keys</a>
+      <a href="mcp.html">MCP</a>
+      <a href="files.html">Files</a>
+      <a href="agent-guide.html">Guide</a>
+    </nav>
+    <span class="env-badge">preview</span>
   </header>
-  <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-    <p class="mb-4 rounded-lg border border-white/15 bg-white/[0.03] px-4 py-3 text-xs text-neutral-400">Static OpenAPI snapshot. Start the local API to try requests.</p>
-    <div id="swagger-ui"></div>
+
+  <main id="main" class="page">
+    {demo_notice()}
+    {body}
   </main>
-  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
-  <script>
-    window.ui = SwaggerUIBundle({ url: "openapi.json", dom_id: "#swagger-ui", deepLinking: true, defaultModelsExpandDepth: -1 });
-  </script>
+
+  <footer class="footer">
+    <span>Sandbox Commander</span>
+    <span>7-day default retention</span>
+    <a href="agent.md">agent.md</a>
+    <a href="docs.html">API</a>
+  </footer>
+
+  <nav class="bottom-nav" aria-label="Primary">
+    <a href="index.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg><span>Home</span></a>
+    <a href="keys.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9M17 4l3 3M14 7l3 3"/></svg><span>Keys</span></a>
+    <a href="mcp.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg><span>MCP</span></a>
+    <a href="files.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="M12 12v9M8 16l4-4 4 4"/></svg><span>Files</span></a>
+  </nav>
+
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <script>window.SC_DEMO = true; window.SC_PAGE = {json.dumps(page)};</script>
+  <script src="static/js/demo.js" defer></script>
 </body>
 </html>
 """
 
 
-def build_health(payload: dict) -> str:
-    body = json.dumps(payload, indent=2)
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#050505">
-<title>Health · Sandbox Commander</title><link rel="icon" type="image/svg+xml" href="static/favicon.svg">
-<link rel="stylesheet" href="static/css/app.css"></head>
-<body class="font-sans antialiased text-neutral-200">
-<main class="mx-auto max-w-3xl px-4 py-10 sm:px-6">
-  <a href="index.html" class="text-xs text-neutral-400 hover:text-white">← Back to dashboard</a>
-  <h1 class="mt-4 text-2xl font-semibold text-white">Health snapshot</h1>
-  <p class="mt-2 text-sm text-neutral-400">Captured when this static demo was built. The live endpoint is <code class="font-mono text-neutral-200">GET /healthz</code> on the API.</p>
-  <pre class="mt-6 overflow-x-auto rounded-lg border border-white/15 bg-black p-4 font-mono text-xs leading-6 text-neutral-300">{body}</pre>
-</main></body></html>
+def build_docs(openapi: dict) -> str:
+    rows: list[str] = []
+    count = 0
+    for path, methods in sorted(openapi.get("paths", {}).items()):
+        for method, spec in sorted(methods.items()):
+            if method.lower() not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            count += 1
+            summary = html.escape(
+                str(spec.get("summary") or spec.get("operationId") or "Operation")
+            )
+            rows.append(
+                '<article class="list-item">'
+                '<div class="list-main">'
+                f'<span class="badge">{method.upper()}</span>'
+                "<div>"
+                f'<strong class="mono">{html.escape(path)}</strong>'
+                f'<div class="list-meta"><span>{summary}</span></div>'
+                "</div>"
+                "</div>"
+                "</article>"
+            )
+    body = f"""
+<div class="page-head">
+  <p class="eyebrow">Reference</p>
+  <h1>API reference</h1>
+  <p class="sub">Static OpenAPI snapshot of the control-plane contract.</p>
+</div>
+<section class="card">
+  <div class="card-head">
+    <div><h2>Endpoints</h2><p>{count} operations</p></div>
+    <span class="badge">{count}</span>
+  </div>
+  <div class="list">{''.join(rows)}</div>
+</section>
+<section class="card">
+  <div class="card-head">
+    <div><h2>Machine-readable docs</h2><p>OpenAPI and agent manifest</p></div>
+  </div>
+  <div class="card-body">
+    <div class="list-actions">
+      <a class="btn btn-sm" href="openapi.json">openapi.json</a>
+      <a class="btn btn-sm btn-ghost" href="agent.md">agent.md</a>
+    </div>
+  </div>
+</section>
 """
+    return shell("API reference · Sandbox Commander", body, "docs")
+
+
+def build_health(payload: dict) -> str:
+    body_text = html.escape(json.dumps(payload, indent=2))
+    body = f"""
+<div class="page-head">
+  <p class="eyebrow">Runtime</p>
+  <h1>Health snapshot</h1>
+  <p class="sub">Captured when this demo was built. The production endpoint is <code class="mono">GET /healthz</code>.</p>
+</div>
+<section class="card">
+  <div class="card-head">
+    <div><h2>Bridge and database</h2><p>Build-time status</p></div>
+    <span class="badge badge-active">{html.escape(str(payload.get('status', 'unknown')))}</span>
+  </div>
+  <div class="card-body">
+    <pre class="code-block">{body_text}</pre>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="index.html">Back to dashboard</a>
+    </div>
+  </div>
+</section>
+"""
+    return shell("Status · Sandbox Commander", body, "status")
+
+
+def inject_manifest_note(manifest: str) -> str:
+    note = (
+        "\n> **Firebase demo.** This manifest was generated with sample data. "
+        "The embedded token is a demo value, not a production credential.\n"
+    )
+    marker = "# Sandbox Commander — Agent & MCP Guide\n"
+    if marker in manifest:
+        return manifest.replace(marker, marker + note, 1)
+    return note + manifest
 
 
 def main() -> None:
@@ -332,10 +450,20 @@ def main() -> None:
     try:
         with TestClient(app) as client:
             client.portal.call(seed)
-            dashboard = client.get("/").text
-            guide = client.get("/agent-guide").text
-            agent_md = client.get("/agent.md").text
-            status_partial = client.get("/dashboard/partials/system-status").text
+            pages = {
+                "index.html": ("/", "dashboard"),
+                "keys.html": ("/keys", "keys"),
+                "mcp.html": ("/mcp", "mcp"),
+                "files.html": ("/files", "files"),
+                "agent-guide.html": ("/agent-guide", "guide"),
+            }
+            rendered = {
+                filename: (client.get(path).text, page)
+                for filename, (path, page) in pages.items()
+            }
+            agent_md = client.get(
+                f"/agent.md?token={quote(DEMO_KEY, safe='')}"
+            ).text
             openapi = client.get("/openapi.json").json()
             health = client.get("/healthz").json()
     finally:
@@ -346,19 +474,25 @@ def main() -> None:
         shutil.rmtree(DIST)
     DIST.mkdir(parents=True)
 
-    dashboard = inject_status(dashboard, status_partial)
-    dashboard = strip_htmx(rewrite_downloads(rewrite_links(dashboard)))
-    dashboard = inject_demo(dashboard, page="dashboard")
+    for filename, (document, page) in rendered.items():
+        document = strip_polling(rewrite_downloads(rewrite_links(document)))
+        if page == "guide":
+            document = document.replace(
+                "This prompt embeds a live access token. Treat the copied text as a secret.",
+                "This preview embeds a demo token. It is not a real credential.",
+            )
+        (DIST / filename).write_text(
+            inject_demo(document, page=page), encoding="utf-8"
+        )
 
-    guide = strip_htmx(rewrite_downloads(rewrite_links(guide)))
-    guide = inject_demo(guide, page="guide")
-
-    (DIST / "index.html").write_text(dashboard, encoding="utf-8")
-    (DIST / "agent-guide.html").write_text(guide, encoding="utf-8")
-    (DIST / "agent.md").write_text(agent_md, encoding="utf-8")
-    (DIST / "docs.html").write_text(build_docs(), encoding="utf-8")
-    (DIST / "healthz.html").write_text(build_health(health), encoding="utf-8")
-    (DIST / "openapi.json").write_text(json.dumps(openapi, indent=2), encoding="utf-8")
+    (DIST / "agent.md").write_text(
+        inject_manifest_note(agent_md), encoding="utf-8"
+    )
+    (DIST / "docs.html").write_text(build_docs(openapi), encoding="utf-8")
+    (DIST / "status.html").write_text(build_health(health), encoding="utf-8")
+    (DIST / "openapi.json").write_text(
+        json.dumps(openapi, indent=2), encoding="utf-8"
+    )
 
     shutil.copytree(ROOT / "app" / "static", DIST / "static")
     demo_js = ROOT / "deploy" / "hosting" / "demo.js"
@@ -366,7 +500,7 @@ def main() -> None:
 
     files_dir = DIST / "files"
     files_dir.mkdir()
-    for index, (name, _payload, _content_type) in enumerate(SAMPLES):
+    for index, (name, _payload, _content_type, _retention) in enumerate(SAMPLES):
         source = storage_path(f"{sample_token(index)}{Path(name).suffix}")
         shutil.copy2(source, files_dir / name)
 

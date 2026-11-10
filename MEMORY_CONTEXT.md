@@ -241,3 +241,15 @@ make dev    # or: bash scripts/dev.sh
   - Firebase deployed to `https://sandbox-commander-9f3a.web.app`
 
 - *Memory context updated 2026-11-10. The backend is live on Render at https://sandbox-commander.onrender.com with Supabase Postgres and Supabase Storage, verified end-to-end. Real CodeSandbox VM start is still blocked by an upstream workspace freeze until the account is unfrozen.*
+
+---
+
+## Update (2026-11-10 — Cloudflare front door)
+
+- **Public app:** `https://sandbox-commander.pages.dev` (Cloudflare Pages, same-origin reverse proxy to Render). Fallback: `https://sandbox-commander.adityazyrogami.workers.dev`.
+- **Render origin:** `https://sandbox-commander.onrender.com` is now hidden from UI/generated links; stored only as `BACKEND_ORIGIN` in Cloudflare.
+- **Firebase static preview:** project `sandbox-commander-9f3a` scheduled for deletion (`DELETE_REQUESTED`); old URL may still serve until deletion completes. `.firebaserc` removed.
+- **Cloudflare cleanup:** old Pages projects `droidnova-user` and `droidnova-admin` deleted; only `sandbox-commander` Pages project and `sandbox-commander` Worker remain.
+- **Dashboard login:** username `commander`, password from `DASHBOARD_PASSWORD` in `.env.render`.
+- **Known limitation:** Render origin is still directly reachable if its hostname is known; Cloudflare is a proxy, not a network firewall.
+- **Memory/context files and code are updated locally but not yet committed or pushed.**

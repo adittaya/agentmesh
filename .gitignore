@@ -42,3 +42,12 @@ dist/
 
 # HTTPS tunnel env
 .env.https
+
+# Cloudflare Worker
+cloudflare/.wrangler/
+cloudflare/node_modules/
+worker-configuration.d.ts
+
+# Wrangler local state
+.wrangler/
+cloudflare/.dev.vars

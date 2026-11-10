@@ -18,33 +18,59 @@ Node bridge (127.0.0.1:8787) ──────► @codesandbox/sdk ──► Co
 
 The CodeSandbox API key is encrypted with Fernet (derived from `SECRET_KEY`) and never returned by the API or rendered by the dashboard.
 
-## Live demo (no billing required)
+## Live app
 
-**https://sandbox-commander-9f3a.web.app**
+**https://sandbox-commander.pages.dev**
 
-Firebase Hosting's free Spark tier serves a static, fully styled snapshot of the real
-Jinja templates. It is interactive (modals, simulated add/edit/delete) but has no
-backend: the real FastAPI + Node bridge still run locally via `make dev`. Cloud Run,
-Cloud Functions, and Cloud Build all require a Firebase billing account, so the
-hosted copy is intentionally static. Rebuild and redeploy with:
+A Cloudflare Pages project is the public front door. It proxies every request to the
+private Render origin, so the dashboard, API, MCP manifests, uploads, and
+downloads all use the Cloudflare host. The Render hostname is not linked from the
+UI or generated URLs. The older workers.dev URL remains available as a fallback.
+
+Cloudflare's workers.dev routes always use
+`<worker-name>.<account-subdomain>.workers.dev`, so the single-label
+`sandbox-commander.workers.dev` cannot be assigned. Attach a custom domain to the
+Worker if you need a shorter production hostname. The old Firebase static preview
+has been deleted; Cloudflare is now the only public app.
+
+The static exporter in `scripts/export_static.py` remains available for a local
+preview, but there is no hosted Firebase site.
+
+## Cloudflare front door
+
+The Worker source is in [`cloudflare/`](cloudflare/). It preserves methods,
+headers, cookies, redirects, and streamed request/response bodies. It also
+rewrites generated absolute URLs and strips hosting-provider response headers so
+the backend origin does not leak. The Render origin is stored as the
+`BACKEND_ORIGIN` Worker secret, not in the repository.
 
 ```bash
-make demo             # render dist/ from the real templates
-make deploy-hosting   # firebase deploy --only hosting
+export CLOUDFLARE_API_TOKEN='...'
+export CLOUDFLARE_ACCOUNT_ID='...'
+
+npx wrangler deploy --config cloudflare/wrangler.toml
+printf '%s' 'https://<service>.onrender.com' | \
+  npx wrangler secret put BACKEND_ORIGIN --config cloudflare/wrangler.toml
 ```
+
+Set the backend's `PUBLIC_BASE_URL` to the Cloudflare URL when possible. The
+Worker rewrites known backend and legacy Firebase origins in HTML, JSON, text,
+and `Location` headers even if the backend still generates an old URL. A
+50 MB upload and download through the Worker were verified with matching
+SHA-256; see [`docs/HOSTING.md`](docs/HOSTING.md).
 
 ## Permanent HTTPS on Render (free, no card)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/sandbox-commander)
 
-Render runs the real backend on a stable `https://<service>.onrender.com` URL,
+Render runs the real backend on a stable `https://<service>.onrender.com` origin,
 not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
 Node bridge in one free container; `render.yaml` is a one-click blueprint.
 
-The production instance is **<https://sandbox-commander.onrender.com>**. Sign in
-with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`, then add one profile per
-CodeSandbox account from the dashboard. CodeSandbox API keys are encrypted in the
-database and never stored in the repository or the blueprint.
+The production origin is private behind the Cloudflare Worker above. Sign in at
+the Cloudflare URL with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`, then add one
+profile per CodeSandbox account from the dashboard. CodeSandbox API keys are
+encrypted in the database and never stored in the repository or the blueprint.
 
 1. Create a free Render account with GitHub (no payment details).
 2. Click the button above, or **New → Blueprint** and connect this repository.
@@ -52,10 +78,10 @@ database and never stored in the repository or the blueprint.
    storage variables when prompted. Without them the service falls back to
    ephemeral SQLite and local files.
 4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the Render Environment tab.
-5. Open the service URL, add a sandbox account, and use the API.
+5. Open the Cloudflare URL above, add a sandbox account, and use the API.
 
 ```bash
-export SC_BASE='https://sandbox-commander.onrender.com'
+export SC_BASE='https://sandbox-commander.pages.dev'
 export SC_TOKEN='the Render-generated API token'
 
 curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
@@ -192,8 +218,8 @@ cd ..
 ```
 
 Example systemd units and Nginx configuration are not bundled; add them under
-[`deploy/`](deploy/) for your host. The repository ships the Firebase Hosting demo
-config ([`firebase.json`](firebase.json)) and the static exporter.
+[`deploy/`](deploy/) for your host. The repository ships the Cloudflare Worker
+config in [`cloudflare/`](cloudflare/) and the static exporter.
 
 ### CodeSandbox IDs
 
