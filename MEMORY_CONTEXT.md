@@ -214,8 +214,8 @@ make dev    # or: bash scripts/dev.sh
 ## git / GitHub Status
 - ✅ Local repo initialized with `git init`; original 2 commits on `main`
 - ✅ Remote configured: `https://github.com/adittaya/sandbox-commander`
-- ⬜ Current work (UI, tests, CI, Firebase demo, production test) is uncommitted
+- ✅ UI, tests, CI, Firebase demo, Render blueprint, and production test committed as `46e9c7f` and pushed to `main`
 - ✅ `.gitignore` excludes `.venv/`, `*.db*`, `data/*`, `storage/drops/*`, `bridge/node_modules/`, `dist/`
 
 ---
-*Memory context updated 2026-11-10. Core features implemented; static demo deployed to Firebase Hosting; real CodeSandbox run blocked by an upstream workspace freeze. Current changes are not yet committed.*
+*Memory context updated 2026-11-10. Core features, tests, CI, Firebase demo, and a free Render Docker blueprint are pushed. Render deployment itself needs the owner to authorize the GitHub app once; real CodeSandbox VM start is still blocked by an upstream workspace freeze.*
