@@ -13,7 +13,8 @@ The project is now **complete** with all core features implemented, tested, and 
 - **Permanent HTTPS (no billing):** Live at <https://sandbox-commander.onrender.com>.
   Render free Docker blueprint (`render.yaml` + `Dockerfile`) runs FastAPI and the
   Node bridge in one container. No card required; sleeps after 15 min idle.
-  Verified live: health, Supabase DB, profile create/list/delete, upload/download/delete.
+  Verified live: health, Supabase DB, profile create/list/delete, upload/download/delete,
+  and key-only sandbox execution via `POST /run-with-key` without profile IDs.
 - **Local HTTPS fallback:** `make https` uses a Cloudflare quick tunnel; requires the
   laptop to stay on. Verified create/run/specs/delete over the public URL.
 - **Persistence:** Supabase Postgres via the IPv4 session pooler (`DATABASE_URL`,
@@ -48,6 +49,8 @@ The project is now **complete** with all core features implemented, tested, and 
 
 ### API Routes
 - ✅ **Sandbox execution API** (`app/routers/api.py`) — run/fs/write/fs/read/specs/status/resume/hibernate endpoints
+- ✅ **`POST /run-with-key`** — run a command in a sandbox created from a CodeSandbox API key;
+  no profile ID required; sandbox is short-lived; auto-selects at least ``medium`` specs
 - ✅ **Parallel orchestration** (`app/routers/orchestrate.py`) — `asyncio.gather` with round-robin/least-loaded scheduling
 - ✅ **Agent file dropzone** (`app/routers/agent_files.py`) — streamed upload, tokenized public download, 7-day TTL, lazy expiry
 - ✅ **Dashboard CRUD** (`app/routers/dashboard.py`) — add/edit/delete sandboxes, HTMX partials, agent guide, `/agent.md` route
