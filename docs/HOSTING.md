@@ -1,4 +1,4 @@
-# Free HTTPS hosting research (November 2026)
+# AgentMesh hosting and deployment (November 2026)
 
 The application needs **two long-running processes**:
 

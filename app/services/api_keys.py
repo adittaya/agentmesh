@@ -15,7 +15,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ApiKey, as_utc, utcnow
-from app.security import API_KEY_PREFIX, decrypt_secret, encrypt_secret, hash_api_key
+from app.security import (
+    ALL_SCOPES,
+    API_KEY_PREFIX,
+    KNOWN_SCOPES,
+    decrypt_secret,
+    encrypt_secret,
+    hash_api_key,
+    normalize_scopes,
+)
 
 EXPIRY_CHOICES: dict[str, int | None] = {
     "1d": 1,
@@ -31,6 +39,30 @@ EXPIRY_OPTIONS: list[tuple[str, str]] = [
     ("30d", "1 month"),
     ("never", "Never expires"),
 ]
+
+
+SCOPE_OPTIONS: list[tuple[str, str]] = [
+    ("*", "Full access (all capabilities)"),
+    ("sandbox", "Sandbox compute & orchestration targets"),
+    ("files", "File uploads & downloads (agent files)"),
+    ("orchestrate", "Parallel orchestration"),
+    ("integrations", "Integration registry & tool discovery"),
+    ("colab", "Google Colab GPU MCP"),
+    ("universal_api", "Universal API Bridge"),
+    ("github_mcp", "GitHub MCP"),
+    ("admin", "Administrative/platform access"),
+]
+
+
+def scope_labels(scopes: list[str] | str | None) -> list[str]:
+    normalized = normalize_scopes(scopes)
+    if ALL_SCOPES in normalized:
+        return ["Full access"]
+    labels = []
+    label_map = {value: label for value, label in SCOPE_OPTIONS}
+    for scope in normalized:
+        labels.append(label_map.get(scope, scope))
+    return labels or ["Full access"]
 
 
 def expiry_from_choice(choice: str | None) -> datetime | None:
@@ -58,6 +90,7 @@ async def create_api_key(
     *,
     name: str,
     expires_in: str | None,
+    scopes: str | list[str] | tuple[str, ...] | None = None,
 ) -> tuple[ApiKey, str]:
     """Create a key and return ``(record, plaintext_once)``."""
 
@@ -68,11 +101,13 @@ async def create_api_key(
         raise ValueError("Key names are limited to 120 characters.")
 
     raw = generate_api_key()
+    normalized_scopes = normalize_scopes(scopes)
     record = ApiKey(
         name=clean_name,
         prefix=key_prefix(raw),
         key_hash=hash_api_key(raw),
         key_encrypted=encrypt_secret(raw),
+        scopes=",".join(normalized_scopes),
         expires_at=expiry_from_choice(expires_in),
     )
     db.add(record)
@@ -120,11 +155,14 @@ def key_rows(records: list[ApiKey], base_url: str) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for record in records:
         raw = reveal_key(record)
+        scopes = normalize_scopes(getattr(record, "scopes", ALL_SCOPES))
         rows.append(
             {
                 "record": record,
                 "status": key_status(record),
                 "mcp_url": build_mcp_url(base_url, raw) if raw else None,
+                "scopes": scopes,
+                "scope_labels": scope_labels(scopes),
             }
         )
     return rows

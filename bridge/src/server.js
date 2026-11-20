@@ -286,7 +286,7 @@ function start() {
   }
 
   server = app.listen(config.port, config.host, () => {
-    console.log(`Sandbox Commander bridge listening on http://${config.host}:${config.port}`);
+    console.log(`AgentMesh bridge listening on http://${config.host}:${config.port}`);
     console.log(`Mode: ${config.mock ? "mock" : "CodeSandbox SDK"} | sessions max=${config.maxSessions}`);
   });
   // Node's default request timeout would kill long-running commands. Keep a

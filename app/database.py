@@ -52,6 +52,19 @@ async def get_db() -> AsyncIterator[AsyncSession]:
             raise
 
 
+async def _ensure_schema_compat(connection) -> None:
+    """Best-effort additive schema updates for deployments without migrations."""
+    statements = [
+        "ALTER TABLE api_keys ADD COLUMN scopes VARCHAR(500) NOT NULL DEFAULT '*'",
+    ]
+    for stmt in statements:
+        try:
+            await connection.exec_driver_sql(stmt)
+        except Exception:
+            # Column/table may already exist or backend may differ; ignore.
+            pass
+
+
 async def init_db() -> None:
     """Create tables on first run.
 
@@ -65,3 +78,4 @@ async def init_db() -> None:
     settings.ensure_directories()
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        await _ensure_schema_compat(connection)

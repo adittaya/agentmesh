@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Expose the real Sandbox Commander API over a public HTTPS URL with no
+# Expose the real AgentMesh API over a public HTTPS URL with no
 # account or billing: Cloudflare quick tunnel -> FastAPI -> Node bridge.
 #
 #   ./scripts/serve_https.sh
@@ -171,7 +171,7 @@ done
 cat <<EOF
 
 ══════════════════════════════════════════════════════════════════
-  Sandbox Commander is live over HTTPS (no billing account)
+  AgentMesh is live over HTTPS (no billing account)
 
   Public URL     : $PUBLIC_URL
   API token      : $CONTROL_API_TOKEN

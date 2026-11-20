@@ -28,6 +28,7 @@ from app.security import (
 )
 from app.services.api_keys import (
     EXPIRY_OPTIONS,
+    SCOPE_OPTIONS,
     build_mcp_url,
     create_api_key,
     key_rows,
@@ -51,6 +52,7 @@ from app.services.files import (
     safe_original_name,
     store_upload_stream,
 )
+from app.services.integrations import list_integrations
 from app.templating import flash, get_base_url, render, render_partial
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,15 @@ async def dashboard(request: Request, db: DbDep) -> Any:
             )
         )
     ).one()
+    try:
+        integrations = await list_integrations(db)
+        enabled_integrations = sum(1 for item in integrations if item.enabled)
+        configured_integrations = sum(1 for item in integrations if item.config_encrypted)
+        integration_issues = sum(1 for item in integrations if item.enabled and item.status in {"error", "disconnected"})
+    except Exception:
+        enabled_integrations = 0
+        configured_integrations = 0
+        integration_issues = 0
     return render(
         request,
         "dashboard.html",
@@ -173,6 +184,9 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         active_task_counts=active_task_counts,
         file_count=int(file_stats[0] or 0),
         storage_bytes=int(file_stats[1] or 0),
+        integration_enabled_count=enabled_integrations,
+        integration_configured_count=configured_integrations,
+        integration_issue_count=integration_issues,
         current_page="dashboard",
     )
 
@@ -500,6 +514,7 @@ async def keys_page(request: Request, db: DbDep) -> Any:
         "keys.html",
         keys=await _key_rows(db, base_url),
         key_expiry_options=EXPIRY_OPTIONS,
+        scope_options=SCOPE_OPTIONS,
         new_key=None,
         current_page="keys",
     )
@@ -511,24 +526,30 @@ async def create_key(
     db: DbDep,
     name: Annotated[str, Form()],
     expires_in: Annotated[str, Form()] = "7d",
+    scopes: Annotated[list[str] | None, Form()] = None,
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
     base_url = get_base_url(request)
     try:
-        record, raw = await create_api_key(db, name=name, expires_in=expires_in)
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"])
     except ValueError as exc:
         flash(request, str(exc), "error")
         return _redirect("/keys")
+    rows = await _key_rows(db, base_url)
+    created_row = next((r for r in rows if getattr(r.get("record"), "id", None) == record.id), None)
     return render(
         request,
         "keys.html",
-        keys=await _key_rows(db, base_url),
+        keys=rows,
         key_expiry_options=EXPIRY_OPTIONS,
+        scope_options=SCOPE_OPTIONS,
         new_key={
             "record": record,
             "raw": raw,
             "mcp_url": build_mcp_url(base_url, raw),
+            "scopes": (created_row or {}).get("scopes", ["*"]),
+            "scope_labels": (created_row or {}).get("scope_labels", ["Full access"]),
         },
         current_page="keys",
     )
@@ -559,6 +580,7 @@ async def mcp_page(request: Request, db: DbDep) -> Any:
         base_url=base_url,
         keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
         key_expiry_options=EXPIRY_OPTIONS,
+        scope_options=SCOPE_OPTIONS,
         generated_url=None,
         new_key=None,
         current_page="mcp",
@@ -571,26 +593,32 @@ async def create_mcp_key(
     db: DbDep,
     name: Annotated[str, Form()],
     expires_in: Annotated[str, Form()] = "7d",
+    scopes: Annotated[list[str] | None, Form()] = None,
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
     base_url = get_base_url(request)
     try:
-        record, raw = await create_api_key(db, name=name, expires_in=expires_in)
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"])
     except ValueError as exc:
         flash(request, str(exc), "error")
         return _redirect("/mcp")
+    rows = await _key_rows(db, base_url)
+    created_row = next((r for r in rows if getattr(r.get("record"), "id", None) == record.id), None)
     return render(
         request,
         "mcp.html",
         base_url=base_url,
-        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
+        keys=[row for row in rows if row["status"] == "active"],
         key_expiry_options=EXPIRY_OPTIONS,
+        scope_options=SCOPE_OPTIONS,
         generated_url=build_mcp_url(base_url, raw),
         new_key={
             "record": record,
             "raw": raw,
             "mcp_url": build_mcp_url(base_url, raw),
+            "scopes": (created_row or {}).get("scopes", ["*"]),
+            "scope_labels": (created_row or {}).get("scope_labels", ["Full access"]),
         },
         current_page="mcp",
     )
@@ -619,6 +647,7 @@ async def resolve_mcp_token(
         base_url=base_url,
         keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
         key_expiry_options=EXPIRY_OPTIONS,
+        scope_options=SCOPE_OPTIONS,
         generated_url=build_mcp_url(base_url, raw),
         new_key=None,
         current_page="mcp",

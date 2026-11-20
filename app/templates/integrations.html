@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}MCP Connections · AgentMesh{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">MCP connections</p>
+  <h1>Integrations &amp; MCP registry</h1>
+  <p class="sub">Browse, enable, configure, and manage modular integrations exposed through AgentMesh. Provider credentials are stored encrypted server-side and never sent to MCP clients.</p>
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <h2>Available integrations</h2>
+      <p>{{ integrations|length }} registered</p>
+    </div>
+  </div>
+  <div class="list">
+    {% for item in integrations %}
+    <article class="list-item" style="align-items:flex-start;flex-direction:column;gap:12px;">
+      <div style="display:flex;justify-content:space-between;gap:12px;width:100%;align-items:flex-start;flex-wrap:wrap;">
+        <div class="list-main" style="flex:1;min-width:220px;">
+          <span class="status-dot {% if item.enabled and item.status in ['active','configured'] %}status-active{% elif item.enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+          <div>
+            <strong>{{ item.name }}</strong>
+            <code>{{ item.type }} · {{ item.key }}</code>
+            <div class="list-meta">
+              <span>{{ 'enabled' if item.enabled else 'disabled' }}</span>
+              <span>{{ item.status }}</span>
+              <span>{{ item.tools|length }} tools</span>
+            </div>
+            <p class="hint">{{ item.description }}</p>
+            {% if item.endpoint %}<p class="hint mono">{{ item.endpoint }}</p>{% endif %}
+            {% if item.last_error %}<p class="hint text-danger">{{ item.last_error }}</p>{% endif %}
+          </div>
+        </div>
+        <div class="list-actions">
+          <form method="post" action="/dashboard/integrations/{{ item.key }}/test">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm btn-ghost">Test</button>
+          </form>
+          <form method="post" action="/dashboard/integrations/{{ item.key }}/toggle">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="enabled" value="{{ 'false' if item.enabled else 'true' }}">
+            <button type="submit" class="btn btn-sm">{{ 'Disable' if item.enabled else 'Enable' }}</button>
+          </form>
+        </div>
+      </div>
+
+      <details class="panel" style="width:100%;">
+        <summary>{{ icon('settings', 'icon icon-sm') }} Configuration, tools &amp; permissions</summary>
+        <div class="details-body">
+          {% if item.tools %}
+          <p class="field-label">Tool registry</p>
+          <ul class="hint" style="margin:8px 0 12px 18px;">
+            {% for t in item.tools %}
+            <li><code>{{ t.name }}</code> — {{ t.description }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+          <p class="field-label">Server-side configuration (JSON)</p>
+          <p class="hint">Store non-secret settings and provider credentials required for backend authorization. Secret-like fields are masked as <code>***configured***</code> after save; keep that placeholder unchanged to preserve an existing secret. Use empty string/null or remove a field to clear it. MCP clients never receive these credentials.</p>
+          {% if item.key == 'colab_gpu' %}
+          <p class="hint mt-1"><strong>Example:</strong> <code>{"access_token":"&lt;google-colab-access-token&gt;", "endpoint":"https://colaboratory.googleapis.com/mcp"}</code>. Actual runtime/GPU availability depends on Colab account, subscription, quota, and capacity.</p>
+          {% elif item.key == 'universal_api' %}
+          <p class="hint mt-1"><strong>Example:</strong> <code>{"base_url":"https://api.example.com","headers":{"Accept":"application/json"},"bearer_token":"&lt;token&gt;","endpoints":{"list_items":{"method":"GET","path":"/items"}}}</code></p>
+          {% elif item.key == 'github_mcp' %}
+          <p class="hint mt-1"><strong>Example:</strong> <code>{"access_token":"&lt;github-token&gt;", "endpoint":"https://api.githubcopilot.com/mcp/"}</code>. Use a token/authorization permitted for GitHub MCP operations.</p>
+          {% endif %}
+          <form method="post" action="/dashboard/integrations/{{ item.key }}/config" class="form mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="field">
+              <label for="cfg-{{ item.key }}">Configuration JSON</label>
+              <textarea id="cfg-{{ item.key }}" name="config_json" class="input mono" rows="7" spellcheck="false">{{ item.config | tojson(indent=2) if item.config else '{}' }}</textarea>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm">{{ icon('check', 'icon icon-sm') }} Save configuration</button>
+          </form>
+        </div>
+      </details>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Connection model</h2><p>Website-managed authorization</p></div></div>
+  <div class="card-body">
+    <p class="hint">Connect and authorize integrations here in AgentMesh. MCP clients can use tokenized AgentMesh connection URLs/manifests without manually configuring provider API keys or OAuth client IDs per server. Downstream provider credentials, when required, are managed server-side by AgentMesh and checked against permissions before execution.</p>
+  </div>
+</section>
+{% endblock %}

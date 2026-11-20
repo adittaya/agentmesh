@@ -1,0 +1,178 @@
+"""Integration registry and MCP connection management APIs/UI routes."""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.security import require_api_scope, require_api_token, require_dashboard_auth, validate_csrf
+from app.services.api_keys import EXPIRY_OPTIONS, key_rows, list_api_keys
+from app.services.integrations import (
+    get_integration,
+    integration_public,
+    list_integrations,
+    record_integration_result,
+    set_integration_enabled,
+    test_integration,
+    update_integration_config,
+)
+from app.templating import flash, get_base_url, render
+
+DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+api_router = APIRouter(prefix="/api/v1/integrations", tags=["Integrations"], dependencies=[Depends(require_api_scope("integrations"))])
+dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_dashboard_auth)])
+
+
+def _csrf_guard(request: Request, token: str) -> None:
+    if not validate_csrf(request, token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token. Reload and try again.")
+
+
+@api_router.get("")
+async def api_list_integrations(db: DbDep) -> dict[str, Any]:
+    records = await list_integrations(db)
+    return {"integrations": [integration_public(r) for r in records]}
+
+
+@api_router.get("/tools")
+async def api_tool_registry(db: DbDep) -> dict[str, Any]:
+    records = await list_integrations(db)
+    tools = []
+    for r in records:
+        for t in integration_public(r).get("tools", []):
+            tools.append({"integration": r.key, "integration_name": r.name, "enabled": bool(r.enabled), **t})
+    return {"tools": tools, "count": len(tools)}
+
+
+@api_router.get("/{key}")
+async def api_get_integration(key: str, db: DbDep) -> dict[str, Any]:
+    rec = await get_integration(db, key)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    return {"integration": integration_public(rec)}
+
+
+@api_router.post("/{key}/test")
+async def api_test_integration(key: str, db: DbDep) -> dict[str, Any]:
+    rec = await test_integration(db, key)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Integration not found.")
+    return {"integration": integration_public(rec)}
+
+
+@dashboard_router.get("/integrations")
+async def integrations_page(request: Request, db: DbDep) -> Any:
+    records = await list_integrations(db)
+    return render(
+        request,
+        "integrations.html",
+        integrations=[integration_public(r) for r in records],
+        current_page="integrations",
+    )
+
+
+@dashboard_router.post("/dashboard/integrations/{key}/toggle")
+async def toggle_integration(
+    key: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    enabled: Annotated[str, Form()] = "false",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    rec = await set_integration_enabled(db, key, enabled.lower() in {"1", "true", "on", "yes"})
+    if rec is None:
+        flash(request, "Integration not found.", "error")
+    else:
+        flash(request, f"{rec.name} {'enabled' if rec.enabled else 'disabled'}.")
+    return RedirectResponse("/integrations", status_code=303)
+
+
+@dashboard_router.post("/dashboard/integrations/{key}/config")
+async def configure_integration(
+    key: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    config_json: Annotated[str, Form()] = "{}",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    try:
+        cfg = json.loads(config_json or "{}")
+        if not isinstance(cfg, dict):
+            raise ValueError("Configuration must be a JSON object.")
+    except Exception as exc:
+        flash(request, f"Invalid configuration JSON: {exc}", "error")
+        return RedirectResponse("/integrations", status_code=303)
+    rec = await update_integration_config(db, key, cfg)
+    if rec is None:
+        flash(request, "Integration not found.", "error")
+    else:
+        flash(request, f"Saved configuration for {rec.name}.")
+    return RedirectResponse("/integrations", status_code=303)
+
+
+@dashboard_router.post("/dashboard/integrations/{key}/test")
+async def test_integration_action(
+    key: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    rec = await test_integration(db, key)
+    if rec is None:
+        flash(request, "Integration not found.", "error")
+    elif rec.last_error:
+        flash(request, f"{rec.name}: {rec.last_error}", "error")
+    else:
+        flash(request, f"{rec.name} configuration/status check completed.")
+    return RedirectResponse("/integrations", status_code=303)
+
+
+@dashboard_router.get("/developer")
+async def developer_console(request: Request, db: DbDep) -> Any:
+    records = await list_integrations(db)
+    base_url = get_base_url(request)
+    keys = key_rows(await list_api_keys(db), base_url)
+    return render(
+        request,
+        "developer.html",
+        base_url=base_url,
+        integrations=[integration_public(r) for r in records],
+        keys=keys,
+        key_expiry_options=EXPIRY_OPTIONS,
+        current_page="developer",
+    )
+
+
+@dashboard_router.get("/security")
+async def security_page(request: Request, db: DbDep) -> Any:
+    base_url = get_base_url(request)
+    keys = key_rows(await list_api_keys(db), base_url)
+    records = await list_integrations(db)
+    return render(
+        request,
+        "security.html",
+        base_url=base_url,
+        keys=keys,
+        integrations=[integration_public(r) for r in records],
+        current_page="security",
+    )
+
+
+@dashboard_router.get("/colab")
+async def colab_console(request: Request, db: DbDep) -> Any:
+    rec = await get_integration(db, "colab_gpu")
+    return render(
+        request,
+        "colab.html",
+        integration=integration_public(rec) if rec else None,
+        current_page="colab",
+    )

@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}Developer Console · AgentMesh{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">Developer console</p>
+  <h1>Endpoints, tools &amp; diagnostics</h1>
+  <p class="sub">Inspect MCP endpoint information, the integration/tool registry, connection details, and operational status for AgentMesh.</p>
+</div>
+
+<section class="card">
+  <div class="card-head"><div><h2>MCP endpoint information</h2><p>Website-managed connection URLs</p></div></div>
+  <div class="card-body">
+    <p class="field-label">Base URL</p>
+    <div class="copy-field"><code>{{ base_url }}</code><button type="button" class="btn btn-sm" data-copy="{{ base_url }}">{{ icon('copy','icon icon-sm') }} Copy</button></div>
+    <p class="field-label mt-2">Manifest / connection endpoint</p>
+    <div class="copy-field"><code>{{ base_url }}/agent.md?token=&lt;capability&gt;</code><button type="button" class="btn btn-sm" data-copy="{{ base_url }}/agent.md?token=">{{ icon('copy','icon icon-sm') }} Copy</button></div>
+    <p class="field-label mt-2">OpenAPI</p>
+    <div class="copy-field"><code>{{ base_url }}/docs</code><button type="button" class="btn btn-sm" data-copy="{{ base_url }}/docs">{{ icon('copy','icon icon-sm') }} Copy</button></div>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="/mcp">MCP connections</a>
+      <a class="btn btn-sm btn-ghost" href="/keys">Access capabilities</a>
+      <a class="btn btn-sm btn-ghost" href="/docs" target="_blank" rel="noreferrer">Open API docs</a>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Tool registry</h2><p>Discovered from enabled integrations</p></div></div>
+  <div class="list">
+    {% for item in integrations %}
+      {% if item.tools %}
+      <article class="list-item" style="flex-direction:column;align-items:flex-start;gap:8px;">
+        <div><strong>{{ item.name }}</strong> <span class="badge">{{ item.key }}</span> <span class="badge">{{ 'enabled' if item.enabled else 'disabled' }}</span></div>
+        <ul class="hint" style="margin:0 0 0 18px;">
+          {% for t in item.tools %}<li><code>{{ t.name }}</code> — {{ t.description }}</li>{% endfor %}
+        </ul>
+      </article>
+      {% endif %}
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Integration status</h2><p>Health and configuration state</p></div></div>
+  <div class="list">
+    {% for item in integrations %}
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot {% if item.enabled and item.status in ['active','configured'] %}status-active{% elif item.enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+        <div>
+          <strong>{{ item.name }}</strong>
+          <code>{{ item.key }}</code>
+          <div class="list-meta"><span>{{ item.status }}</span><span>{{ 'configured' if item.configured else 'not configured' }}</span></div>
+          {% if item.last_error %}<p class="hint text-danger">{{ item.last_error }}</p>{% endif %}
+        </div>
+      </div>
+      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/integrations">Manage</a></div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Request logs &amp; errors</h2><p>Operational diagnostics</p></div></div>
+  <div class="card-body">
+    <p class="hint">Recent execution tasks, failures, and output previews are tracked on the dashboard activity stream. Structured request logging and diagnostics are emitted by the control plane and bridge. Use this console together with dashboard task history and integration status for troubleshooting.</p>
+  </div>
+</section>
+{% endblock %}

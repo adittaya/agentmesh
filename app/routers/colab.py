@@ -1,0 +1,119 @@
+"""Colab MCP tool execution endpoints (website-managed, server-side authorized)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.security import require_api_scope, require_api_token
+from app.services.colab import call_colab_mcp
+from app.services.integrations import get_integration
+
+router = APIRouter(
+    prefix="/api/v1/integrations/colab",
+    tags=["Colab GPU"],
+    dependencies=[Depends(require_api_scope("colab"))],
+)
+
+DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+
+class ToolCallRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+COLAB_TOOLS = {
+    "colab_start_runtime",
+    "colab_list_runtimes",
+    "colab_get_runtime",
+    "colab_check_gpu",
+    "colab_create_session",
+    "colab_execute_code",
+    "colab_get_execution",
+    "colab_install_packages",
+    "colab_upload_file",
+    "colab_download_file",
+    "colab_list_sessions",
+    "colab_delete_session",
+    "colab_stop_runtime",
+}
+
+
+async def _run_tool(db: AsyncSession, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    integration = await get_integration(db, "colab_gpu")
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Colab integration not found.")
+    try:
+        result = await call_colab_mcp(integration, tool_name, arguments)
+    except Exception as exc:
+        from app.services.integrations import record_integration_result
+        await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
+        raise
+    from app.services.integrations import record_integration_result
+    await record_integration_result(db, "colab_gpu", ok=True, message=None, details={"last_tool": tool_name})
+    return result
+
+
+@router.post("/tools/{tool_name}")
+async def execute_colab_tool(tool_name: str, body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    if tool_name not in COLAB_TOOLS:
+        raise HTTPException(status_code=404, detail=f"Unknown Colab tool: {tool_name}")
+    return await _run_tool(db, tool_name, body.arguments)
+
+
+# Convenience endpoints matching the requested tool names.
+@router.post("/start-runtime")
+async def colab_start_runtime(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_start_runtime", body.arguments)
+
+@router.post("/list-runtimes")
+async def colab_list_runtimes(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_list_runtimes", body.arguments)
+
+@router.post("/get-runtime")
+async def colab_get_runtime(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_get_runtime", body.arguments)
+
+@router.post("/check-gpu")
+async def colab_check_gpu(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_check_gpu", body.arguments)
+
+@router.post("/create-session")
+async def colab_create_session(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_create_session", body.arguments)
+
+@router.post("/execute-code")
+async def colab_execute_code(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_execute_code", body.arguments)
+
+@router.post("/get-execution")
+async def colab_get_execution(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_get_execution", body.arguments)
+
+@router.post("/install-packages")
+async def colab_install_packages(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_install_packages", body.arguments)
+
+@router.post("/upload-file")
+async def colab_upload_file(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_upload_file", body.arguments)
+
+@router.post("/download-file")
+async def colab_download_file(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_download_file", body.arguments)
+
+@router.post("/list-sessions")
+async def colab_list_sessions(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_list_sessions", body.arguments)
+
+@router.post("/delete-session")
+async def colab_delete_session(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_delete_session", body.arguments)
+
+@router.post("/stop-runtime")
+async def colab_stop_runtime(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_stop_runtime", body.arguments)

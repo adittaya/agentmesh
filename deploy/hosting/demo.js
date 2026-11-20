@@ -1,4 +1,4 @@
-/* Static site shim for the Sandbox Commander dashboard.
+/* Static site shim for the AgentMesh dashboard.
  *
  * Static preview only; no backend is connected. This file provides local-only
  * interactivity for the snapshot. No network requests are made and no real

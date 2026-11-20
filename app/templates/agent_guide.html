@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Agent guide · Sandbox Commander{% endblock %}
+{% block title %}Agent guide · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
   <p class="eyebrow">Agent guide</p>
   <h1>Connect an agent</h1>
-  <p class="sub">Point the agent at the tokenized manifest URL, then let it discover sandboxes and run work. CodeSandbox credentials stay on this server.</p>
+  <p class="sub">Point the agent at a tokenized AgentMesh manifest URL to discover authorized tools and run work. Provider credentials remain managed by AgentMesh on the server side.</p>
 </div>
 
 {% set active = keys|selectattr("mcp_url")|first %}

@@ -1,0 +1,373 @@
+"""Integration registry and tool catalog for AgentMesh.
+
+This module provides a modular registry for MCP/integration backends. It keeps
+provider credentials encrypted at rest and exposes tool metadata for discovery.
+Actual downstream execution is implemented per-integration; integrations that
+require external credentials remain configurable but report unavailable until
+authorized through the website.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Integration, utcnow
+from app.security import decrypt_secret, encrypt_secret
+
+# Built-in integration catalog. Keys are stable identifiers.
+BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
+    {
+        "key": "codesandbox_compute",
+        "name": "CodeSandbox Compute",
+        "type": "compute",
+        "description": "Manage and execute code in connected CodeSandbox devboxes through the AgentMesh bridge.",
+        "endpoint": "/api/v1/sandboxes",
+        "tools": [
+            {"name": "sandbox_list", "description": "List connected sandbox profiles and status."},
+            {"name": "sandbox_run", "description": "Run shell or Python commands in a sandbox."},
+            {"name": "sandbox_fs_read", "description": "Read a file from a sandbox."},
+            {"name": "sandbox_fs_write", "description": "Write a file to a sandbox."},
+            {"name": "sandbox_specs", "description": "Inspect sandbox CPU, memory, and disk."},
+            {"name": "sandbox_status", "description": "Check sandbox runtime status."},
+            {"name": "sandbox_resume", "description": "Wake a hibernated sandbox."},
+            {"name": "sandbox_hibernate", "description": "Hibernate a sandbox."},
+            {"name": "orchestrate_parallel", "description": "Run independent tasks across sandboxes."},
+        ],
+    },
+    {
+        "key": "colab_gpu",
+        "name": "Google Colab GPU MCP",
+        "type": "compute",
+        "description": "Server-side bridge to Google\'s official Colab MCP API for managed notebook runtimes and Python/GPU execution.",
+        "endpoint": "https://colaboratory.googleapis.com/mcp",
+        "tools": [
+            {"name": "colab_start_runtime", "description": "Start a Colab runtime."},
+            {"name": "colab_list_runtimes", "description": "List available runtimes."},
+            {"name": "colab_get_runtime", "description": "Retrieve runtime information."},
+            {"name": "colab_check_gpu", "description": "Inspect GPU availability and specifications."},
+            {"name": "colab_create_session", "description": "Create a Python execution session."},
+            {"name": "colab_execute_code", "description": "Execute Python code."},
+            {"name": "colab_get_execution", "description": "Retrieve execution status and results."},
+            {"name": "colab_install_packages", "description": "Install Python packages."},
+            {"name": "colab_upload_file", "description": "Upload input files."},
+            {"name": "colab_download_file", "description": "Retrieve output files."},
+            {"name": "colab_list_sessions", "description": "List active sessions."},
+            {"name": "colab_delete_session", "description": "Delete a session."},
+            {"name": "colab_stop_runtime", "description": "Stop a runtime."},
+        ],
+    },
+    {
+        "key": "universal_api",
+        "name": "Universal API Bridge",
+        "type": "api",
+        "description": "Connect external HTTP APIs through AgentMesh with server-side credentials, reusable tools, and permission controls.",
+        "endpoint": "/api/v1/integrations/universal-api",
+        "tools": [
+            {"name": "api_call", "description": "Execute a configured API request through AgentMesh."},
+            {"name": "api_list_endpoints", "description": "List configured API endpoints/tools."},
+            {"name": "api_health_check", "description": "Check connectivity for a configured API integration."},
+        ],
+    },
+    {
+        "key": "github_mcp",
+        "name": "GitHub MCP",
+        "type": "developer",
+        "description": "Integration with GitHub\'s official MCP service for repository, issue, pull request, and development workflows.",
+        "endpoint": "https://api.githubcopilot.com/mcp/",
+        "tools": [
+            {"name": "github_repo_read", "description": "Read repository content and metadata (authorized)."},
+            {"name": "github_issue_manage", "description": "Work with issues (authorized)."},
+            {"name": "github_pr_manage", "description": "Work with pull requests (authorized)."},
+            {"name": "github_actions_inspect", "description": "Inspect workflows and runs (authorized)."},
+        ],
+    },
+    {
+        "key": "google_drive",
+        "name": "Google Drive (Roadmap)",
+        "type": "productivity",
+        "description": "Planned modular integration for Google Drive access through website-managed authorization.",
+        "endpoint": "",
+        "tools": [],
+    },
+    {
+        "key": "gmail",
+        "name": "Gmail (Roadmap)",
+        "type": "productivity",
+        "description": "Planned modular integration for Gmail workflows.",
+        "endpoint": "",
+        "tools": [],
+    },
+    {
+        "key": "cloudflare",
+        "name": "Cloudflare (Roadmap)",
+        "type": "infrastructure",
+        "description": "Planned modular integration for Cloudflare services and automation.",
+        "endpoint": "",
+        "tools": [],
+    },
+]
+
+
+def _builtin_by_key() -> dict[str, dict[str, Any]]:
+    return {item["key"]: item for item in BUILTIN_INTEGRATIONS}
+
+
+def integration_tools(record: Integration) -> list[dict[str, Any]]:
+    builtin = _builtin_by_key().get(record.key, {})
+    tools = builtin.get("tools")
+    if isinstance(tools, list):
+        return tools
+    try:
+        cfg = json.loads(record.permissions_json or "{}")
+        extra = cfg.get("tools")
+        if isinstance(extra, list):
+            return extra
+    except Exception:
+        pass
+    return []
+
+
+def dump_config(record: Integration) -> dict[str, Any]:
+    if not record.config_encrypted:
+        return {}
+    try:
+        return json.loads(decrypt_secret(record.config_encrypted))
+    except Exception:
+        return {"_error": "unreadable"}
+
+
+MASK_PLACEHOLDER = "***configured***"
+
+
+def mask_config(config: dict[str, Any]) -> dict[str, Any]:
+    masked: dict[str, Any] = {}
+    for k, v in (config or {}).items():
+        if k.startswith("_"):
+            continue
+        lk = k.lower()
+        if any(s in lk for s in ("key", "token", "secret", "password", "credential", "refresh")):
+            masked[k] = MASK_PLACEHOLDER if v else ""
+        elif isinstance(v, dict):
+            masked[k] = mask_config(v)
+        else:
+            masked[k] = v
+    return masked
+
+
+def _is_secret_field(key: str) -> bool:
+    lk = key.lower()
+    return any(s in lk for s in ("key", "token", "secret", "password", "credential", "refresh"))
+
+
+def _merge_config_preserving_masks(new: Any, existing: Any, key_name: str | None = None) -> Any:
+    """Merge submitted config into existing config.
+
+    - Empty string/None removes a value.
+    - A masked placeholder for a secret field preserves the existing secret.
+    - Dicts are merged recursively.
+    """
+
+    if isinstance(new, dict):
+        existing_dict = existing if isinstance(existing, dict) else {}
+        merged: dict[str, Any] = {}
+        # Start from existing so omitted keys can be preserved when user posts partial? 
+        # But form posts full JSON; easier to merge new over existing for nested updates.
+        merged.update(existing_dict)
+        for k, v in new.items():
+            if v == "" or v is None:
+                merged.pop(k, None)
+                continue
+            prev = existing_dict.get(k)
+            merged_val = _merge_config_preserving_masks(v, prev, k)
+            if merged_val is None and v is not None:
+                merged.pop(k, None)
+            else:
+                merged[k] = merged_val
+        return merged
+
+    if key_name and _is_secret_field(key_name) and new == MASK_PLACEHOLDER:
+        return existing
+    return new
+
+
+async def ensure_builtin_integrations(db: AsyncSession) -> None:
+    existing = {row.key for row in (await db.scalars(select(Integration))).all()}
+    changed = False
+    for item in BUILTIN_INTEGRATIONS:
+        if item["key"] in existing:
+            continue
+        rec = Integration(
+            key=item["key"],
+            name=item["name"],
+            type=item["type"],
+            description=item["description"],
+            endpoint=item.get("endpoint") or "",
+            enabled=1 if item["key"] in {"codesandbox_compute"} else 0,
+            status="active" if item["key"] == "codesandbox_compute" else "disconnected",
+            permissions_json=json.dumps({"tools": item.get("tools", [])}, ensure_ascii=False),
+            health_json=json.dumps({"state": "unknown"}, ensure_ascii=False),
+        )
+        db.add(rec)
+        changed = True
+    if changed:
+        await db.commit()
+
+
+async def list_integrations(db: AsyncSession) -> list[Integration]:
+    await ensure_builtin_integrations(db)
+    return list((await db.scalars(select(Integration).order_by(Integration.name))).all())
+
+
+async def get_integration(db: AsyncSession, key: str) -> Integration | None:
+    await ensure_builtin_integrations(db)
+    return await db.scalar(select(Integration).where(Integration.key == key))
+
+
+def integration_public(record: Integration) -> dict[str, Any]:
+    config = dump_config(record)
+    return {
+        "key": record.key,
+        "name": record.name,
+        "type": record.type,
+        "description": record.description,
+        "endpoint": record.endpoint,
+        "enabled": bool(record.enabled),
+        "status": record.status,
+        "tools": integration_tools(record),
+        "config": mask_config(config),
+        "configured": bool(config and "_error" not in config),
+        "health": safe_json(record.health_json),
+        "permissions": safe_json(record.permissions_json),
+        "last_error": record.last_error,
+        "last_checked_at": record.last_checked_at.isoformat() if record.last_checked_at else None,
+        "updated_at": record.updated_at.isoformat() if record.updated_at else None,
+    }
+
+
+def safe_json(value: str | None) -> Any:
+    if not value:
+        return {}
+    try:
+        return json.loads(value)
+    except Exception:
+        return {}
+
+
+async def set_integration_enabled(db: AsyncSession, key: str, enabled: bool) -> Integration | None:
+    rec = await get_integration(db, key)
+    if rec is None:
+        return None
+    rec.enabled = 1 if enabled else 0
+    if not enabled:
+        rec.status = "disabled"
+    elif rec.key == "codesandbox_compute":
+        rec.status = "active"
+    elif rec.status == "disabled":
+        rec.status = "configured" if rec.config_encrypted else "disconnected"
+    rec.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(rec)
+    return rec
+
+
+async def update_integration_config(db: AsyncSession, key: str, config: dict[str, Any]) -> Integration | None:
+    rec = await get_integration(db, key)
+    if rec is None:
+        return None
+    # Merge with existing, dropping empty strings so users can keep secrets.
+    existing = dump_config(rec)
+    if "_error" in existing:
+        existing = {}
+    merged = _merge_config_preserving_masks(config, existing)
+    if not isinstance(merged, dict):
+        merged = {}
+    rec.config_encrypted = encrypt_secret(json.dumps(merged, ensure_ascii=False)) if merged else None
+    if rec.enabled and rec.key != "codesandbox_compute":
+        rec.status = "configured" if merged else "disconnected"
+    rec.last_error = None
+    rec.updated_at = utcnow()
+    rec.last_checked_at = utcnow()
+    rec.health_json = json.dumps({"state": "configured" if merged else "unconfigured", "checked_at": utcnow().isoformat()}, ensure_ascii=False)
+    await db.commit()
+    await db.refresh(rec)
+    return rec
+
+
+async def record_integration_result(
+    db: AsyncSession,
+    key: str,
+    *,
+    ok: bool,
+    message: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> Integration | None:
+    rec = await get_integration(db, key)
+    if rec is None:
+        return None
+    rec.last_checked_at = utcnow()
+    rec.updated_at = utcnow()
+    if ok:
+        rec.last_error = None
+        if rec.enabled and rec.status in {"disconnected", "error", "configured"}:
+            rec.status = "active" if rec.key == "codesandbox_compute" else "configured"
+        rec.health_json = json.dumps({"state": "ok", "checked_at": utcnow().isoformat(), **(details or {})}, ensure_ascii=False)
+    else:
+        rec.last_error = (message or "Integration check failed")[:2000]
+        if rec.enabled:
+            rec.status = "error"
+        rec.health_json = json.dumps({"state": "error", "checked_at": utcnow().isoformat(), "message": rec.last_error, **(details or {})}, ensure_ascii=False)
+    await db.commit()
+    await db.refresh(rec)
+    return rec
+
+
+async def test_integration(db: AsyncSession, key: str) -> Integration | None:
+    """Best-effort configuration/connectivity check with safe defaults."""
+    rec = await get_integration(db, key)
+    if rec is None:
+        return None
+    if not rec.enabled:
+        return await record_integration_result(db, key, ok=False, message="Integration is disabled.", details={"test": "skipped"})
+
+    if key == "codesandbox_compute":
+        # Actual connectivity depends on bridge/profiles; registry entry is considered active when enabled.
+        return await record_integration_result(db, key, ok=True, message=None, details={"test": "registry"})
+
+    config = dump_config(rec)
+    if key == "universal_api":
+        base_url = str(config.get("base_url") or "").strip()
+        if not base_url:
+            return await record_integration_result(db, key, ok=False, message="Universal API not configured: base_url is required.", details={"test": "config"})
+        # Perform a safe optional health call only if explicitly configured.
+        health_path = str(config.get("health_path") or "").strip()
+        if health_path or (isinstance(config.get("endpoints"), dict) and "health" in config.get("endpoints", {})):
+            try:
+                from app.services.mcp_gateway import call_configured_api
+                await call_configured_api(rec, endpoint_name="health" if not health_path else None, method="GET", path=health_path or None)
+                return await record_integration_result(db, key, ok=True, details={"test": "health_call"})
+            except Exception as exc:
+                return await record_integration_result(db, key, ok=False, message=str(exc), details={"test": "health_call"})
+        return await record_integration_result(db, key, ok=True, details={"test": "config"})
+
+    if key == "colab_gpu":
+        token = str(config.get("access_token") or config.get("bearer_token") or "").strip()
+        if not token:
+            return await record_integration_result(db, key, ok=False, message="Colab not authorized: configure access_token/bearer_token in server-side integration settings.", details={"test": "config"})
+        # Avoid speculative tool calls that may create runtimes/cost; report configured readiness.
+        return await record_integration_result(db, key, ok=True, details={"test": "config", "note": "Credentials configured. Runtime/GPU availability depends on Colab account, quota, and capacity."})
+
+    if key == "github_mcp":
+        token = str(config.get("access_token") or config.get("token") or config.get("bearer_token") or "").strip()
+        if not token:
+            return await record_integration_result(db, key, ok=False, message="GitHub MCP not authorized: configure access_token/token in server-side integration settings.", details={"test": "config"})
+        return await record_integration_result(db, key, ok=True, details={"test": "config"})
+
+    # Roadmap/other integrations: basic presence check.
+    if rec.config_encrypted:
+        return await record_integration_result(db, key, ok=True, details={"test": "config"})
+    return await record_integration_result(db, key, ok=False, message="Integration is not configured.", details={"test": "config"})

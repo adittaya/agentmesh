@@ -1,8 +1,8 @@
-# Sandbox Commander
+# AgentMesh
 
-A production-oriented control plane for managing multiple CodeSandbox devboxes on behalf of AI agents.
+AgentMesh is a unified, extensible MCP bridge platform for AI agents, MCP servers, APIs, cloud computing, and automation. It evolves the existing control plane into a modular integration platform while preserving current sandbox and deployment capabilities.
 
-It combines a FastAPI control plane, an async SQLite database, a local Node.js bridge built on `@codesandbox/sdk`, a mobile-first server-rendered dashboard, generated API keys with tokenized MCP manifests, parallel orchestration, automatic wake-up of hibernated sandboxes, and a tokenized file dropzone with configurable retention.
+It combines a FastAPI control plane, an async database layer, a local Node.js bridge, a server-rendered website/dashboard, website-managed connection capabilities, modular MCP/integration tooling, parallel orchestration, automatic wake-up, and a configurable-retention file dropzone.
 
 ```
 Browser / agent

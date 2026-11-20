@@ -1,20 +1,25 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Dashboard · Sandbox Commander{% endblock %}
+{% block title %}Dashboard · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <p class="eyebrow">Control plane</p>
-  <h1>Command deck</h1>
-  <p class="sub">Run the fleet, mint scoped keys, and hand out MCP or file links from one mobile-friendly page.</p>
+  <p class="eyebrow">Universal MCP bridge platform</p>
+  <h1>AgentMesh Control Plane</h1>
+  <p class="sub">Manage website-authorized connections, sandbox compute, MCP manifests, and artifact links from a unified control plane.</p>
 </div>
 
-<section class="stat-grid" aria-label="Fleet summary">
+<section class="stat-grid" aria-label="Platform summary">
   <div class="stat">
-    <span>Fleet</span>
+    <span>Sandbox profiles</span>
     <strong>{{ counts.total }}</strong>
     <small>{{ counts.active }} active · {{ counts.sleeping }} sleeping</small>
+  </div>
+  <div class="stat">
+    <span>Integrations</span>
+    <strong>{{ integration_enabled_count|default(0) }}</strong>
+    <small>{{ integration_configured_count|default(0) }} configured · {{ integration_issue_count|default(0) }} need attention</small>
   </div>
   <div class="stat">
     <span>Live tasks</span>
@@ -24,31 +29,34 @@
   <div class="stat">
     <span>Files</span>
     <strong>{{ file_count }}</strong>
-    <small>{{ storage_bytes|filesizeformat }}</small>
-  </div>
-  <div class="stat">
-    <span>Retention</span>
-    <strong>{{ file_ttl_days }}d</strong>
-    <small>default artifact TTL</small>
+    <small>{{ storage_bytes|filesizeformat }} · {{ file_ttl_days }}d default retention</small>
   </div>
 </section>
 
 <section class="quick-grid" aria-label="Quick actions">
-  <a class="quick" href="/keys">
-    {{ icon("key") }}
-    <span><strong>API keys</strong><small>Create, copy, revoke</small></span>
+  <a class="quick" href="/integrations">
+    {{ icon("server") }}
+    <span><strong>MCP connections</strong><small>Browse &amp; authorize integrations</small></span>
+  </a>
+  <a class="quick" href="/colab">
+    {{ icon("code") }}
+    <span><strong>Colab GPU console</strong><small>Runtime &amp; execution tools</small></span>
+  </a>
+  <a class="quick" href="/developer">
+    {{ icon("terminal") }}
+    <span><strong>Developer console</strong><small>Endpoints, tools, diagnostics</small></span>
+  </a>
+  <a class="quick" href="/security">
+    {{ icon("shield") }}
+    <span><strong>Security</strong><small>Permissions &amp; revocation</small></span>
   </a>
   <a class="quick" href="/mcp">
-    {{ icon("terminal") }}
-    <span><strong>MCP URL</strong><small>Tokenized /agent.md</small></span>
+    {{ icon("link") }}
+    <span><strong>MCP URL</strong><small>Website-managed capability</small></span>
   </a>
   <a class="quick" href="/files">
     {{ icon("cloud-upload") }}
-    <span><strong>Upload file</strong><small>Link + curl command</small></span>
-  </a>
-  <a class="quick" href="/agent-guide">
-    {{ icon("book") }}
-    <span><strong>Agent guide</strong><small>Prompts and examples</small></span>
+    <span><strong>Files</strong><small>Artifacts &amp; links</small></span>
   </a>
 </section>
 
@@ -82,8 +90,8 @@
 <section class="card" id="sandboxes">
   <div class="card-head">
     <div>
-      <h2>Sandbox fleet</h2>
-      <p>CodeSandbox devboxes available to your agents</p>
+      <h2>Sandbox connections</h2>
+      <p>Connected CodeSandbox runtimes currently available as AgentMesh execution targets</p>
     </div>
     <span class="badge">{{ profiles|length }}</span>
   </div>

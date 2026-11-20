@@ -27,13 +27,13 @@ def build_agent_prompt(base_url: str, token: str) -> str:
         + '  -F "expires_in=7d"'
     )
 
-    return f"""You are an AI engineering agent connected to Sandbox Commander, an MCP-style REST control plane for CodeSandbox devboxes.
+    return f"""You are an AI engineering agent connected to AgentMesh, a unified MCP bridge platform for AI integrations, cloud compute, and automation.
 
 BASE URL: {base_url}
 AUTH: {auth}
 
 ## Your job
-Use the Sandbox Commander tools to discover sandboxes, execute code, read/write files, inspect resources, run independent work in parallel, and share large generated artifacts as public download links.
+Use AgentMesh tools to discover connected sandboxes/integrations, execute code, read/write files, inspect resources, run independent work in parallel, and share large generated artifacts as public download links.
 
 ## Non-negotiable rules
 1. Call GET {base_url}/api/v1/sandboxes first. Use the returned `id` field as `sandbox_id`; never guess an ID.
@@ -112,6 +112,35 @@ Uploads require the control-plane token; downloads are public and unguessable.
 GET {base_url}/api/v1/agent/files
 DELETE {base_url}/api/v1/agent/files/{{token}}
 Headers: {{ {get_headers} }}
+
+### 10) Discover integrations and tools (AgentMesh platform)
+GET {base_url}/api/v1/integrations
+GET {base_url}/api/v1/integrations/tools
+Headers: {{ {get_headers} }}
+- Use this to discover enabled integrations, status/health (masked config), and available tool operations.
+- Downstream provider credentials are managed server-side by AgentMesh and are never returned to clients.
+
+### 11) Google Colab GPU MCP (authorized integration)
+POST {base_url}/api/v1/integrations/colab/tools/{{tool_name}}
+POST {base_url}/api/v1/integrations/colab/{{operation}}
+Headers: {{ {json_headers} }}
+Body:
+{{"arguments": {{}}}}
+- Operations/tools include: `colab_start_runtime`, `colab_list_runtimes`, `colab_get_runtime`, `colab_check_gpu`, `colab_create_session`, `colab_execute_code`, `colab_get_execution`, `colab_install_packages`, `colab_upload_file`, `colab_download_file`, `colab_list_sessions`, `colab_delete_session`, `colab_stop_runtime`.
+- Requires server-side Colab/Google authorization configured in the website. GPU availability depends on Colab account/subscription, quota, and capacity.
+
+### 12) Universal API Bridge (configured integration)
+GET  {base_url}/api/v1/integrations/universal-api/endpoints
+POST {base_url}/api/v1/integrations/universal-api/call
+POST {base_url}/api/v1/integrations/universal-api/health
+Headers: {{ {json_headers} }}
+- Execute configured external API requests through AgentMesh with server-side credentials.
+
+### 13) GitHub MCP (authorized integration)
+POST {base_url}/api/v1/integrations/github-mcp/tools/{{tool_name}}
+POST {base_url}/api/v1/integrations/github-mcp/call
+Headers: {{ {json_headers} }}
+- Execute authorized GitHub MCP operations via server-side configuration. Actual tool availability depends on GitHub MCP authorization and capabilities.
 
 ## Response conventions
 - Success payloads are JSON.

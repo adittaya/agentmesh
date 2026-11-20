@@ -96,6 +96,8 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    # Comma-separated capability scopes. "*" grants full access for backward compatibility.
+    scopes: Mapped[str] = mapped_column(String(500), nullable=False, default="*")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
@@ -137,4 +139,31 @@ class TaskRun(Base):
 
     __table_args__ = (
         Index("ix_task_runs_status_created", "status", "created_at"),
+    )
+
+
+class Integration(Base):
+    """A managed integration exposed through the AgentMesh tool/MCP registry."""
+
+    __tablename__ = "integrations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    key: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    endpoint: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="disconnected", index=True)
+    # Encrypted JSON configuration/credentials (never returned in plaintext).
+    config_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    permissions_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    health_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )

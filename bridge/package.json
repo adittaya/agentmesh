@@ -1,9 +1,9 @@
 {
-  "name": "sandbox-commander-bridge",
+  "name": "agentmesh-bridge",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Local CodeSandbox SDK bridge for Sandbox Commander",
+  "description": "Local CodeSandbox SDK bridge for AgentMesh",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",

@@ -205,7 +205,7 @@ export async function createSandbox(apiKey, { vmTier } = {}) {
   const sdk = new CodeSandbox(apiKey);
   const tier = resolveMachineTier(vmTier);
   const sandbox = await sdk.sandboxes.create({
-    title: "Sandbox Commander",
+    title: "AgentMesh",
     privacy: "public-hosts",
     ...(tier ? { vmTier: tier } : {}),
   });
@@ -227,7 +227,7 @@ export async function runCommand(
   const started = Date.now();
   const effectiveTimeout = Math.max(1000, Math.min(Number(timeoutMs) || 120000, 1800000));
   const maxOutput = config.maxOutputBytes;
-  const tmpDir = `/tmp/sandbox-commander/${randomUUID()}`;
+  const tmpDir = `/tmp/agentmesh/${randomUUID()}`;
 
   const { result, bootup_type, woke } = await withSandbox(
     apiKey,
@@ -250,7 +250,7 @@ export async function runCommand(
         }
 
         const cwdLine = cwd
-          ? `cd ${shellQuote(cwd)} || { echo "Sandbox Commander: cwd not found: ${String(
+          ? `cd ${shellQuote(cwd)} || { echo "AgentMesh: cwd not found: ${String(
               cwd,
             ).replace(/"/g, '\\"')}" >&2; exit 96; }`
           : "";

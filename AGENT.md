@@ -1,16 +1,16 @@
-# Sandbox Commander — Agent & MCP Guide
+# AgentMesh — Agent & MCP Guide
 
-Sandbox Commander is a self-hosted control plane for CodeSandbox devboxes. It gives an AI agent one small, stable HTTP surface for:
+AgentMesh is a unified MCP bridge platform and control plane. It provides a stable HTTP/MCP-style surface for AI clients and agents to:
 
-- discovering sandbox profiles;
-- running shell commands and Python snippets;
-- reading and writing files;
-- inspecting CPU, memory, and disk;
-- waking hibernated devboxes automatically;
-- fanning independent work across many sandboxes with `asyncio.gather`;
-- uploading large artifacts and returning a public, expiring download link.
+- discover sandbox profiles and connected integrations;
+- run shell commands and Python snippets in managed sandboxes;
+- read and write files, inspect CPU/memory/disk, and manage sandbox lifecycle;
+- execute authorized Google Colab GPU MCP operations through server-side integration;
+- call configured external APIs via the Universal API Bridge and authorized GitHub MCP tools;
+- wake hibernated devboxes automatically and orchestrate independent work in parallel;
+- upload large artifacts and return public, expiring download links.
 
-The control plane owns the CodeSandbox API keys. Agents never see them. Agents only receive the control-plane token and a profile ID.
+The control plane owns downstream provider credentials (CodeSandbox, Google/Colab, GitHub, external API secrets) when configured in the website. MCP clients never receive those provider credentials. Agents and MCP clients use AgentMesh-issued control-plane capabilities/tokens or tokenized manifest URLs managed from the website.
 
 > This is an **MCP-style REST API**. It can be wrapped by a native MCP stdio/streamable-HTTP adapter (see [Native MCP adapter](#native-mcp-adapter)), but the wire protocol exposed here is JSON over HTTPS.
 
@@ -41,7 +41,7 @@ curl -s "$SC_BASE/api/v1/sandboxes" \
 
 ### Profile ID vs CodeSandbox sandbox ID
 
-The API path parameter named `sandbox_id` is the **Sandbox Commander profile ID** (a UUID) returned by `GET /api/v1/sandboxes`. It is not the raw CodeSandbox ID. This lets one control plane manage several accounts/workspaces and lets the dashboard rotate credentials without changing agent code.
+The API path parameter named `sandbox_id` is the **AgentMesh sandbox/profile ID** (a UUID) returned by `GET /api/v1/sandboxes`. It is not the raw CodeSandbox ID. This lets one control plane manage several accounts/workspaces and lets the dashboard rotate credentials without changing agent code.
 
 ---
 
@@ -87,6 +87,12 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/agent/files` | List artifacts | Bearer |
 | `DELETE` | `/api/v1/agent/files/{token}` | Delete artifact | Bearer |
 | `GET` | `/api/v1/agent/download/{token}` | Public download | Public |
+| `GET` | `/api/v1/integrations` | List integration registry/status | Bearer |
+| `GET` | `/api/v1/integrations/tools` | List discovered integration tools | Bearer |
+| `GET` | `/api/v1/integrations/{key}` | Get integration details | Bearer |
+| `POST` | `/api/v1/integrations/colab/*` | Execute authorized Colab MCP tools | Bearer |
+| `POST` | `/api/v1/integrations/universal-api/*` | Execute configured API bridge calls | Bearer |
+| `POST` | `/api/v1/integrations/github-mcp/*` | Execute authorized GitHub MCP tools | Bearer |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
 
 ### 3.1 Create a sandbox profile
@@ -408,11 +414,71 @@ DELETE /api/v1/agent/files/{token}
 
 The cleanup worker runs every hour, removes expired rows and bytes, deletes orphaned files older than the retention period, and removes stale temporary upload files. Expired links are also deleted lazily on first access.
 
+### 3.9 Integration registry and tool discovery
+
+AgentMesh exposes a modular integration registry managed from the website. Provider credentials are stored encrypted server-side and never returned to MCP clients.
+
+```http
+GET /api/v1/integrations
+GET /api/v1/integrations/tools
+GET /api/v1/integrations/{key}
+```
+
+Use these endpoints to discover enabled integrations, status/health/configuration state (masked), and available tool metadata.
+
+### 3.10 Google Colab GPU MCP (server-side authorized)
+
+When the `colab_gpu` integration is enabled and configured in the website with server-side Colab/Google credentials, AgentMesh can proxy authorized tool calls to Google’s official Colab MCP endpoint (`https://colaboratory.googleapis.com/mcp` by default).
+
+Endpoints:
+
+- `POST /api/v1/integrations/colab/tools/{tool_name}`
+- Convenience routes: `/start-runtime`, `/list-runtimes`, `/get-runtime`, `/check-gpu`, `/create-session`, `/execute-code`, `/get-execution`, `/install-packages`, `/upload-file`, `/download-file`, `/list-sessions`, `/delete-session`, `/stop-runtime`
+
+Request body:
+
+```json
+{ "arguments": { "...": "tool-specific" } }
+```
+
+Notes:
+- Actual runtime creation, GPU availability, and execution depend on Colab account/subscription, quota, and service capacity. AgentMesh does not simulate Colab GPUs.
+- If not configured/authorized, requests return a clear configuration/authorization error without exposing secrets.
+
+### 3.11 Universal API Bridge
+
+The `universal_api` integration lets AgentMesh execute configured external HTTP API requests with server-side credentials.
+
+- `GET /api/v1/integrations/universal-api/endpoints`
+- `POST /api/v1/integrations/universal-api/call`
+- `POST /api/v1/integrations/universal-api/health`
+
+Call body (example):
+
+```json
+{
+  "endpoint_name": "list_items",
+  "query": {"limit": 10},
+  "body": null
+}
+```
+
+Configuration is managed in the website (e.g. `base_url`, `headers`, `bearer_token`/`api_key`, and named `endpoints`). Requests are executed server-side; upstream credentials are not exposed to MCP clients.
+
+### 3.12 GitHub MCP
+
+When the `github_mcp` integration is enabled and configured with a server-side GitHub token/authorization, AgentMesh can proxy authorized MCP tool calls to GitHub’s MCP service (default `https://api.githubcopilot.com/mcp/`).
+
+- `POST /api/v1/integrations/github-mcp/tools/{tool_name}`
+- `POST /api/v1/integrations/github-mcp/call` with body `{ "tool": "tool_name", "arguments": { ... } }`
+
+Tool availability and permissions depend on the configured GitHub authorization and upstream MCP capabilities.
+
 ---
 
 ## 4. Auto-wake semantics
 
-CodeSandbox hibernates idle devboxes. Sandbox Commander handles this in two layers:
+CodeSandbox hibernates idle devboxes. AgentMesh handles this in two layers:
 
 1. The Node bridge caches SDK sessions. If a session is hibernated or disconnected, it calls `sandboxes.resume()`, reconnects, and retries the operation once.
 2. FastAPI catches a `sandbox_suspended`/`409` response, calls `POST /v1/resume`, and retries the operation once more.
@@ -700,6 +766,11 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
 | `upload_artifact` | `POST /api/v1/agent/upload` |
 | `list_artifacts` | `GET /api/v1/agent/files` |
 | `delete_artifact` | `DELETE /api/v1/agent/files/{token}` |
+| `list_integrations` | `GET /api/v1/integrations` |
+| `list_integration_tools` | `GET /api/v1/integrations/tools` |
+| `colab_mcp_tool` | `POST /api/v1/integrations/colab/tools/{tool_name}` (or convenience routes) |
+| `universal_api_call` | `POST /api/v1/integrations/universal-api/call` |
+| `github_mcp_tool` | `POST /api/v1/integrations/github-mcp/tools/{tool_name}` or `/call` |
 
 ---
 
@@ -713,7 +784,7 @@ If your host only supports MCP stdio or streamable HTTP, wrap the REST calls in 
 4. Return the JSON response as text content; preserve `isError: true` for HTTP errors.
 5. Never expose the CodeSandbox API key or the control-plane token in tool output.
 
-Minimal Python sketch using the official `mcp` package (install separately; it is not a runtime dependency of Sandbox Commander):
+Minimal Python sketch using the official `mcp` package (install separately; it is not a runtime dependency of AgentMesh):
 
 ```python
 import os
@@ -723,7 +794,7 @@ from mcp.server.fastmcp import FastMCP
 BASE = os.environ["SC_BASE"].rstrip("/")
 TOKEN = os.environ["SC_TOKEN"]
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-mcp = FastMCP("sandbox-commander")
+mcp = FastMCP("agentmesh")
 
 @mcp.tool()
 async def list_sandboxes() -> dict:
@@ -758,7 +829,7 @@ Add the remaining tools by following the same pattern. Keep the adapter stateles
 The dashboard and `/agent-guide` expose a one-click **Copy agent prompt** button. The prompt below is the same contract. When a token is configured, the UI embeds it; treat the copied prompt as a secret.
 
 ```text
-You are an AI engineering agent connected to Sandbox Commander, an MCP-style REST control plane for CodeSandbox devboxes.
+You are an AI engineering agent connected to AgentMesh, a unified MCP bridge platform.
 
 BASE URL: {BASE_URL}
 AUTH: Authorization: Bearer {CONTROL_API_TOKEN}
@@ -782,12 +853,17 @@ Tools:
 - POST {BASE_URL}/api/v1/sandbox/{sandbox_id}/resume
 - POST {BASE_URL}/api/v1/sandbox/{sandbox_id}/hibernate
 - POST {BASE_URL}/api/v1/orchestrate/parallel
+- GET  {BASE_URL}/api/v1/integrations
+- GET  {BASE_URL}/api/v1/integrations/tools
+- POST {BASE_URL}/api/v1/integrations/colab/tools/{tool_name} (and convenience routes)
+- POST {BASE_URL}/api/v1/integrations/universal-api/call
+- POST {BASE_URL}/api/v1/integrations/github-mcp/tools/{tool_name} (or /call)
 - POST {BASE_URL}/api/v1/agent/upload
 - GET  {BASE_URL}/api/v1/agent/files
 - DELETE {BASE_URL}/api/v1/agent/files/{token}
 
 Errors: {"error":{"code":"...","message":"...","details":{}}}
-Begin by listing sandboxes, then use the smallest set of commands needed.
+Begin by discovering sandboxes/integrations, then use the smallest set of tools needed. Provider credentials for integrations are managed server-side by AgentMesh and never required in the client.
 ```
 
 ---

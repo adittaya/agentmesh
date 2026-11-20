@@ -1,4 +1,4 @@
-/* Cloudflare Worker: Sandbox Commander public front door.
+/* Cloudflare Worker: AgentMesh public front door.
  *
  * Proxies every HTTP request to the application backend, preserving methods,
  * headers, cookies, redirects, and streaming request/response bodies. Text

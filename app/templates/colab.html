@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+
+{% block title %}Colab GPU Console · AgentMesh{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">Compute integration</p>
+  <h1>Google Colab GPU Console</h1>
+  <p class="sub">Manage the Google Colab MCP integration used by AgentMesh for Python and GPU workloads. Actual runtimes, GPU availability, and execution are provided by Google Colab and require authorized server-side configuration.</p>
+</div>
+
+<section class="stat-grid">
+  <div class="stat"><span>Integration</span><strong>{{ 'On' if integration and integration.enabled else 'Off' }}</strong><small>{{ integration.status if integration else 'not registered' }}</small></div>
+  <div class="stat"><span>Configured</span><strong>{{ 'Yes' if integration and integration.configured else 'No' }}</strong><small>server-side credentials</small></div>
+  <div class="stat"><span>Tools</span><strong>{{ integration.tools|length if integration else 0 }}</strong><small>Colab MCP operations</small></div>
+  <div class="stat"><span>Runtime</span><strong>—</strong><small>connect &amp; query to populate</small></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Runtime &amp; session controls</h2><p>Backed by https://colaboratory.googleapis.com/mcp</p></div></div>
+  <div class="card-body">
+    <p class="hint">This console is wired to the AgentMesh Colab integration registry. Configure Google/Colab authorization in <a href="/integrations">MCP Connections</a> so the backend can call the official Colab MCP API securely. Once configured and authorized, agents can start/list/get runtimes, inspect GPUs, manage sessions, execute code, install packages, transfer files, and stop runtimes through AgentMesh tool calls.</p>
+    <div class="list-actions mt-2">
+      <a class="btn btn-sm" href="/integrations">Configure integration</a>
+      <a class="btn btn-sm btn-ghost" href="/developer">Developer console</a>
+    </div>
+    <div class="mt-2">
+      <p class="field-label">Expected tool operations</p>
+      <ul class="hint" style="margin:8px 0 0 18px;">
+        {% if integration %}{% for t in integration.tools %}<li><code>{{ t.name }}</code> — {{ t.description }}</li>{% endfor %}{% endif %}
+      </ul>
+    </div>
+    <p class="hint mt-2"><strong>Important:</strong> GPU availability depends on Colab subscription, quota, and capacity and is not guaranteed. AgentMesh does not simulate a Colab GPU; computation runs in Colab when the integration is authorized and available.</p>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Execution history</h2><p>Recent compute activity</p></div></div>
+  <div class="card-body">
+    <p class="hint">Execution logs and task status for sandbox/compute operations are visible in the main dashboard activity stream. Colab-specific runtime/session telemetry will appear here when the Colab backend integration is connected and returning runtime data.</p>
+  </div>
+</section>
+{% endblock %}

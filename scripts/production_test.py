@@ -134,7 +134,7 @@ def main() -> int:
         marker = f"production-test-{os.getpid()}"
         write = client.post(
             f"/api/v1/sandbox/{profile_id}/fs/write",
-            json={"path": "/tmp/sandbox-commander-production.txt", "content": marker},
+            json={"path": "/tmp/agentmesh-production.txt", "content": marker},
         )
         check(
             "write file in sandbox",
@@ -144,7 +144,7 @@ def main() -> int:
 
         read = client.post(
             f"/api/v1/sandbox/{profile_id}/fs/read",
-            json={"path": "/tmp/sandbox-commander-production.txt"},
+            json={"path": "/tmp/agentmesh-production.txt"},
         )
         read_body = read.json() if read.status_code == 200 else {}
         check(

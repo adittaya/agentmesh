@@ -1,4 +1,4 @@
-"""Sandbox Commander FastAPI application entrypoint."""
+"""AgentMesh FastAPI application entrypoint."""
 
 from __future__ import annotations
 
@@ -19,14 +19,24 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import BASE_DIR, settings
 from app.database import engine, get_db, init_db
 from app.exceptions import AppError
-from app.middleware import TrustedProxyHeadersMiddleware
-from app.routers import agent_files, api, dashboard, orchestrate
+from app.middleware import SimpleRateLimitMiddleware, TrustedProxyHeadersMiddleware
+from app.routers import (
+    agent_files,
+    api,
+    colab,
+    dashboard,
+    github_mcp,
+    integrations,
+    orchestrate,
+    universal_api,
+)
 from app.services.bridge import BridgeClient
 from app.services.files import (
     cleanup_worker,
     ensure_supabase_bucket,
     mark_stale_tasks_interrupted,
 )
+from app.services.integrations import ensure_builtin_integrations
 from app.services.seed import seed_default_profile
 
 logging.basicConfig(
@@ -47,6 +57,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception:
             logger.exception("Supabase Storage bucket check failed; uploads may fail.")
     await seed_default_profile()
+    try:
+        from app.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as _db:
+            await ensure_builtin_integrations(_db)
+    except Exception:
+        logger.exception("Failed to seed built-in integrations; continuing startup.")
     stale = await mark_stale_tasks_interrupted()
     if stale:
         logger.warning("Marked %s interrupted task(s) as failed on startup.", stale)
@@ -72,10 +89,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="Sandbox Commander",
+    title="AgentMesh",
     description=(
-        "A multi-tenant CodeSandbox control plane for AI agents. "
-        "MCP-style REST tools, auto-wake, parallel orchestration and a configurable-retention file dropzone."
+        "A unified, extensible MCP bridge platform for AI agents. "
+        "Website-managed connections, modular integrations, MCP-style tools, "
+        "auto-wake orchestration, and a configurable-retention file dropzone."
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -84,15 +102,13 @@ app = FastAPI(
 )
 
 if settings.trust_proxy_headers:
-    app.add_middleware(
-        TrustedProxyHeadersMiddleware,
-        trusted_hosts=settings.trusted_proxies,
-    )
+    app.add_middleware(TrustedProxyHeadersMiddleware)
+app.add_middleware(SimpleRateLimitMiddleware)
 
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.secret_key,
-    session_cookie="sandbox_commander_session",
+    session_cookie="agentmesh_session",
     max_age=12 * 60 * 60,
     same_site="lax",
     https_only=settings.cookie_secure,
@@ -103,8 +119,13 @@ app.mount("/static", StaticFiles(directory=BASE_DIR / "app" / "static"), name="s
 app.include_router(api.router)
 app.include_router(orchestrate.router)
 app.include_router(agent_files.router)
+app.include_router(integrations.api_router)
+app.include_router(colab.router)
+app.include_router(universal_api.router)
+app.include_router(github_mcp.router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
+app.include_router(integrations.dashboard_router)
 
 
 @app.middleware("http")
@@ -137,6 +158,10 @@ async def security_headers(request: Request, call_next: Any) -> Any:
         or path.startswith("/keys")
         or path.startswith("/mcp")
         or path.startswith("/files")
+        or path.startswith("/integrations")
+        or path.startswith("/developer")
+        or path.startswith("/security")
+        or path.startswith("/colab")
         or path.startswith("/agent.md")
     ):
         response.headers["Cache-Control"] = "no-store"

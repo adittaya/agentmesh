@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a static, interactive preview of Sandbox Commander for Firebase Hosting.
+"""Export a static, interactive preview of AgentMesh for Firebase Hosting.
 
 Firebase Hosting's free (Spark) tier can only serve static assets. This script
 renders the real Jinja templates with seeded demo data and adds a small client
@@ -314,12 +314,12 @@ def shell(title: str, body: str, page: str) -> str:
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="index.html" aria-label="Sandbox Commander home">
+    <a class="brand" href="index.html" aria-label="AgentMesh home">
       <span class="brand-mark" aria-hidden="true">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg>
       </span>
       <span class="brand-copy">
-        <strong>Sandbox Commander</strong>
+        <strong>AgentMesh</strong>
         <small>Control plane</small>
       </span>
     </a>
@@ -339,7 +339,7 @@ def shell(title: str, body: str, page: str) -> str:
   </main>
 
   <footer class="footer">
-    <span>Sandbox Commander</span>
+    <span>AgentMesh</span>
     <span>7-day default retention</span>
     <a href="agent.md">agent.md</a>
     <a href="docs.html">API</a>
@@ -407,7 +407,7 @@ def build_docs(openapi: dict) -> str:
   </div>
 </section>
 """
-    return shell("API reference · Sandbox Commander", body, "docs")
+    return shell("API reference · AgentMesh", body, "docs")
 
 
 def build_health(payload: dict) -> str:
@@ -431,7 +431,7 @@ def build_health(payload: dict) -> str:
   </div>
 </section>
 """
-    return shell("Status · Sandbox Commander", body, "status")
+    return shell("Status · AgentMesh", body, "status")
 
 
 def inject_manifest_note(manifest: str) -> str:
@@ -439,7 +439,7 @@ def inject_manifest_note(manifest: str) -> str:
         "\n> **Firebase demo.** This manifest was generated with sample data. "
         "The embedded token is a demo value, not a production credential.\n"
     )
-    marker = "# Sandbox Commander — Agent & MCP Guide\n"
+    marker = "# AgentMesh — Agent & MCP Guide\n"
     if marker in manifest:
         return manifest.replace(marker, marker + note, 1)
     return note + manifest

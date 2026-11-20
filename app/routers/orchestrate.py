@@ -16,7 +16,7 @@ from app.database import AsyncSessionLocal, get_db
 from app.exceptions import AppError, SandboxNotFound
 from app.models import SandboxProfile
 from app.schemas import ParallelRequest, ParallelResponse, ParallelTask, ParallelTaskResult
-from app.security import require_api_token
+from app.security import require_api_scope, require_api_token
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.execution import execute_tracked
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/v1/orchestrate",
     tags=["Orchestration"],
-    dependencies=[Depends(require_api_token)],
+    dependencies=[Depends(require_api_scope("orchestrate"))],
 )
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]

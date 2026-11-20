@@ -1,66 +1,108 @@
-"""Small ASGI middleware helpers.
-
-Starlette no longer ships a proxy-header middleware in every version, and the
-application needs the forwarded host as well as the forwarded scheme so that
-generated download links are correct behind Nginx/Cloudflare.  This middleware
-only trusts headers when the direct peer is an explicitly trusted proxy.
-"""
+"""HTTP middleware for proxy headers and basic in-process rate limiting."""
 
 from __future__ import annotations
 
-import re
-from typing import Any
+import time
+from collections import defaultdict, deque
+from typing import Callable
 
-_HEADER_SAFE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp
+
+from app.config import settings
 
 
-class TrustedProxyHeadersMiddleware:
-    """Apply X-Forwarded-Proto / -Host / -For from trusted peers only."""
+class TrustedProxyHeadersMiddleware(BaseHTTPMiddleware):
+    """Respect X-Forwarded-* headers only from trusted proxy hosts.
 
-    def __init__(self, app: Any, trusted_hosts: list[str] | None = None) -> None:
-        self.app = app
-        self.trusted_hosts = set(trusted_hosts or ["127.0.0.1", "::1"])
+    Starlette/FastAPI's ProxyHeadersMiddleware trusts all peers; this wrapper is
+    conservative and keeps behaviour configurable for Render/Cloudflare setups.
+    """
 
-    @staticmethod
-    def _first(value: bytes) -> str:
-        return value.decode("latin-1").split(",", 1)[0].strip()
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Response]) -> Response:
+        if settings.trust_proxy_headers:
+            client_host = request.client.host if request.client else ""
+            trusted = {
+                item.strip()
+                for item in (settings.trusted_proxy_hosts or "").split(",")
+                if item.strip()
+            }
+            if client_host in trusted or "*" in trusted:
+                forwarded_proto = request.headers.get("x-forwarded-proto")
+                forwarded_host = request.headers.get("x-forwarded-host")
+                if forwarded_proto:
+                    request.scope["scheme"] = forwarded_proto.split(",")[0].strip()
+                if forwarded_host:
+                    host = forwarded_host.split(",")[0].strip()
+                    if host:
+                        server = request.scope.get("server") or ("", 0)
+                        port = server[1] if len(server) > 1 else (443 if request.scope.get("scheme") == "https" else 80)
+                        request.scope["headers"] = [
+                            (k, v)
+                            for (k, v) in request.scope.get("headers", [])
+                            if k.lower() != b"host"
+                        ] + [(b"host", host.encode("latin-1", errors="ignore"))]
+                        if ":" in host and not host.endswith("]"):
+                            try:
+                                name, p = host.rsplit(":", 1)
+                                request.scope["server"] = (name, int(p))
+                            except Exception:
+                                request.scope["server"] = (host, port)
+                        else:
+                            request.scope["server"] = (host, port)
+        return await call_next(request)
 
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get("type") not in {"http", "websocket"}:
-            await self.app(scope, receive, send)
-            return
 
-        client = scope.get("client")
-        peer = client[0] if client else None
-        if peer not in self.trusted_hosts:
-            await self.app(scope, receive, send)
-            return
+class SimpleRateLimitMiddleware(BaseHTTPMiddleware):
+    """Best-effort in-process rate limiting for API/integration endpoints.
 
-        forwarded_proto = None
-        forwarded_host = None
-        forwarded_for = None
-        for name, value in scope.get("headers", []):
-            lowered = name.lower()
-            if lowered == b"x-forwarded-proto":
-                forwarded_proto = self._first(value)
-            elif lowered == b"x-forwarded-host":
-                forwarded_host = self._first(value)
-            elif lowered == b"x-forwarded-for":
-                forwarded_for = self._first(value)
+    This is a lightweight production control to reduce abuse and accidental
+    overload. It is not a distributed/global quota system.
+    """
 
-        if forwarded_proto in {"http", "https", "ws", "wss"}:
-            scope["scheme"] = forwarded_proto
+    def __init__(self, app: ASGIApp, limit: int = 180, window_seconds: int = 60) -> None:
+        super().__init__(app)
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self._events: dict[str, deque[float]] = defaultdict(deque)
 
-        if forwarded_host and _HEADER_SAFE.match(forwarded_host):
-            headers = [
-                (name, value)
-                for name, value in scope.get("headers", [])
-                if name.lower() != b"host"
-            ]
-            headers.append((b"host", forwarded_host.encode("latin-1")))
-            scope["headers"] = headers
+    def _key(self, request: Request) -> str:
+        auth = request.headers.get("authorization") or request.headers.get("x-api-key") or ""
+        token_part = auth[-24:] if auth else "anon"
+        client = request.client.host if request.client else "unknown"
+        path = request.url.path
+        bucket = "integrations" if "/api/v1/integrations/" in path else "api"
+        return f"{bucket}:{client}:{token_part}"
 
-        if forwarded_for and _HEADER_SAFE.match(forwarded_for):
-            scope["client"] = (forwarded_for, client[1] if client else 0)
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Response]) -> Response:
+        path = request.url.path
+        if not path.startswith("/api/v1/"):
+            return await call_next(request)
 
-        await self.app(scope, receive, send)
+        now = time.monotonic()
+        key = self._key(request)
+        events = self._events[key]
+        cutoff = now - self.window_seconds
+        while events and events[0] < cutoff:
+            events.popleft()
+        if len(events) >= self.limit:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "error": {
+                        "code": "rate_limited",
+                        "message": "Too many requests. Please retry shortly.",
+                        "details": {"limit": self.limit, "window_seconds": self.window_seconds},
+                    }
+                },
+                headers={"Retry-After": str(self.window_seconds)},
+            )
+        events.append(now)
+        # Opportunistic cleanup to bound memory.
+        if len(self._events) > 5000:
+            stale_keys = [k for k, q in list(self._events.items())[:1000] if not q or q[-1] < cutoff]
+            for k in stale_keys:
+                self._events.pop(k, None)
+        return await call_next(request)

@@ -8,7 +8,7 @@ RUFF ?= .venv/bin/ruff
 FIREBASE_PROJECT ?= sandbox-commander-9f3a
 
 help:
-	@echo "Sandbox Commander Makefile"
+	@echo "AgentMesh Makefile"
 	@echo "  make install     Install Python virtualenv and Node dependencies"
 	@echo "  make dev         Start both bridge and FastAPI in development mode"
 	@echo "  make bridge      Start Node bridge alone"

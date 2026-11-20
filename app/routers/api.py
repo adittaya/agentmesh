@@ -25,7 +25,7 @@ from app.schemas import (
     SpecsResponse,
     StatusResponse,
 )
-from app.security import encrypt_secret, require_api_token
+from app.security import encrypt_secret, require_api_scope, require_api_token
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.execution import (
     execute_tracked,
@@ -37,7 +37,7 @@ from app.services.execution import (
 router = APIRouter(
     prefix="/api/v1",
     tags=["Sandboxes"],
-    dependencies=[Depends(require_api_token)],
+    dependencies=[Depends(require_api_scope("sandbox"))],
 )
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]

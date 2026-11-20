@@ -1,4 +1,4 @@
-"""HTTP contract tests for the Sandbox Commander control plane."""
+"""HTTP contract tests for the AgentMesh control plane."""
 
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ def test_public_pages_render(client: TestClient) -> None:
         response = client.get(path)
         assert response.status_code == 200, path
 
-    assert "Sandbox Commander" in client.get("/").text
+    assert "AgentMesh" in client.get("/").text
     assert "text/markdown" in client.get("/agent.md").headers["content-type"]
-    assert client.get("/openapi.json").json()["info"]["title"] == "Sandbox Commander"
+    assert client.get("/openapi.json").json()["info"]["title"] == "AgentMesh"
 
 
 def test_healthz_reports_bridge(client: TestClient, bridge) -> None:

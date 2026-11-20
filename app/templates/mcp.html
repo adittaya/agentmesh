@@ -1,13 +1,13 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}MCP connection · Sandbox Commander{% endblock %}
+{% block title %}MCP connection · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
   <p class="eyebrow">MCP</p>
   <h1>MCP connection</h1>
-  <p class="sub">Every connection ends at <code class="mono">/agent.md</code>. The generated URL embeds a key so an agent can read the manifest and authenticate without a second setup step.</p>
+  <p class="sub">Every MCP connection can be exposed through <code class="mono">/agent.md</code>. Generated URLs embed a website-managed capability so compatible clients can connect without manual per-client API key or OAuth configuration screens.</p>
 </div>
 
 {% if new_key %}
@@ -34,11 +34,12 @@
         <button type="button" class="btn btn-sm" data-copy="{{ new_key.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
       </div>
     </div>
+    <p class="hint mt-2"><strong>Scopes:</strong> {{ (new_key.scope_labels or ['Full access']) | join(', ') }}</p>
     <div class="list-actions mt-2">
       <a class="btn btn-sm" href="{{ new_key.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open manifest</a>
       <a class="btn btn-sm btn-ghost" href="/keys">Manage keys</a>
     </div>
-    <p class="hint mt-2">This URL is a capability. Treat it like a password. It stops working when the key expires or is revoked.</p>
+    <p class="hint mt-2">This URL is a capability. Treat it like a password. It stops working when the key expires, is revoked, or lacks required scope.</p>
   </div>
 </section>
 {% endif %}
@@ -85,6 +86,18 @@
           <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
           {% endfor %}
         </select>
+      </div>
+      <div class="field">
+        <span class="field-label">Capabilities / scopes</span>
+        <div class="scope-grid" style="display:grid;gap:8px;margin-top:6px;">
+          {% for value, label in (scope_options or []) %}
+          <label class="check-row" style="display:flex;gap:8px;align-items:flex-start;">
+            <input type="checkbox" name="scopes" value="{{ value }}" {% if value == '*' %}checked{% endif %}>
+            <span><strong>{{ label }}</strong><br><small class="hint"><code>{{ value }}</code></small></span>
+          </label>
+          {% endfor %}
+        </div>
+        <p class="hint">Scopes are enforced server-side for this connection capability.</p>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon("terminal", "icon icon-sm") }} Generate MCP URL</button>
     </form>
@@ -133,6 +146,7 @@
             <span>{{ row.status }}</span>
             <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
           </div>
+          <p class="hint" style="margin-top:4px;"><strong>Scopes:</strong> {{ (row.scope_labels or ['Full access']) | join(', ') }}</p>
         </div>
       </div>
       <div class="list-actions">

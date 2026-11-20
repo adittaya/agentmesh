@@ -18,6 +18,19 @@ from app.config import settings
 from app.database import get_db
 from app.models import ApiKey, as_utc, utcnow
 
+# Capability scopes for website-managed AgentMesh access tokens.
+ALL_SCOPES = "*"
+KNOWN_SCOPES = {
+    "sandbox",
+    "files",
+    "orchestrate",
+    "integrations",
+    "colab",
+    "universal_api",
+    "github_mcp",
+    "admin",
+}
+
 logger = logging.getLogger(__name__)
 basic_auth = HTTPBasic(auto_error=False)
 
@@ -73,6 +86,46 @@ def _extract_bearer(authorization: str | None) -> str | None:
     return token.strip()
 
 
+def normalize_scopes(scopes: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    if scopes is None:
+        return [ALL_SCOPES]
+    if isinstance(scopes, str):
+        raw_items = [part.strip() for part in scopes.replace(";", ",").split(",")]
+    else:
+        raw_items = [str(part).strip() for part in scopes]
+    items = [item for item in raw_items if item]
+    if not items or ALL_SCOPES in items or "all" in items:
+        return [ALL_SCOPES]
+    # Preserve known scopes and ignore unknown values for forward safety.
+    deduped: list[str] = []
+    for item in items:
+        if item in KNOWN_SCOPES and item not in deduped:
+            deduped.append(item)
+    return deduped or [ALL_SCOPES]
+
+
+def principal_has_scope(principal: dict[str, object], scope: str) -> bool:
+    scopes = principal.get("scopes")
+    if not isinstance(scopes, list):
+        return True
+    return ALL_SCOPES in scopes or "admin" in scopes or scope in scopes
+
+
+def require_scope(principal: dict[str, object], scope: str) -> None:
+    if principal_has_scope(principal, scope):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "error": {
+                "code": "insufficient_scope",
+                "message": f"This capability does not permit '{scope}' access.",
+                "details": {"required_scope": scope},
+            }
+        },
+    )
+
+
 async def find_valid_api_key(db: AsyncSession, raw: str | None) -> ApiKey | None:
     """Return a non-revoked, non-expired generated key, if it exists."""
 
@@ -86,16 +139,17 @@ async def find_valid_api_key(db: AsyncSession, raw: str | None) -> ApiKey | None
     return record
 
 
-async def require_api_token(
+async def authenticate_api_request(
     request: Request,
     db: AsyncSession = Depends(get_db),
-) -> None:
-    """Protect agent-facing API routes.
+) -> dict[str, object]:
+    """Resolve API authentication principal.
 
     Accepts the static ``CONTROL_API_TOKEN`` or a generated, non-revoked key
     stored in the database. Keys can expire; the static token never does. If
     ``CONTROL_API_TOKEN`` is blank, authentication is intentionally disabled
     for local development.
+    Returns a principal dict for downstream permission checks.
     """
 
     expected = settings.control_api_token
@@ -104,28 +158,55 @@ async def require_api_token(
     )
 
     if expected and supplied and hmac.compare_digest(supplied, expected):
-        return
+        principal = {"kind": "static", "scopes": [ALL_SCOPES], "key_id": None}
+        request.state.auth = principal
+        return principal
 
     if supplied:
         record = await find_valid_api_key(db, supplied)
         if record is not None:
-            # Throttle writes: one update every five minutes is enough for the
-            # dashboard without adding a write to every API request.
             if record.last_used_at is None or (
                 utcnow() - as_utc(record.last_used_at)
             ).total_seconds() > 300:
                 record.last_used_at = utcnow()
                 await db.commit()
-            return
+            principal = {
+                "kind": "api_key",
+                "scopes": normalize_scopes(getattr(record, "scopes", ALL_SCOPES)),
+                "key_id": record.id,
+                "key_name": record.name,
+            }
+            request.state.auth = principal
+            return principal
 
     if not expected:
-        return
+        principal = {"kind": "anonymous", "scopes": [ALL_SCOPES], "key_id": None}
+        request.state.auth = principal
+        return principal
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or missing API token.",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+async def require_api_token(
+    request: Request,
+    principal: dict[str, object] = Depends(authenticate_api_request),
+) -> dict[str, object]:
+    """Compatibility dependency that validates API auth and returns principal."""
+    return principal
+
+
+def require_api_scope(scope: str):
+    async def _dependency(
+        principal: dict[str, object] = Depends(require_api_token),
+    ) -> dict[str, object]:
+        require_scope(principal, scope)
+        return principal
+
+    return _dependency
 
 
 async def require_dashboard_auth(
@@ -139,7 +220,7 @@ async def require_dashboard_auth(
     unauthorized = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Dashboard authentication required.",
-        headers={"WWW-Authenticate": 'Basic realm="Sandbox Commander"'},
+        headers={"WWW-Authenticate": 'Basic realm="AgentMesh"'},
     )
     if credentials is None:
         raise unauthorized

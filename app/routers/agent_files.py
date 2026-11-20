@@ -26,7 +26,7 @@ from app.database import get_db
 from app.exceptions import UploadTooLarge
 from app.models import AgentFile, as_utc, utcnow
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
-from app.security import require_api_token
+from app.security import require_api_scope, require_api_token
 from app.services.execution import iso_utc
 from app.services.files import (
     StorageObjectMissing,
@@ -54,7 +54,7 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
     "/upload",
     response_model=AgentUploadResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_api_token)],
+    dependencies=[Depends(require_api_scope("files"))],
 )
 async def upload_agent_file(
     request: Request,
@@ -154,7 +154,7 @@ def _file_public(record: AgentFile, request: Request) -> AgentFilePublic:
 @router.get(
     "/files",
     response_model=AgentFileListResponse,
-    dependencies=[Depends(require_api_token)],
+    dependencies=[Depends(require_api_scope("files"))],
 )
 async def list_agent_files(
     request: Request,
@@ -178,7 +178,7 @@ async def list_agent_files(
 
 @router.delete(
     "/files/{token}",
-    dependencies=[Depends(require_api_token)],
+    dependencies=[Depends(require_api_scope("files"))],
 )
 async def delete_agent_file_api(token: str, db: DbDep) -> dict[str, bool]:
     """Delete an uploaded artifact immediately (auth required)."""

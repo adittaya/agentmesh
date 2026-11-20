@@ -1,4 +1,4 @@
-/* Sandbox Commander — dependency-free mobile app helpers. */
+/* AgentMesh — dependency-free web app helpers. */
 
 (function () {
   "use strict";

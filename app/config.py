@@ -36,7 +36,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    app_name: str = "Sandbox Commander"
+    app_name: str = "AgentMesh"
     environment: str = "development"
     debug: bool = False
 
