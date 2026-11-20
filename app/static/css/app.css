@@ -17,6 +17,7 @@
   --radius: 12px;
   --shadow: 0 20px 60px -40px rgba(0, 0, 0, 0.9);
   --nav-height: 64px;
+  --control-h: 44px;
 }
 
 * {
@@ -126,7 +127,7 @@ button {
   gap: 10px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line-soft);
-  background: rgba(9, 9, 11, 0.88);
+  background: rgba(10, 10, 10, 0.88);
   backdrop-filter: blur(18px);
 }
 
@@ -172,10 +173,10 @@ button {
 
 .project-chip {
   display: inline-flex;
-  max-width: 126px;
-  min-height: 30px;
+  max-width: 160px;
+  min-height: var(--control-h);
   align-items: center;
-  padding: 5px 9px;
+  padding: 9px 12px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -199,7 +200,10 @@ button {
 }
 
 .desktop-nav a {
-  padding: 8px 11px;
+  display: inline-flex;
+  min-height: var(--control-h);
+  align-items: center;
+  padding: 9px 12px;
   border-radius: 9px;
   color: var(--muted);
   font-size: 0.82rem;
@@ -234,7 +238,8 @@ button {
 }
 
 .more-menu > .more-trigger {
-  padding: 8px 11px;
+  min-height: var(--control-h);
+  padding: 9px 12px;
   border-radius: 9px;
   color: var(--muted);
   font-size: 0.82rem;
@@ -262,6 +267,11 @@ button {
   box-shadow: 0 24px 60px -30px rgba(0, 0, 0, 0.95);
 }
 
+.more-menu:not([open]) > .more-panel,
+.more-sheet:not([open]) > .more-panel {
+  display: none;
+}
+
 .more-group {
   display: grid;
   gap: 2px;
@@ -277,7 +287,9 @@ button {
 }
 
 .more-panel a {
-  display: block;
+  display: flex;
+  min-height: var(--control-h);
+  align-items: center;
   padding: 9px 10px;
   border-radius: 9px;
   color: var(--muted);
@@ -547,7 +559,7 @@ h3 {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 44px;
+  min-height: var(--control-h);
   padding: 9px 13px;
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -603,16 +615,16 @@ h3 {
 }
 
 .btn-sm {
-  min-height: 36px;
-  padding: 6px 10px;
-  border-radius: 9px;
-  font-size: 0.76rem;
+  min-height: var(--control-h);
+  padding: 9px 13px;
+  border-radius: 11px;
+  font-size: 0.8rem;
 }
 
 .icon-btn {
   display: inline-grid;
-  width: 40px;
-  height: 40px;
+  width: var(--control-h);
+  height: var(--control-h);
   place-items: center;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -662,14 +674,27 @@ h3 {
 .input,
 .select {
   width: 100%;
-  min-height: 46px;
-  padding: 10px 12px;
+  min-height: var(--control-h);
+  padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 11px;
   background: #0a0a0a;
   color: var(--text);
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.select {
+  appearance: none;
+  padding-right: 40px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 19px) 50%,
+    calc(100% - 14px) 50%;
+  background-repeat: no-repeat;
+  background-size: 5px 5px, 5px 5px;
 }
 
 .input::placeholder {
@@ -717,7 +742,7 @@ h3 {
 .copy-field .btn,
 .copy-field .icon-btn {
   flex: none;
-  min-height: 40px;
+  min-height: var(--control-h);
 }
 
 .code-block {
@@ -1008,9 +1033,19 @@ h3 {
 }
 
 .footer a {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 8px;
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.footer a:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .bottom-nav {
@@ -1024,7 +1059,7 @@ h3 {
   gap: 2px;
   padding: 7px 8px calc(7px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line-soft);
-  background: rgba(9, 9, 11, 0.94);
+  background: rgba(10, 10, 10, 0.94);
   backdrop-filter: blur(20px);
 }
 
@@ -1092,7 +1127,7 @@ h3 {
   padding: 10px 13px;
   border: 1px solid var(--line);
   border-radius: 11px;
-  background: rgba(17, 17, 19, 0.97);
+  background: rgba(10, 10, 10, 0.97);
   box-shadow: var(--shadow);
   color: var(--muted);
   font-size: 0.8rem;
@@ -1210,14 +1245,38 @@ h3 {
 .hint-list {
   display: grid;
   gap: 6px;
-  margin: 8px 0 0 18px;
+  min-width: 0;
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.hint-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .check-row {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 6px 0;
+  min-height: var(--control-h);
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.check-row:hover {
+  background: var(--surface);
+}
+
+.check-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .scope-grid {
@@ -1240,6 +1299,7 @@ h3 {
 .quiet-note {
   color: var(--faint);
   font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 /* ── Responsive ────────────────────────────────────────────────────────── */

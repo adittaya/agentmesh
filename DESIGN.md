@@ -49,11 +49,11 @@ Entirely grayscale. Any value below is achromatic (R = G = B).
 
 ## 4. Component Stylings
 
-- **Buttons (`.btn`)**: `44px` min height, `9px 13px` padding, `10px` radius, `1px` Structural Line border, Raised fill. Primary = solid Signal White fill with Ink text; ghost = transparent. Small variant `36px`. Pressed state translates `1px` down. No shadows beyond the single card shadow.
+- **Buttons (`.btn`, `.btn-sm`, `.icon-btn`)**: one shared `44px` control height (`--control-h`), `9px 13px` padding, `10–11px` radius, `1px` Structural Line border, Raised fill. Primary = solid Signal White fill with Ink text; ghost = transparent. There is no smaller button variant — size changes only by label length and padding. Pressed state translates `1px` down. No shadows beyond the single card shadow.
 - **Cards (`.card`)**: Surface fill, `12px` radius, 1px Structural Line border, restrained shadow `0 20px 60px -40px rgba(0,0,0,0.9)`. Head row `14px 16px` with whisper bottom divider; body `14px 16px`; list rows separated by whisper dividers.
 - **Top Bar**: Sticky, `64px` height, near-black translucent fill with blur and a soft bottom border. Active nav item = translucent white fill with Paper text; inactive = Quiet, hover raises to Raised. **Five primary links** (Overview, Accounts, Integrations, Colab, Files) plus a **More** dropdown holding the advanced pages. No environment badge or tagline.
 - **More Menu / Sheet**: Dropdown on desktop (`250px`, grouped into "Workspace" and "Advanced"), bottom sheet on mobile (`2` columns, above the tab bar). Both list all 11 pages so nothing is unreachable; they close on outside tap or Escape.
-- **Inputs (`.input`, `.select`)**: `46px` min height, `10px 12px` padding, `11px` radius, Input Well background, 1px Structural Line border; focus swaps to a white border plus a soft white ring. Placeholder `#737373`.
+- **Inputs (`.input`, `.select`)**: the same shared `44px` control height, `9px 12px` padding, `11px` radius, Input Well background, 1px Structural Line border; focus swaps to a white border plus a soft white ring. Placeholder `#737373`. Selects use a custom achromatic chevron so their hit area and height match buttons exactly. Checkbox rows (`label.check-row`) are also `44px` tall with an `18px` box, so every option is a full-size touch target.
 - **Badges & Status**: Pill badges (`999px`, `0.62rem`, uppercase mono) in grayscale only. `9px` status dots — white glow for active, soft white for idle. **No decorative "copy now" or redundant status badges** where the adjacent control already says it.
 - **Auth Card (`.auth-card`)**: `460px` max-width centered card with generous padding, `1.45rem` title, full-width primary button, inline flash alerts, and show/hide password toggles. No dashboard navigation.
 - **Quick Tiles (`.quick`)**: `76px` min height, `14px` radius, icon + two-line label, hover lifts `1px` with a white border tint.
@@ -63,7 +63,7 @@ Entirely grayscale. Any value below is achromatic (R = G = B).
 - **Canvas**: `1280px` desktop standard; primary content capped at `1040px`, centered, `20px 16px 30px` padding.
 - **Grid**: 2-column stat and quick-action grids on desktop, single stack on narrow screens.
 - **Spacing — generous by default**: `4px/8px` baseline; prefer `12–20px` between cards, `16–20px` card padding, `20px` page-head margin, `12px` form gap. Whitespace is the default; elements take space from it.
-- **Responsive**: Desktop nav (5 links + More) replaces the mobile bottom tab bar (4 tabs + More sheet) at `760px`; auth views stay a single centered column. Grids stack to one column on narrow screens. Touch targets never below `36px` (small) / `44px` (standard). No horizontal page scroll at any width.
+- **Responsive**: Desktop nav (5 links + More) replaces the mobile bottom tab bar (4 tabs + More sheet) at `760px`; auth views stay a single centered column. Grids stack to one column on narrow screens. All nav items, buttons, inputs, selects and checkbox rows share a `44px` touch target; footer text links keep a `36px` minimum. Long tool names wrap instead of widening the page. No horizontal page scroll at any width.
 - **Depth**: Surface lightness only — Canvas → Surface → Raised → Edge. No colored shadows, no glows, no gradients.
 
 ## 6. Anti-clutter rules (UI/UX)
