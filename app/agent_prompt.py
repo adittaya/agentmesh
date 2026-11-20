@@ -142,6 +142,19 @@ POST {base_url}/api/v1/integrations/github-mcp/call
 Headers: {{ {json_headers} }}
 - Execute authorized GitHub MCP operations via server-side configuration. Actual tool availability depends on GitHub MCP authorization and capabilities.
 
+### 14) Universal Package Downloader (offline-capable)
+POST {base_url}/api/v1/packages/resolve-dependencies
+POST {base_url}/api/v1/packages/download
+POST {base_url}/api/v1/packages/install
+POST {base_url}/api/v1/packages/status
+GET/DELETE {base_url}/api/v1/packages/plans/{{plan_id}}
+Headers: {{ {json_headers} }}
+- Supports APT (Ubuntu/Debian), RPM (Fedora/RHEL/Rocky/Alma), APK (Alpine), pip/uv, npm/pnpm and Cargo. Detects distro/arch from the sandbox, or accept an explicit `target`.
+- Workflow: resolve -> download (returns `plan_id` + one-time `approval_token` and transfers a checksum-verified bundle) -> obtain explicit human approval -> install -> status -> cleanup.
+- `download` example: {{"sandbox_id":"<profile-id>","packages":[{{"name":"nginx","version":"1.24.0"}}],"offline":true}}
+- `install` example: {{"sandbox_id":"<profile-id>","plan_id":"<id>","approval_token":"<token>","verify_checksums":true,"cleanup_after_install":true}}
+- Never install without the approval token. Offline sandboxes require a configured MCP download service on the `package_downloader` integration.
+
 ## Response conventions
 - Success payloads are JSON.
 - Errors use: {{"error": {{"code": "...", "message": "...", "details": {{}}}}}}

@@ -167,3 +167,38 @@ class Integration(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
+
+
+class PackagePlan(Base):
+    """A prepared offline package bundle and its tracked install lifecycle.
+
+    Created by ``download_package``; consumed by ``install_package`` only after
+    the one-time approval token is presented. Bundle bytes live under a
+    0700 storage directory, never in the database.
+    """
+
+    __tablename__ = "package_plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    plan_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    sandbox_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    sandbox_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    manager: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="prepared", index=True)
+    target_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    packages_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    artifacts_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    bundle_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bundle_sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    bundle_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    approval_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    require_approval: Mapped[bool] = mapped_column(Integer, nullable=False, default=1)
+    transferred_parts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    installed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )

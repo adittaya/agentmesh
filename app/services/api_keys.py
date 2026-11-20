@@ -49,6 +49,7 @@ SCOPE_OPTIONS: list[tuple[str, str]] = [
     ("colab", "Google Colab GPU MCP"),
     ("universal_api", "Universal API Bridge"),
     ("github_mcp", "GitHub MCP"),
+    ("packages", "Package downloader & offline installs"),
     ("admin", "Administrative/platform access"),
 ]
 

@@ -19,6 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import BASE_DIR, settings
 from app.database import engine, get_db, init_db
 from app.exceptions import AppError
+from app.features.packages.router import router as package_router
 from app.middleware import SimpleRateLimitMiddleware, TrustedProxyHeadersMiddleware
 from app.routers import (
     agent_files,
@@ -123,6 +124,7 @@ app.include_router(integrations.api_router)
 app.include_router(colab.router)
 app.include_router(universal_api.router)
 app.include_router(github_mcp.router)
+app.include_router(package_router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)

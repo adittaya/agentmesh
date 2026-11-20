@@ -44,6 +44,7 @@ Dashboard-generated keys are scoped. The static `CONTROL_API_TOKEN` has full acc
 | `colab` | Google Colab GPU MCP tools |
 | `universal_api` | Universal API Bridge calls |
 | `github_mcp` | GitHub MCP tools |
+| `packages` | Universal Package Downloader tools and package plans |
 | `admin` | Administrative alias for all capabilities |
 
 A denied call returns HTTP 403 with a stable error code:
@@ -117,6 +118,13 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/integrations/universal-api/endpoints` | List configured API endpoint names (masked) | Bearer |
 | `POST` | `/api/v1/integrations/universal-api/*` | Execute configured API bridge calls | Bearer |
 | `POST` | `/api/v1/integrations/github-mcp/*` | Execute authorized GitHub MCP tools | Bearer |
+| `POST` | `/api/v1/packages/resolve-dependencies` | `resolve_dependencies` tool | Bearer (`packages`) |
+| `POST` | `/api/v1/packages/download` | `download_package` tool | Bearer (`packages`) |
+| `POST` | `/api/v1/packages/install` | `install_package` tool (approval required) | Bearer (`packages`) |
+| `POST` | `/api/v1/packages/status` | `get_package_status` tool | Bearer (`packages`) |
+| `GET` | `/api/v1/packages/plans` | List package plans | Bearer (`packages`) |
+| `GET` | `/api/v1/packages/plans/{plan_id}` | Inspect one package plan | Bearer (`packages`) |
+| `DELETE` | `/api/v1/packages/plans/{plan_id}` | Clean up a plan and staged files | Bearer (`packages`) |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
 
 ### 3.1 Create a sandbox profile
@@ -498,6 +506,67 @@ When the `github_mcp` integration is enabled and configured with a server-side G
 
 Tool availability and permissions depend on the configured GitHub authorization and upstream MCP capabilities.
 
+### 3.13 Universal Package Downloader
+
+A modular feature (integration key `package_downloader`) that installs OS and language packages in **online or fully offline** sandboxes. It uses the existing bridge for detection, chunked file transfer and installation; it does not run a second MCP server and the sandbox never needs internet access when an MCP download service is configured.
+
+Supported package managers: **APT** (Ubuntu/Debian and derivatives, highest priority), **RPM** (Fedora/RHEL/Rocky/AlmaLinux), **APK** (Alpine), **pip/uv**, **npm/pnpm**, and **Cargo**. The manager is auto-detected from `/etc/os-release` and `uname -m`; an explicit `target` (`os`, `distro?`, `codename?`, `arch`, `manager?`) can be supplied when a sandbox cannot be queried.
+
+**Workflow**
+
+1. `resolve_dependencies` — dry-run resolution (MCP service, sandbox dry-run, or request-only when no sandbox/service exists).
+2. `download_package` — fetches artifacts on the control plane, writes `manifest.json` + per-artifact SHA-256 sums into a `tar.gz` bundle, stores it in a private 0700 directory, and pushes it to the sandbox in base64 chunks through `fs/write`.
+3. The response includes a **one-time `approval_token`** and a `plan_id`. Show the plan to a human before continuing.
+4. `install_package` — re-verifies checksums, reassembles and extracts the bundle in the sandbox, verifies its SHA-256 there, then runs the manager's **offline-only** install command. Privileged commands use `sudo` when available.
+5. `get_package_status` — read-only check of installed state and plan status.
+6. `DELETE /api/v1/packages/plans/{plan_id}` — cleanup (or set `cleanup_after_install: true` on install).
+
+Configuration on the `package_downloader` integration (MCP Connections dashboard):
+
+| Config key | Purpose |
+| --- | --- |
+| `service_endpoint` | HTTPS URL of the internet-connected MCP download service (JSON-RPC `tools/call`). |
+| `download_tool` | Service tool for artifact retrieval (default `download_package`). |
+| `access_token` / `api_key` | Server-side credential for the download service. |
+| `allowed_tools` / `denied_tools` | Tool allow/deny lists, enforced by the shared MCP gateway. |
+| `allowed_repositories` | URL prefixes permitted for direct downloads; defaults to public Debian/Ubuntu/Fedora/Alpine/PyPI/npm/crates.io roots. |
+| `require_approval` | Default `true`. Explicitly set `false` only for trusted automation. |
+| `max_bundle_bytes` | Maximum bundle size in bytes (default 268435456). |
+| `service_timeout_seconds` | Download-service timeout (default 120). |
+
+For offline sandboxes, configure `service_endpoint` and keep `offline: true` (the default). Without a service, only language registries can be used and only with `offline: false`. Native OS packages always require the MCP download service.
+
+```bash
+# 1) Resolve dependencies against the detected Ubuntu/Debian target
+curl -s -X POST "$SC_BASE/api/v1/packages/resolve-dependencies" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","packages":[{"name":"nginx","version":"1.24.0"}]}'
+
+# 2) Download + transfer a verified offline bundle
+curl -s -X POST "$SC_BASE/api/v1/packages/download" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","packages":[{"name":"nginx","version":"1.24.0"}],"offline":true}'
+# -> {"plan_id":"...","approval_token":"...","bundle":{"sha256":"..."}, ...}
+
+# 3) Install only after explicit approval
+curl -s -X POST "$SC_BASE/api/v1/packages/install" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","plan_id":"PLAN_ID","approval_token":"APPROVAL_TOKEN","verify_checksums":true}'
+
+# 4) Inspect state
+curl -s -X POST "$SC_BASE/api/v1/packages/status" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","package":"nginx","plan_id":"PLAN_ID"}'
+```
+
+Example explicit target (no sandbox needed for planning):
+
+```json
+{"target": {"os": "alpine", "arch": "aarch64"}, "packages": [{"name": "curl"}], "offline": false}
+```
+
+Errors are stable: `incompatible_package_manager` (422), `download_service_not_configured` (409), `package_approval_required` (403), `package_bundle_error` (500), `package_install_failed` (502), and `package_already_installed` (409).
+
 ---
 
 ## 4. Auto-wake semantics
@@ -770,6 +839,109 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
         "additionalProperties": false
       }
     }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "download_package",
+      "description": "Download packages/dependencies into a checksum-verified offline bundle and transfer it to a sandbox. Returns a plan_id and one-time approval_token.",
+      "parameters": {
+        "type": "object",
+        "required": ["packages"],
+        "properties": {
+          "sandbox_id": { "type": "string", "description": "AgentMesh profile ID; omit only when 'target' is provided" },
+          "target": {
+            "type": "object",
+            "description": "Explicit os/arch target when no sandbox is available",
+            "properties": {
+              "os": { "type": "string" },
+              "distro": { "type": "string" },
+              "codename": { "type": "string" },
+              "arch": { "type": "string" },
+              "manager": { "type": "string", "enum": ["apt", "rpm", "apk", "pip", "uv", "npm", "pnpm", "cargo"] }
+            },
+            "required": ["os", "arch"],
+            "additionalProperties": false
+          },
+          "packages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string" },
+                "version": { "type": "string" },
+                "arch": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "manager": { "type": "string", "enum": ["apt", "rpm", "apk", "pip", "uv", "npm", "pnpm", "cargo"] },
+          "offline": { "type": "boolean", "default": true },
+          "include_dependencies": { "type": "boolean", "default": true },
+          "service_tool": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "install_package",
+      "description": "Install a prepared offline bundle after explicit approval-token confirmation.",
+      "parameters": {
+        "type": "object",
+        "required": ["sandbox_id", "plan_id", "approval_token"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "plan_id": { "type": "string" },
+          "approval_token": { "type": "string", "description": "One-time token returned by download_package" },
+          "verify_checksums": { "type": "boolean", "default": true },
+          "cleanup_after_install": { "type": "boolean", "default": true },
+          "timeout_seconds": { "type": "integer", "minimum": 60, "maximum": 1800, "default": 600 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "resolve_dependencies",
+      "description": "Dry-run dependency resolution for the detected distribution and package manager.",
+      "parameters": {
+        "type": "object",
+        "required": ["packages"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "target": { "type": "object", "description": "Explicit os/arch target" },
+          "manager": { "type": "string", "enum": ["apt", "rpm", "apk", "pip", "uv", "npm", "pnpm", "cargo"] },
+          "packages": { "type": "array", "minItems": 1, "maxItems": 200, "items": { "type": "object" } }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_package_status",
+      "description": "Report whether a package is installed in a sandbox and optionally include plan status.",
+      "parameters": {
+        "type": "object",
+        "required": ["sandbox_id", "package"],
+        "properties": {
+          "sandbox_id": { "type": "string" },
+          "package": { "type": "string" },
+          "manager": { "type": "string", "enum": ["apt", "rpm", "apk", "pip", "uv", "npm", "pnpm", "cargo"] },
+          "plan_id": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    }
   }
 ]
 ```
@@ -795,6 +967,10 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
 | `colab_mcp_tool` | `POST /api/v1/integrations/colab/tools/{tool_name}` (or convenience routes) |
 | `universal_api_call` | `POST /api/v1/integrations/universal-api/call` |
 | `github_mcp_tool` | `POST /api/v1/integrations/github-mcp/tools/{tool_name}` or `/call` |
+| `download_package` | `POST /api/v1/packages/download` |
+| `install_package` | `POST /api/v1/packages/install` |
+| `resolve_dependencies` | `POST /api/v1/packages/resolve-dependencies` |
+| `get_package_status` | `POST /api/v1/packages/status` |
 
 ---
 
@@ -866,6 +1042,7 @@ Rules:
 5. For large generated files, upload to /api/v1/agent/upload and give the human the public download_url. Do not paste large base64.
 6. Never expose CodeSandbox API keys. Use only the control-plane token.
 7. Download links expire after the chosen retention (1 day, 1 week, 1 month, or never). Mention the expiry when handing over a link.
+8. Package installs require explicit human approval. Show the `plan_id`, packages and checksum from `download_package`, then pass the one-time `approval_token` to `install_package`. Never auto-approve privileged installs.
 
 Tools:
 - GET  {BASE_URL}/api/v1/sandboxes
@@ -882,6 +1059,11 @@ Tools:
 - POST {BASE_URL}/api/v1/integrations/colab/tools/{tool_name} (and convenience routes)
 - POST {BASE_URL}/api/v1/integrations/universal-api/call
 - POST {BASE_URL}/api/v1/integrations/github-mcp/tools/{tool_name} (or /call)
+- POST {BASE_URL}/api/v1/packages/resolve-dependencies
+- POST {BASE_URL}/api/v1/packages/download
+- POST {BASE_URL}/api/v1/packages/install
+- POST {BASE_URL}/api/v1/packages/status
+- GET/DELETE {BASE_URL}/api/v1/packages/plans/{plan_id}
 - POST {BASE_URL}/api/v1/agent/upload
 - GET  {BASE_URL}/api/v1/agent/files
 - DELETE {BASE_URL}/api/v1/agent/files/{token}

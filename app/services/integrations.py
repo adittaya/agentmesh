@@ -86,6 +86,19 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
         ],
     },
     {
+        "key": "package_downloader",
+        "name": "Universal Package Downloader",
+        "type": "package",
+        "description": "Resolve, download and install OS and language packages in offline sandboxes through checksum-verified bundles delivered by the AgentMesh bridge.",
+        "endpoint": "/api/v1/packages",
+        "tools": [
+            {"name": "download_package", "description": "Download packages/dependencies into a verified offline bundle."},
+            {"name": "install_package", "description": "Install a prepared bundle with explicit approval."},
+            {"name": "resolve_dependencies", "description": "Dry-run dependency resolution for the target distribution."},
+            {"name": "get_package_status", "description": "Report installed package state and plan status."},
+        ],
+    },
+    {
         "key": "google_drive",
         "name": "Google Drive (Roadmap)",
         "type": "productivity",
@@ -261,8 +274,10 @@ async def ensure_builtin_integrations(db: AsyncSession) -> None:
             type=item["type"],
             description=item["description"],
             endpoint=item.get("endpoint") or "",
-            enabled=1 if item["key"] in {"codesandbox_compute"} else 0,
-            status="active" if item["key"] == "codesandbox_compute" else "disconnected",
+            enabled=1 if item["key"] in {"codesandbox_compute", "package_downloader"} else 0,
+            status="active"
+            if item["key"] in {"codesandbox_compute", "package_downloader"}
+            else "disconnected",
             permissions_json=json.dumps({"tools": item.get("tools", [])}, ensure_ascii=False),
             health_json=json.dumps({"state": "unknown"}, ensure_ascii=False),
         )

@@ -57,7 +57,7 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 ### Passed locally (2026-11-20, final state)
 - `python3 -m compileall -q app scripts tests`; `node --check` on bridge/static JS; `bash -n scripts/*.sh`
 - `make lint` (Ruff) — clean
-- `pytest -q` — **49 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py`)
+- `pytest -q` — **60 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py` + 11 package-downloader tests in `tests/test_packages.py`)
 - `make e2e` — **20/20** checks against the real Node bridge in mock mode
 - `make demo` — static export renders all 9 pages with no broken internal links
 
@@ -79,6 +79,15 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - **Docs:** `AGENT.md` documents scopes, `insufficient_scope`, `rate_limited`, the `GET .../universal-api/endpoints` route and the corrected `422 invalid_request` status; README test counts and deploy repo links updated; Ruff cleanup applied across app/tests/scripts.
 - **Behavior changes to communicate:** orchestrate-only keys now get 403 without `sandbox`; legacy keys whose scopes are all unrecognized now have no access; named Universal API endpoints ignore caller `method`/`path`/`headers`; gateway redirects are no longer followed.
 - **Still outstanding (deferred from agent audits):** real MCP `initialize`/SSE handshake and upstream tool discovery; live Colab/GitHub tool-name validation; distributed rate limiting and confirmation of proxy trust addresses for deployment; Node bridge behavior tests; `queued` task state and `spec_tier` cleanup; Alembic-style migrations; live credential/deploy verification.
+
+### Universal Package Downloader pass (2026-11-20, this session)
+
+- New modular plugin `app/features/packages/` (not a second MCP server): `schemas.py`, `detect.py`, `commands.py`, `bundle.py`, `download.py`, `bridge_adapter.py`, `service.py`, `router.py`, `errors.py`. Wired additively via `app/main.py` (`/api/v1/packages`), `BUILTIN_INTEGRATIONS` key `package_downloader`, and a new `packages` scope (`KNOWN_SCOPES`, `SCOPE_OPTIONS`, `AGENT.md`).
+- Four MCP-style tools exposed: `download_package`, `install_package`, `resolve_dependencies`, `get_package_status`. Auto-detects distro/arch (APT first, then RPM/APK; pip/uv, npm/pnpm, Cargo on any distro) with explicit `target` override and compatibility checks.
+- Offline flow: internet-connected MCP download service (via existing `call_mcp_http` gateway, SSRF/allow-list protected) fetches artifacts; control plane builds a tar.gz bundle with `manifest.json` + SHA-256 sums, stores it in a private 0700 dir, and pushes base64 chunks through existing bridge `fs/write` with `execute_tracked` task history. Install re-verifies checksums locally and in-sandbox, uses offline-only manager flags, and requires a one-time approval token. Cleanup via `DELETE /api/v1/packages/plans/{plan_id}` or `cleanup_after_install`.
+- New `PackagePlan` ORM model tracks plans/status/approval hash (no token stored in plaintext), with best-effort `create_all` schema addition and test fixture cleanup.
+- Docs updated: `AGENT.md` (scope, endpoints, config, 3.13 workflow, JSON tool schemas, tool map, prompt rules), `app/agent_prompt.py` section 14, `README.md` features/layout/test counts (60).
+- Validation so far: `pytest -q` **60 passed**, `ruff check` clean, app import/route wiring verified. `make e2e`, `make demo`, compile/Node syntax re-check pending in final pass.
 
 ## Repository Notes
 - Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.

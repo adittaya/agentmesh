@@ -35,7 +35,14 @@ from sqlalchemy import delete, select  # noqa: E402
 
 from app.database import AsyncSessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import AgentFile, ApiKey, SandboxProfile, TaskRun, utcnow  # noqa: E402
+from app.models import (  # noqa: E402
+    AgentFile,
+    ApiKey,
+    PackagePlan,
+    SandboxProfile,
+    TaskRun,
+    utcnow,
+)
 
 
 class FakeBridge:
@@ -126,6 +133,7 @@ class FakeBridge:
 async def _truncate() -> None:
     async with AsyncSessionLocal() as db:
         await db.execute(delete(TaskRun))
+        await db.execute(delete(PackagePlan))
         await db.execute(delete(AgentFile))
         await db.execute(delete(ApiKey))
         await db.execute(delete(SandboxProfile))

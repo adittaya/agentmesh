@@ -150,6 +150,7 @@ any VPS; the app itself is unchanged.
 - **Auto-wake** — bridge reconnects hibernated sessions and retries once; FastAPI adds a second resume/retry layer.
 - **File dropzone** — dashboard upload with 1-day, 1-week, 1-month, or never expiry; public link plus a copy-ready `curl` command; streamed uploads with a hard size cap, SHA-256, atomic move, hourly cleanup, and lazy expiry checks.
 - **Security** — encrypted credentials, hashed API keys, optional bearer auth, optional dashboard Basic auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, bridge shared secret.
+- **Universal Package Downloader** — a modular plugin with `download_package`, `install_package`, `resolve_dependencies` and `get_package_status`. Detects APT/RPM/APK/pip/uv/npm/pnpm/Cargo targets, resolves dependencies, builds SHA-256-verified offline bundles, transfers them through the bridge in chunks, and requires explicit approval before privileged installation.
 - **MCP-style guide** — `/agent.md` can be fetched with a generated token, and `/agent-guide` provides copy-paste prompts, tool schemas, and endpoint examples.
 
 ## Requirements
@@ -299,7 +300,7 @@ The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: 
 ## Tests
 
 ```bash
-make test    # 45 pytest tests (temp SQLite + fake bridge)
+make test    # 60 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
@@ -334,8 +335,9 @@ app/
   main.py                 FastAPI app, lifespan, health, error handlers
   config.py               Environment settings + production validation
   database.py             Async engine, WAL pragmas, sessions
-  models.py               SandboxProfile, AgentFile, ApiKey, TaskRun
+  models.py               SandboxProfile, AgentFile, ApiKey, TaskRun, PackagePlan
   schemas.py              Pydantic request/response models
+  features/packages/      Universal Package Downloader plugin (detection, bundles, transfer, service)
   security.py             Fernet, hashed keys, bearer/basic auth, CSRF
   middleware.py           Trusted proxy headers
   agent_prompt.py         Copy-paste prompt generator
@@ -345,6 +347,8 @@ app/
     orchestrate.py        Parallel fan-out
     agent_files.py        Upload/list/delete/public download
     dashboard.py          UI, CRUD, keys, MCP URL, files, /agent.md
+    integrations.py       Integration registry, tools, Colab/API/GitHub/package APIs
+    features/packages/router.py  Package tool endpoints (/api/v1/packages)
   services/
     api_keys.py           Key generation, expiry, revocation, MCP URLs
     bridge.py             httpx bridge client + auto-wake
@@ -360,7 +364,7 @@ bridge/
   src/errors.js           Error classification
 deploy/hosting/demo.js   Client-side shim for the static Firebase preview
 scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
-tests/                    Pytest suite (45 tests)
+tests/                    Pytest suite (60 tests)
 firebase.json             Firebase Hosting config (public: dist/)
 render.yaml               Render free Docker blueprint (single container)
 Dockerfile                FastAPI + Node bridge production image
