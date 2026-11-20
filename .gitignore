@@ -51,3 +51,9 @@ worker-configuration.d.ts
 # Wrangler local state
 .wrangler/
 cloudflare/.dev.vars
+
+# Stitch local captures (keep .stitch.json and manifest tracked)
+.stitch/*.html
+.stitch/*.png
+.stitch/captures/
+
