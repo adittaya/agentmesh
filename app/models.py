@@ -36,7 +36,8 @@ def new_uuid() -> str:
 class User(Base):
     """The single website owner account (self sign-up on first run)."""
 
-    __tablename__ = "users"
+    # Namespaced to avoid colliding with a Supabase `public.users` table.
+    __tablename__ = "agentmesh_users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)

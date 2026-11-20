@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
-from app.models import OAuthClientConfig, ProviderConnection
+from app.models import OAuthClientConfig, ProviderConnection, User
 from app.security import decrypt_secret
 from app.services.integrations import set_integration_enabled
 from app.services.mcp_gateway import load_config as integration_load_config
@@ -54,6 +54,10 @@ class _FakeAsyncClient:
 
     async def get(self, *args: Any, **kwargs: Any) -> _FakeResponse:
         return _FakeResponse()
+
+
+def test_owner_table_is_namespaced() -> None:
+    assert User.__tablename__ == "agentmesh_users"
 
 
 def test_owner_signup_login_logout_and_password_change(client: TestClient) -> None:
