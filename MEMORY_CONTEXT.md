@@ -123,6 +123,15 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Docs: `docs/HOSTING.md` now links the migration file and explains the namespaced owner table + explicit Supabase apply path.
 - Stitch design project created and linked: `AgentMesh Design System`, id `14389163257652180573`, bound in `.stitch.json` (committed in `deb6412` together with the 18 installed skill files). Capture from the live deployed site is the next step (all routes selected by the user).
 
+## UI/UX redesign (2026-11-20, commit `7b5ba73`)
+
+- Full audit and redesign of all 11 pages + auth screens: plain-language labels, short descriptions, no placeholder sections or architecture essays, no inline styles, no decorative badges/metadata.
+- Navigation simplified to five primary links (Overview, Accounts, Integrations, Colab, Files) plus a More dropdown / mobile More sheet that keeps all 11 pages reachable; menus close on outside tap or Escape.
+- Progressive disclosure: advanced settings, JSON config, tool lists, access levels and "already have a key" forms moved into `<details>`. Shared helpers added in CSS (`.list-top`, `.list-main--grow`, `.panel--full`, `.hint-list`, `.check-row`, `.scope-grid`, `.status-line`, `.card--narrow`).
+- Page identity: Overview (status + shortcuts), Connected accounts (sign-ins + per-tool access), Integrations, Colab, Developer tools, Access keys, Agent connections, Security, Agent setup. Copy-only tests updated to the new wording; all form actions and field names preserved.
+- Verified: `pytest -q` 84 passed, Ruff/compileall/`node --check` clean, grayscale CSS scan clean, all routes render without inline styles or horizontal overflow at 390px and 1440px, More menu lists 11 links and closes correctly.
+- Pushed to `main` and confirmed live at `https://agentmesh-aoq.pages.dev` (new headings/nav/CSS markers, all public MCP endpoints 200, live responsive checks 0 failures). Updated `DESIGN.md` uploaded to Stitch (`state: READY`); Stitch screen regeneration to the new layout is still pending.
+
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
 - `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
