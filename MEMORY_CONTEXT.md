@@ -149,8 +149,19 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - OAuth state and Google callback paths are project-scoped, so parallel Colab/GitHub connection flows do not collide. Dashboard sandbox actions now reject IDs belonging to another project.
 - Supabase migration `20261120110000_agentmesh_project_workspaces.sql` was applied and verified live: all nine scoped tables have `project_id`, all five project-scoped unique indexes exist, no old global indexes remain, and the `default` project row exists. The migration was re-run successfully to confirm idempotency.
 - Follow-up cleanup: removed the duplicate `Current project` badge from `/projects` and changed the sign-in field to accept the existing `commander` username as well as an email address. Seeded the website owner account in the production database with the supplied username/password pair so website management is usable again.
-- Validation: `ruff check app tests` clean, `compileall` clean, `pytest -q` **105 passed**, `node --check bridge/src/server.js` clean, `git diff --check` clean. Pushed to `origin/main`; Render deploy `dep-dc051gc9v7es73cj87u0` is live for commit `66a7c93`.
+- Validation: `ruff check app tests` clean, `compileall` clean, `pytest -q` **105 passed**, `node --check bridge/src/server.js` clean, `git diff --check` clean. Pushed to `origin/main`; later live deploys superseded this commit.
 - Live verification on `https://agentmesh-aoq.pages.dev`: login succeeds; `/projects` creates, switches and deletes a temporary project; project-prefixed `tools/list` and GET info endpoints resolve correctly; unknown project ids return 404; all public MCP paths return their expected tool counts (`/MCP` 13, `/Sandbox/MCP` 9, `/Package/MCP` 4, collaboration/GitHub/UniversalAPI follow current connection state).
+
+## UI/UX compatibility pass (2026-11-20, commits `0092765`, `0f63fcc`, `db314f5`)
+
+- Audited all 12 dashboard/auth-adjacent routes at `1280x800` and `390x844` with Playwright before and after changes. The audit measured overflow, control heights, tap targets, labels, duplicate IDs and grayscale values.
+- Unified one `--control-h: 44px` token across buttons, small buttons, inputs, selects, icon buttons, nav links, details summaries, project chip and checkbox rows. Removed the old `30/36/40/42/46px` mix.
+- Checkboxes are now `18px` boxes inside `44px` clickable `label.check-row` rows. Selects share button height and use a custom achromatic chevron. Inline help and footer links keep a `36px` minimum.
+- Fixed mobile glitches: long tool names in `.hint-list`, `.quiet-note` and checkbox rows now wrap instead of widening the page; closed More panels are explicitly hidden so they cannot expose off-screen controls.
+- Fixed strict-grayscale violations: `rgba(9,9,11,...)` and `rgba(17,17,19,...)` became achromatic `rgba(10,10,10,...)`.
+- Final audit: 0 horizontal overflow, 0 non-grayscale elements, 0 unlabeled controls across both viewports; all standard controls measure `44px` (the only smaller measured inputs are the hidden file input and the visual `18px` checkbox, both inside full-size labels).
+- `DESIGN.md` was updated with the shared control-height rules and re-uploaded to the linked Stitch project (project `14389163257652180573`, design system `4515260fdad840e2890bc83ec6fa0416`). Local Stitch capture artifacts are now ignored via `.gitignore`.
+- Validation after changes: `ruff`, `compileall`, `pytest -q` **105 passed**, `node --check`, `git diff --check` clean. Pushed to `origin/main`; Render deploy `dep-dc05t58ae00c73av4srg` is live for commit `db314f5`.
 
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
