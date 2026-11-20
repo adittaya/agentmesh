@@ -18,7 +18,6 @@ from app.models import ApiKey, as_utc, utcnow
 from app.security import (
     ALL_SCOPES,
     API_KEY_PREFIX,
-    KNOWN_SCOPES,
     decrypt_secret,
     encrypt_secret,
     hash_api_key,
@@ -62,7 +61,7 @@ def scope_labels(scopes: list[str] | str | None) -> list[str]:
     label_map = {value: label for value, label in SCOPE_OPTIONS}
     for scope in normalized:
         labels.append(label_map.get(scope, scope))
-    return labels or ["Full access"]
+    return labels or ["No access"]
 
 
 def expiry_from_choice(choice: str | None) -> datetime | None:

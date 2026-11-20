@@ -244,6 +244,10 @@ def rewrite_links(document: str) -> str:
         ('src="/static/', 'src="static/'),
         ('href="/agent-guide#', 'href="agent-guide.html#'),
         ('href="/agent-guide"', 'href="agent-guide.html"'),
+        ('href="/integrations"', 'href="integrations.html"'),
+        ('href="/colab"', 'href="colab.html"'),
+        ('href="/developer"', 'href="developer.html"'),
+        ('href="/security"', 'href="security.html"'),
         ('href="/keys"', 'href="keys.html"'),
         ('href="/mcp"', 'href="mcp.html"'),
         ('href="/files"', 'href="files.html"'),
@@ -452,6 +456,10 @@ def main() -> None:
             client.portal.call(seed)
             pages = {
                 "index.html": ("/", "dashboard"),
+                "integrations.html": ("/integrations", "integrations"),
+                "colab.html": ("/colab", "colab"),
+                "developer.html": ("/developer", "developer"),
+                "security.html": ("/security", "security"),
                 "keys.html": ("/keys", "keys"),
                 "mcp.html": ("/mcp", "mcp"),
                 "files.html": ("/files", "files"),

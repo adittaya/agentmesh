@@ -28,8 +28,8 @@ services:
         value: "true"
       - key: TRUST_PROXY_HEADERS
         value: "true"
-      - key: FORWARDED_ALLOW_IPS
-        value: "*"
+      # Forwarded headers are handled only by the app's own proxy middleware.
+      # If a trusted proxy address is known, set TRUSTED_PROXY_HOSTS explicitly.
       # Public origin. Render stays private behind the Cloudflare Worker.
       - key: PUBLIC_BASE_URL
         value: https://sandbox-commander.pages.dev

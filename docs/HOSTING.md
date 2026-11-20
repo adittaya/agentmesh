@@ -108,7 +108,7 @@ signed Storage URLs, so artifact bytes do not pass through the Render container.
 ## Deploy
 
 1. Create a free Render account with GitHub (no card).
-2. **New → Blueprint**, connect `adittaya/sandbox-commander`, apply `render.yaml`.
+2. **New → Blueprint**, connect `adittaya/agentmesh`, apply `render.yaml`.
 3. Add a Supabase `DATABASE_URL`, `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY`. Do **not** put CodeSandbox credentials in the
    blueprint: each account is added through the website/API after deploy.

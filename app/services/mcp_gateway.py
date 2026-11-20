@@ -6,12 +6,16 @@ returned to MCP clients.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
+import socket
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app.config import settings
 from app.exceptions import AppError
 from app.models import Integration
 from app.security import decrypt_secret
@@ -25,6 +29,93 @@ class IntegrationNotReady(AppError):
 class UpstreamServiceError(AppError):
     status_code = 502
     code = "upstream_service_error"
+
+
+# Server-side requests must never reach internal services or cloud metadata.
+_BLOCKED_NETWORKS = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+        "::/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _loopback_allowed(scheme: str, host: str) -> bool:
+    # Loopback targets are a local-development convenience only.
+    return (
+        scheme == "http"
+        and host in _LOOPBACK_HOSTS
+        and settings.environment.lower() != "production"
+    )
+
+
+def _reject_unsafe_address(address: ipaddress._BaseAddress, scheme: str, host: str) -> None:
+    if any(address in network for network in _BLOCKED_NETWORKS) and not _loopback_allowed(
+        scheme, host
+    ):
+        raise IntegrationNotReady(
+            "Upstream URLs pointing at private or link-local addresses are not allowed.",
+            status_code=400,
+            code="unsafe_upstream_url",
+        )
+
+
+async def assert_safe_upstream_url(url: str) -> str:
+    """Validate an outbound URL before attaching server-side credentials."""
+
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host or parsed.username or parsed.password:
+        raise IntegrationNotReady(
+            "Upstream URL must be a plain http(s) URL without credentials.",
+            status_code=400,
+            code="invalid_upstream_url",
+        )
+
+    try:
+        address: ipaddress._BaseAddress | None = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+
+    if address is not None:
+        _reject_unsafe_address(address, scheme, host)
+    else:
+        if scheme == "http" and not _loopback_allowed(scheme, host):
+            raise IntegrationNotReady(
+                "Upstream URLs must use HTTPS unless targeting a local loopback service.",
+                status_code=400,
+                code="unsafe_upstream_url",
+            )
+        # Resolve DNS before connecting so a hostname pointing at an internal
+        # or metadata address cannot smuggle server-side credentials there.
+        try:
+            infos = await asyncio.to_thread(
+                socket.getaddrinfo, host, None, socket.SOCK_STREAM
+            )
+        except OSError:
+            infos = []
+        for info in infos:
+            try:
+                resolved = ipaddress.ip_address(info[4][0])
+            except ValueError:
+                continue
+            _reject_unsafe_address(resolved, scheme, host)
+    return url
 
 
 def load_config(integration: Integration) -> dict[str, Any]:
@@ -88,7 +179,9 @@ async def call_mcp_http(
             status_code=403,
             code="tool_not_permitted",
         )
-    endpoint = str(config.get("endpoint") or integration.endpoint or default_endpoint).strip()
+    endpoint = await assert_safe_upstream_url(
+        str(config.get("endpoint") or integration.endpoint or default_endpoint).strip()
+    )
     token = ""
     for key in token_keys:
         value = config.get(key)
@@ -112,7 +205,7 @@ async def call_mcp_http(
         "params": {"name": tool_name, "arguments": arguments or {}},
     }
 
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         try:
             resp = await client.post(endpoint, headers=headers, json=payload)
         except httpx.TimeoutException as exc:
@@ -162,6 +255,7 @@ async def call_configured_api(
     headers: dict[str, str] | None = None,
     body: Any = None,
     timeout: float = 30.0,
+    allow_server_path: bool = False,
 ) -> dict[str, Any]:
     config = load_config(integration)
     endpoints = config.get("endpoints")
@@ -181,10 +275,11 @@ async def call_configured_api(
             code="endpoint_not_found",
         )
 
-    # Prevent arbitrary server-side requests unless explicitly allowed.
+    # Named endpoints are pinned to their configured host, method and path.
+    # Custom requests are only possible with an explicit server-side opt-in.
     allow_custom = bool(config.get("allow_custom_requests"))
-    is_custom = not endpoint_cfg and (method or path or (query is not None) or (headers is not None) or (body is not None))
-    if is_custom and not allow_custom and not (endpoint_name and endpoint_cfg):
+    named_endpoint = bool(endpoint_name and endpoint_cfg)
+    if not named_endpoint and not (allow_custom or allow_server_path):
         raise IntegrationNotReady(
             "Custom Universal API requests are disabled. Configure named endpoints or set allow_custom_requests=true in integration config.",
             status_code=403,
@@ -192,17 +287,36 @@ async def call_configured_api(
         )
 
     base_url = str(endpoint_cfg.get("base_url") or config.get("base_url") or "").strip()
-    req_path = str(path or endpoint_cfg.get("path") or config.get("path") or "").strip()
-    req_method = str(method or endpoint_cfg.get("method") or config.get("method") or "GET").upper()
-    req_timeout = float(endpoint_cfg.get("timeout") or config.get("timeout") or timeout)
-
-    if not base_url and not req_path.startswith("http"):
+    if not base_url:
         raise IntegrationNotReady(
             "Universal API integration is not configured. Set base_url and endpoints in MCP Connections configuration.",
             details={"example": {"base_url": "https://api.example.com", "endpoints": {"list_items": {"method": "GET", "path": "/items"}}, "allow_custom_requests": False}},
         )
+    await assert_safe_upstream_url(base_url)
 
-    url = req_path if req_path.startswith("http") else urljoin(base_url.rstrip("/") + "/", req_path.lstrip("/"))
+    if named_endpoint:
+        # Ignore caller-supplied path/method/headers so a named endpoint cannot
+        # be redirected to an internal URL with server-side credentials attached.
+        req_path = str(endpoint_cfg.get("path") or config.get("path") or "").strip()
+        req_method = str(endpoint_cfg.get("method") or config.get("method") or "GET").upper()
+        headers = None
+    else:
+        req_path = str(path or config.get("path") or "").strip()
+        req_method = str(method or config.get("method") or "GET").upper()
+    if req_path.startswith(("http://", "https://", "//")):
+        raise IntegrationNotReady(
+            "Absolute request paths are not allowed.",
+            status_code=400,
+            code="invalid_upstream_path",
+        )
+
+    try:
+        req_timeout = min(max(float(endpoint_cfg.get("timeout") or config.get("timeout") or timeout), 1.0), 120.0)
+    except (TypeError, ValueError):
+        req_timeout = timeout
+    url = await assert_safe_upstream_url(
+        urljoin(base_url.rstrip("/") + "/", req_path.lstrip("/"))
+    )
 
     req_headers: dict[str, str] = {}
     cfg_headers = config.get("headers")
@@ -215,15 +329,21 @@ async def call_configured_api(
         req_headers.update({str(k): str(v) for k, v in headers.items()})
 
     # Inject configured auth schemes server-side.
-    token = config.get("access_token") or config.get("bearer_token") or config.get("token")
-    api_key = config.get("api_key")
+    token = ""
+    for key in ("access_token", "bearer_token", "token"):
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            token = value.strip()
+            break
+    api_key_value = config.get("api_key")
+    api_key = api_key_value.strip() if isinstance(api_key_value, str) else ""
     api_key_header = str(config.get("api_key_header") or "X-API-Key")
     if token and "authorization" not in {k.lower() for k in req_headers}:
         req_headers["Authorization"] = f"Bearer {token}"
     if api_key and api_key_header not in req_headers:
         req_headers[api_key_header] = str(api_key)
 
-    async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=False) as client:
         try:
             resp = await client.request(req_method, url, params=query or None, headers=req_headers, json=body)
         except httpx.TimeoutException as exc:
@@ -246,13 +366,23 @@ async def call_configured_api(
         parsed = text[:10000]
         truncated = len(text) > 10000
 
+    if isinstance(parsed, (dict, list)):
+        try:
+            serialized = json.dumps(parsed, default=str)
+            if len(serialized) > 200000:
+                parsed = {"truncated": True, "preview": serialized[:10000]}
+        except (TypeError, ValueError):
+            parsed = {"truncated": True, "preview": str(parsed)[:10000]}
+
+    from app.services.integrations import redact_url
+
     ok = resp.status_code < 400
     result = {
         "ok": ok,
         "integration": integration.key,
         "endpoint_name": resolved_name,
         "status_code": resp.status_code,
-        "url": str(resp.url),
+        "url": redact_url(str(resp.url)),
         "method": req_method,
         "result": parsed,
         "truncated": truncated,

@@ -26,7 +26,7 @@ from app.database import get_db
 from app.exceptions import UploadTooLarge
 from app.models import AgentFile, as_utc, utcnow
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
-from app.security import require_api_scope, require_api_token
+from app.security import require_api_scope
 from app.services.execution import iso_utc
 from app.services.files import (
     StorageObjectMissing,

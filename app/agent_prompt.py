@@ -13,7 +13,7 @@ def build_agent_prompt(base_url: str, token: str) -> str:
     auth = (
         f"Authorization: Bearer {token}"
         if token
-        else "No API token is configured (local development only)."
+        else "No generated API key is embedded. Create one on the Keys page."
     )
     auth_json = f'"Authorization": "Bearer {token}"' if token else None
     json_headers = ", ".join(

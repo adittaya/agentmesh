@@ -54,20 +54,31 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 
 ## Validation Status
 
-### Passed locally (2026-11-20)
-- `python3 -m compileall -q app`
-- Targeted `python3 -m py_compile` on modified/new Python modules (routers, services, middleware, models, security, database, config, agent prompt, scripts/tests touched)
-- `node --check bridge/src/codesandbox.js`
+### Passed locally (2026-11-20, final state)
+- `python3 -m compileall -q app scripts tests`; `node --check` on bridge/static JS; `bash -n scripts/*.sh`
+- `make lint` (Ruff) — clean
+- `pytest -q` — **49 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py`)
+- `make e2e` — **20/20** checks against the real Node bridge in mock mode
+- `make demo` — static export renders all 9 pages with no broken internal links
 
-### Not run / blocked in this environment
-- `pytest`/runtime smoke not executed: `pytest` module and app runtime deps (e.g. `fastapi`) unavailable here; `make e2e`/`scripts/e2e_smoke.py` and app import/runtime checks not run.
+### Not validated in this environment
 - No live Colab/Google/GitHub credentials and no production Render/Cloudflare deploy access: real upstream integration behavior (Colab runtime/GPU/session execution, GitHub MCP tool calls, Universal API against live targets), scoped end-to-end flows in production, reconnect, and deploy verification are **unvalidated**.
-- Rate limiting is in-process/best-effort (not distributed/global).
+- Rate limiting is in-process/best-effort (not distributed/global); MCP upstream `initialize`/SSE negotiation is not yet implemented.
 
 ## Known Gaps / Next Verification Steps
 1. With deps installed: run `make test`/`pytest -q`, `make e2e` (`scripts/e2e_smoke.py`), and targeted checks for scoped capabilities (`403 insufficient_scope`), revocation/expiry, `/agent.md?token=...`, integration registry/config/test/call flows, and rate limiting behavior.
 2. With credentials/deploy access: validate real Colab MCP, GitHub MCP, and Universal API upstream behavior; run `make prod-test` (`scripts/production_test.py`) for live CodeSandbox as applicable; perform Render/Cloudflare deploy smoke (`/healthz`, dashboard, `/docs`, `/agent.md`, uploads/downloads, proxy/cookie/URL behavior) and reconnect verification.
 3. Continue hardening/UX: richer real Colab runtime/session/GPU/execution telemetry in console when authorized/available, broader diagnostics/log visibility, and responsive/accessibility polish without breaking compatibility.
+
+### Post-snapshot hardening pass (2026-11-20, this session)
+
+- Provisioned `.venv` from `requirements-dev.txt` and `bridge/node_modules` via `npm ci`; validation is no longer blocked by missing deps. Final validation: **49 pytest**, **20/20 e2e**, Ruff clean, static export complete.
+- **Security fixes:** scope normalization is fail-closed (unknown scopes grant nothing), non-list principals deny, 403s now return the stable `insufficient_scope` envelope with `required_scope` details; orchestration requires both `orchestrate` and `sandbox`; `/agent-guide` no longer embeds the static control token (only generated keys); Universal API named endpoints ignore caller path/method/headers, absolute paths are rejected, outbound URLs are scheme/private-IP/DNS-answer validated (loopback only outside production), redirects disabled, secrets only attach to the pinned configured host, timeouts bounded, JSON responses capped, secret-bearing URL query parameters redacted; secret masking covers `Authorization`/auth/cookie-style keys and nested lists, including `GET /api/v1/integrations/universal-api/endpoints`; `test_integration(health_path=...)` and `POST /health` default-request bugs fixed; non-string integration tokens no longer crash readiness checks.
+- **Deploy fixes:** `render.yaml` no longer sets `FORWARDED_ALLOW_IPS: "*"`; the production entrypoint no longer passes `uvicorn --proxy-headers` and now exits if the bridge never becomes healthy; `.env.example` documents previously missing bridge/proxy variables.
+- **UI fixes:** mobile bottom nav now fits 5 items, distinct nav landmarks, `settings` icon added, error toasts use `role="alert"`, scope pickers make "Full access" mutually exclusive and submit an explicit no-scope marker when all boxes are unchecked, dashboard initial render uses real bridge health instead of a false offline badge, static export now includes the four new pages.
+- **Docs:** `AGENT.md` documents scopes, `insufficient_scope`, `rate_limited`, the `GET .../universal-api/endpoints` route and the corrected `422 invalid_request` status; README test counts and deploy repo links updated; Ruff cleanup applied across app/tests/scripts.
+- **Behavior changes to communicate:** orchestrate-only keys now get 403 without `sandbox`; legacy keys whose scopes are all unrecognized now have no access; named Universal API endpoints ignore caller `method`/`path`/`headers`; gateway redirects are no longer followed.
+- **Still outstanding (deferred from agent audits):** real MCP `initialize`/SSE handshake and upstream tool discovery; live Colab/GitHub tool-name validation; distributed rate limiting and confirmation of proxy trust addresses for deployment; Node bridge behavior tests; `queued` task state and `spec_tier` cleanup; Alembic-style migrations; live credential/deploy verification.
 
 ## Repository Notes
 - Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.

@@ -6,17 +6,16 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.security import require_api_scope, require_api_token, require_dashboard_auth, validate_csrf
+from app.security import require_api_scope, require_dashboard_auth, validate_csrf
 from app.services.api_keys import EXPIRY_OPTIONS, key_rows, list_api_keys
 from app.services.integrations import (
     get_integration,
     integration_public,
     list_integrations,
-    record_integration_result,
     set_integration_enabled,
     test_integration,
     update_integration_config,

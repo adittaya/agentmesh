@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.security import require_api_scope, require_api_token
-from app.services.integrations import get_integration
+from app.security import require_api_scope
+from app.services.integrations import get_integration, mask_config
 from app.services.mcp_gateway import call_configured_api, load_config, require_enabled
 
 router = APIRouter(
@@ -42,7 +42,11 @@ async def list_configured_endpoints(db: DbDep) -> dict[str, Any]:
         items = [v for v in endpoints if isinstance(v, dict)]
     else:
         items = []
-    return {"integration": integration.key, "base_url": config.get("base_url"), "endpoints": items}
+    return {
+        "integration": integration.key,
+        "base_url": mask_config({"base_url": config.get("base_url")}).get("base_url"),
+        "endpoints": [mask_config(item) for item in items],
+    }
 
 
 @router.post("/call")
@@ -71,9 +75,10 @@ async def execute_api_call(body: ApiCallRequest, db: DbDep) -> dict[str, Any]:
 async def health_check(body: ApiCallRequest, db: DbDep) -> dict[str, Any]:
     # Health check is a best-effort configured call (e.g. GET /health endpoint).
     integration = require_enabled(await get_integration(db, "universal_api"), "Universal API Bridge")
-    req = body.model_dump()
-    req.setdefault("method", "GET")
-    req.setdefault("path", "/health")
+    req = body.model_dump(exclude_none=True)
+    if not req.get("endpoint_name"):
+        req.setdefault("method", "GET")
+        req.setdefault("path", "/health")
     try:
         result = await call_configured_api(integration, **req)
     except Exception as exc:

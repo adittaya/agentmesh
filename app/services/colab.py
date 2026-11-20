@@ -30,7 +30,12 @@ class ColabNotConfigured(AppError):
 def require_colab_ready(integration: Integration | None) -> dict[str, Any]:
     integration = require_enabled(integration, "Google Colab")
     config = load_config(integration)
-    token = (config.get("access_token") or config.get("bearer_token") or "").strip()
+    token = ""
+    for key in ("access_token", "bearer_token"):
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            token = value.strip()
+            break
     if not token:
         raise ColabNotConfigured(
             "Google Colab integration is not authorized. Add server-side Colab/Google credentials in MCP Connections (Integration configuration).",

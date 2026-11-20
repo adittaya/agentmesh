@@ -10,7 +10,7 @@
     const node = document.createElement("div");
     node.className = "toast";
     node.dataset.type = type;
-    node.setAttribute("role", "status");
+    node.setAttribute("role", type === "error" ? "alert" : "status");
     node.textContent = message;
     toastRoot.appendChild(node);
     window.setTimeout(() => {
@@ -68,6 +68,22 @@
     const message = form.dataset.confirm;
     if (message && !window.confirm(message)) {
       event.preventDefault();
+    }
+  });
+
+  // "Full access" is mutually exclusive with granular capability scopes.
+  document.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || input.name !== "scopes") return;
+    if (input.value === "*") {
+      if (input.checked) {
+        document.querySelectorAll('input[name="scopes"]:not([value="*"])').forEach((other) => {
+          other.checked = false;
+        });
+      }
+    } else if (input.checked) {
+      const fullAccess = document.querySelector('input[name="scopes"][value="*"]');
+      if (fullAccess) fullAccess.checked = false;
     }
   });
 

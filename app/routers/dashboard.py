@@ -174,6 +174,18 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         enabled_integrations = 0
         configured_integrations = 0
         integration_issues = 0
+
+    bridge_online = False
+    bridge_health: dict[str, Any] = {}
+    bridge_mock = False
+    bridge = getattr(request.app.state, "bridge", None)
+    if bridge is not None:
+        try:
+            bridge_health = await bridge.health(timeout_seconds=2.0)
+            bridge_online = True
+            bridge_mock = bool(bridge_health.get("mock"))
+        except Exception:
+            bridge_online = False
     return render(
         request,
         "dashboard.html",
@@ -187,6 +199,9 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         integration_enabled_count=enabled_integrations,
         integration_configured_count=configured_integrations,
         integration_issue_count=integration_issues,
+        bridge_online=bridge_online,
+        bridge_health=bridge_health,
+        bridge_mock=bridge_mock,
         current_page="dashboard",
     )
 
@@ -753,7 +768,9 @@ async def agent_guide(request: Request, db: DbDep) -> Any:
     active_keys = [
         row for row in await _key_rows(db, base_url) if row["status"] == "active"
     ]
-    prompt_token = settings.control_api_token
+    # Never embed the static control token in a page that may be publicly
+    # readable when dashboard auth is disabled. Only generated keys are shown.
+    prompt_token = ""
     for row in active_keys:
         raw = reveal_key(row["record"])
         if raw:

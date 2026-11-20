@@ -61,7 +61,7 @@ SHA-256; see [`docs/HOSTING.md`](docs/HOSTING.md).
 
 ## Permanent HTTPS on Render (free, no card)
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/sandbox-commander)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/agentmesh)
 
 Render runs the real backend on a stable `https://<service>.onrender.com` origin,
 not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
@@ -299,7 +299,7 @@ The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: 
 ## Tests
 
 ```bash
-make test    # 37 pytest tests (temp SQLite + fake bridge)
+make test    # 45 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
@@ -360,7 +360,7 @@ bridge/
   src/errors.js           Error classification
 deploy/hosting/demo.js   Client-side shim for the static Firebase preview
 scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
-tests/                    Pytest suite (29 tests)
+tests/                    Pytest suite (45 tests)
 firebase.json             Firebase Hosting config (public: dist/)
 render.yaml               Render free Docker blueprint (single container)
 Dockerfile                FastAPI + Node bridge production image

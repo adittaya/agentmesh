@@ -13,7 +13,12 @@ GITHUB_MCP_ENDPOINT = "https://api.githubcopilot.com/mcp/"
 def require_github_ready(integration: Integration | None) -> Integration:
     integration = require_enabled(integration, "GitHub MCP")
     config = load_config(integration)
-    token = (config.get("access_token") or config.get("token") or config.get("bearer_token") or "").strip()
+    token = ""
+    for key in ("access_token", "token", "bearer_token"):
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            token = value.strip()
+            break
     if not token:
         from app.services.mcp_gateway import IntegrationNotReady
         raise IntegrationNotReady(

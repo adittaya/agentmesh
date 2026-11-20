@@ -10,7 +10,6 @@ authorized through the website.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -142,6 +141,39 @@ def dump_config(record: Integration) -> dict[str, Any]:
 
 
 MASK_PLACEHOLDER = "***configured***"
+_SENSITIVE_QUERY_KEYS = {
+    "token",
+    "access_token",
+    "api_key",
+    "key",
+    "secret",
+    "signature",
+    "sig",
+    "auth",
+    "password",
+    "code",
+}
+
+
+def redact_url(value: str) -> str:
+    """Redact secret-looking query parameters from a URL before display."""
+
+    try:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+        parts = urlsplit(value)
+        if not parts.scheme or not parts.netloc or not parts.query:
+            return value
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        safe = [
+            (key, MASK_PLACEHOLDER if key.lower() in _SENSITIVE_QUERY_KEYS else item)
+            for key, item in pairs
+        ]
+        return urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urlencode(safe), parts.fragment)
+        )
+    except Exception:
+        return value
 
 
 def mask_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -149,11 +181,16 @@ def mask_config(config: dict[str, Any]) -> dict[str, Any]:
     for k, v in (config or {}).items():
         if k.startswith("_"):
             continue
-        lk = k.lower()
-        if any(s in lk for s in ("key", "token", "secret", "password", "credential", "refresh")):
+        if _is_secret_field(k):
             masked[k] = MASK_PLACEHOLDER if v else ""
         elif isinstance(v, dict):
             masked[k] = mask_config(v)
+        elif isinstance(v, list):
+            masked[k] = [mask_config(item) if isinstance(item, dict) else item for item in v]
+        elif isinstance(v, str) and v.lower().startswith(("http://", "https://")):
+            masked[k] = redact_url(v)
+        elif isinstance(v, str) and v.lower().startswith("bearer "):
+            masked[k] = MASK_PLACEHOLDER
         else:
             masked[k] = v
     return masked
@@ -161,7 +198,24 @@ def mask_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _is_secret_field(key: str) -> bool:
     lk = key.lower()
-    return any(s in lk for s in ("key", "token", "secret", "password", "credential", "refresh"))
+    return any(
+        s in lk
+        for s in (
+            "key",
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "pwd",
+            "credential",
+            "refresh",
+            "authorization",
+            "auth",
+            "cookie",
+            "signature",
+            "bearer",
+        )
+    )
 
 
 def _merge_config_preserving_masks(new: Any, existing: Any, key_name: str | None = None) -> Any:
@@ -348,7 +402,13 @@ async def test_integration(db: AsyncSession, key: str) -> Integration | None:
         if health_path or (isinstance(config.get("endpoints"), dict) and "health" in config.get("endpoints", {})):
             try:
                 from app.services.mcp_gateway import call_configured_api
-                await call_configured_api(rec, endpoint_name="health" if not health_path else None, method="GET", path=health_path or None)
+                await call_configured_api(
+                    rec,
+                    endpoint_name="health" if not health_path else None,
+                    method="GET",
+                    path=health_path or None,
+                    allow_server_path=bool(health_path),
+                )
                 return await record_integration_result(db, key, ok=True, details={"test": "health_call"})
             except Exception as exc:
                 return await record_integration_result(db, key, ok=False, message=str(exc), details={"test": "health_call"})

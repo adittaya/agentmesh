@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.security import require_api_scope, require_api_token
+from app.security import require_api_scope
 from app.services.colab import call_colab_mcp
 from app.services.integrations import get_integration
 

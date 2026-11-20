@@ -31,6 +31,29 @@ The control plane owns downstream provider credentials (CodeSandbox, Google/Cola
 
 Every `/api/v1/*` endpoint except the public download URL requires a token when `CONTROL_API_TOKEN` is configured. Dashboard-generated keys can expire or be revoked. In local development the token may be blank; do not expose that configuration to a network.
 
+### Scoped capabilities
+
+Dashboard-generated keys are scoped. The static `CONTROL_API_TOKEN` has full access. Unknown scopes are ignored, and a key with no recognized scopes has no API access.
+
+| Scope | Required for |
+| --- | --- |
+| `sandbox` | Sandbox profiles, run/files/specs/status/resume/hibernate, `/api/v1/health` |
+| `files` | Artifact upload, list and delete (download URLs are public capability tokens) |
+| `orchestrate` | `/api/v1/orchestrate/parallel` — also requires `sandbox`, since tasks execute sandbox operations |
+| `integrations` | Integration registry and tool discovery |
+| `colab` | Google Colab GPU MCP tools |
+| `universal_api` | Universal API Bridge calls |
+| `github_mcp` | GitHub MCP tools |
+| `admin` | Administrative alias for all capabilities |
+
+A denied call returns HTTP 403 with a stable error code:
+
+```json
+{"error": {"code": "insufficient_scope", "message": "This capability does not permit 'sandbox' access.", "details": {"required_scope": "sandbox"}}}
+```
+
+`/api/v1/*` calls are also rate-limited in-process; excess calls return HTTP 429 with code `rate_limited`.
+
 ```bash
 export SC_BASE="http://127.0.0.1:8000"
 export SC_TOKEN="replace-with-your-control-plane-token"
@@ -91,6 +114,7 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/integrations/tools` | List discovered integration tools | Bearer |
 | `GET` | `/api/v1/integrations/{key}` | Get integration details | Bearer |
 | `POST` | `/api/v1/integrations/colab/*` | Execute authorized Colab MCP tools | Bearer |
+| `GET` | `/api/v1/integrations/universal-api/endpoints` | List configured API endpoint names (masked) | Bearer |
 | `POST` | `/api/v1/integrations/universal-api/*` | Execute configured API bridge calls | Bearer |
 | `POST` | `/api/v1/integrations/github-mcp/*` | Execute authorized GitHub MCP tools | Bearer |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
@@ -517,7 +541,7 @@ All application errors use one envelope:
 
 | HTTP | Code | Meaning |
 | --- | --- | --- |
-| `400` | `invalid_request` | Bridge rejected a field |
+| `422` | `invalid_request` | Bridge rejected a field |
 | `401` | `http_401` | Missing/invalid control-plane token |
 | `404` | `sandbox_not_found` | Unknown profile ID |
 | `404` | `file_not_found` | Sandbox path does not exist |

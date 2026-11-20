@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
+from app.exceptions import AppError
 from app.models import ApiKey, as_utc, utcnow
 
 # Capability scopes for website-managed AgentMesh access tokens.
@@ -96,33 +97,29 @@ def normalize_scopes(scopes: str | list[str] | tuple[str, ...] | None) -> list[s
     items = [item for item in raw_items if item]
     if not items or ALL_SCOPES in items or "all" in items:
         return [ALL_SCOPES]
-    # Preserve known scopes and ignore unknown values for forward safety.
+    # Fail closed: unknown or malformed scopes must never expand to full access.
     deduped: list[str] = []
     for item in items:
         if item in KNOWN_SCOPES and item not in deduped:
             deduped.append(item)
-    return deduped or [ALL_SCOPES]
+    return deduped
 
 
 def principal_has_scope(principal: dict[str, object], scope: str) -> bool:
     scopes = principal.get("scopes")
     if not isinstance(scopes, list):
-        return True
+        return False
     return ALL_SCOPES in scopes or "admin" in scopes or scope in scopes
 
 
 def require_scope(principal: dict[str, object], scope: str) -> None:
     if principal_has_scope(principal, scope):
         return
-    raise HTTPException(
+    raise AppError(
+        f"This capability does not permit '{scope}' access.",
         status_code=status.HTTP_403_FORBIDDEN,
-        detail={
-            "error": {
-                "code": "insufficient_scope",
-                "message": f"This capability does not permit '{scope}' access.",
-                "details": {"required_scope": scope},
-            }
-        },
+        code="insufficient_scope",
+        details={"required_scope": scope},
     )
 
 

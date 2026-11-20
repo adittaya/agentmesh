@@ -90,6 +90,7 @@
       <div class="field">
         <span class="field-label">Capabilities / scopes</span>
         <div class="scope-grid" style="display:grid;gap:8px;margin-top:6px;">
+          <input type="hidden" name="scopes" value="">
           {% for value, label in (scope_options or []) %}
           <label class="check-row" style="display:flex;gap:8px;align-items:flex-start;">
             <input type="checkbox" name="scopes" value="{{ value }}" {% if value == '*' %}checked{% endif %}>
