@@ -41,9 +41,7 @@
           </div>
         </div>
         <div class="list-actions">
-          {% if project.id == selected_project %}
-          <span class="badge badge-active">Current project</span>
-          {% else %}
+          {% if project.id != selected_project %}
           <form method="post" action="/projects/{{ project.id }}/select">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn btn-sm btn-primary">Switch</button>
