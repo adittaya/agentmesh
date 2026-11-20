@@ -141,6 +141,15 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Active connection credentials now merge with legacy integration config instead of replacing it, so website-managed `X-MCP-*` headers and endpoints survive token rotation. Both `/GitHub/MCP` and `/api/v1/integrations/github-mcp/*` use the active connection with legacy fallback.
 - Verified locally: Ruff clean, compileall clean, `pytest -q` 89 passed (new tests cover catalog, header merge, REST release call, controls form and UI visibility).
 
+## Project workspaces (2026-11-20, commit `1d4d57f`)
+
+- Added true project isolation. Each project has its own provider connections, active/default account selection, tool permissions (all 117 GitHub controls included), integration settings, API keys, sandboxes, task runs, files and package plans.
+- Machine-facing URLs are project-scoped: `/{project_id}/Collab/MCP`, `/{project_id}/GitHub/MCP`, `/{project_id}/Sandbox/MCP`, `/{project_id}/Package/MCP`, `/{project_id}/UniversalAPI/MCP`, `/{project_id}/MCP`, `/{project_id}/api/v1/...`, and `/{project_id}/auth/google/callback`. Unprefixed machine URLs keep resolving `default`; unknown project ids return 404.
+- Website dashboard uses a session project switcher and a `/projects` management page. Generated `/agent.md` token URLs include the selected project prefix. Generated API keys are project-bound; a key from project A cannot call project B's prefixed API.
+- OAuth state and Google callback paths are project-scoped, so parallel Colab/GitHub connection flows do not collide. Dashboard sandbox actions now reject IDs belonging to another project.
+- Supabase migration `20261120110000_agentmesh_project_workspaces.sql` was applied and verified live: all nine scoped tables have `project_id`, all five project-scoped unique indexes exist, no old global indexes remain, and the `default` project row exists. The migration was re-run successfully to confirm idempotency.
+- Validation: `ruff check app tests` clean, `compileall` clean, `pytest -q` **105 passed**, `node --check bridge/src/server.js` clean, `git diff --check` clean. Pushed to `origin/main`; Render deploy `dep-dc04kvou01pc73bdqmo0` is live for commit `1d4d57f`.
+
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
 - `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
