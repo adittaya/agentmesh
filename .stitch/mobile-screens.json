@@ -1,0 +1,94 @@
+{
+  "version": "1.0",
+  "projectId": "14389163257652180573",
+  "canvasUrl": "https://stitch.google.com/projects/14389163257652180573",
+  "deviceType": "MOBILE",
+  "viewportWidth": 780,
+  "generatedAt": "2026-11-20",
+  "screens": [
+    {
+      "title": "Developer Console (Mobile)",
+      "id": "ec6f1263c693472ba8675e2acb8d139d",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=ec6f1263c693472ba8675e2acb8d139d"
+    },
+    {
+      "title": "Files Dropzone (Mobile)",
+      "id": "95a7a918486a432ea0cde13a429727de",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=95a7a918486a432ea0cde13a429727de"
+    },
+    {
+      "title": "API Keys (Mobile)",
+      "id": "243dab3abf3b4389b6224a6f260c0893",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=243dab3abf3b4389b6224a6f260c0893"
+    },
+    {
+      "title": "MCP Connection (Mobile)",
+      "id": "1d52e4979dea4f00aa2c477ad2221101",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=1d52e4979dea4f00aa2c477ad2221101"
+    },
+    {
+      "title": "Security & Permissions (Mobile)",
+      "id": "7380f3e01f6146e2a02123cb4a023c8f",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=7380f3e01f6146e2a02123cb4a023c8f"
+    },
+    {
+      "title": "API Docs (Mobile)",
+      "id": "f54a3a6cdb734b4e998eead38d0c7d8a",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=f54a3a6cdb734b4e998eead38d0c7d8a"
+    },
+    {
+      "title": "Owner Sign Up (Mobile)",
+      "id": "33b3767d14e74311ad2697f8f5daf49c",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=33b3767d14e74311ad2697f8f5daf49c"
+    },
+    {
+      "title": "Provider Connections (Mobile)",
+      "id": "f4bb4769db054a0e92fdfcbbb3335d23",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=f4bb4769db054a0e92fdfcbbb3335d23"
+    },
+    {
+      "title": "MCP Connections Registry (Mobile)",
+      "id": "29c9ed90fa934c64901d7d26c081945a",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=29c9ed90fa934c64901d7d26c081945a"
+    },
+    {
+      "title": "Google Colab Console (Mobile)",
+      "id": "ee90f0bf2f9e4432bba96914efee2c2d",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=ee90f0bf2f9e4432bba96914efee2c2d"
+    },
+    {
+      "title": "Agent Guide (Mobile)",
+      "id": "1c9b05d3d9344d0791acf026e8a5bb2d",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=1c9b05d3d9344d0791acf026e8a5bb2d"
+    },
+    {
+      "title": "Management Hub (Mobile)",
+      "id": "76856ac5a15e42dbb01b1626ad03b011",
+      "device": "MOBILE",
+      "width": 780,
+      "url": "https://stitch.google.com/projects/14389163257652180573?node-id=76856ac5a15e42dbb01b1626ad03b011"
+    }
+  ]
+}

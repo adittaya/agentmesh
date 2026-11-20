@@ -1,0 +1,99 @@
+{
+  "version": "1.0",
+  "stitch": {
+    "projectId": "14389163257652180573",
+    "referenceScreen": {
+      "id": "1343209738501966650",
+      "route": "/docs",
+      "title": "API Docs",
+      "deviceType": "DESKTOP",
+      "extractedAt": "2026-11-20T10:07:51.029Z"
+    },
+    "referenceScreens": [
+      {
+        "id": "9194405765936295667",
+        "route": "/",
+        "title": "Home Dashboard",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:06:13.169Z"
+      },
+      {
+        "id": "14666031205067276971",
+        "route": "/connections",
+        "title": "Provider Connections",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:06:23.380Z"
+      },
+      {
+        "id": "1570878283231855431",
+        "route": "/integrations",
+        "title": "Integrations",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:06:33.354Z"
+      },
+      {
+        "id": "6498685656493668143",
+        "route": "/colab",
+        "title": "Google Colab",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:06:41.022Z"
+      },
+      {
+        "id": "12653840229152667291",
+        "route": "/agent-guide",
+        "title": "Agent Guide",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:06:50.301Z"
+      },
+      {
+        "id": "14518835199950647558",
+        "route": "/developer",
+        "title": "Developer",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:01.625Z"
+      },
+      {
+        "id": "5180513528497335423",
+        "route": "/files",
+        "title": "Files",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:08.666Z"
+      },
+      {
+        "id": "4954570333341867151",
+        "route": "/keys",
+        "title": "API Keys",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:18.376Z"
+      },
+      {
+        "id": "13865090704583538797",
+        "route": "/mcp",
+        "title": "MCP Endpoints",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:28.263Z"
+      },
+      {
+        "id": "16914973595463186055",
+        "route": "/security",
+        "title": "Security",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:37.541Z"
+      },
+      {
+        "id": "8969651537452973468",
+        "route": "/signup",
+        "title": "Owner Sign Up",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:44.146Z"
+      },
+      {
+        "id": "1343209738501966650",
+        "route": "/docs",
+        "title": "API Docs",
+        "deviceType": "DESKTOP",
+        "extractedAt": "2026-11-20T10:07:51.029Z"
+      }
+    ]
+  }
+}
