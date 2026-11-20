@@ -147,7 +147,7 @@ any VPS; the app itself is unchanged.
 
 ## Features
 
-- **Mobile-first dashboard** — a self-contained app shell with bottom navigation, fleet controls, live task polling, and no Tailwind/HTMX/Alpine CDN dependency.
+- **Mobile-first dashboard** — a self-contained app shell with bottom navigation, fleet controls, live task polling, Fluent/Material-inspired light and dark themes with a saved theme toggle, and no Tailwind/HTMX/Alpine CDN dependency.
 - **API keys & MCP** — generate scoped keys with 1-day, 1-week, 1-month, or never expiry; copy a tokenized `/agent.md` manifest URL; revoke instantly. Keys are stored as SHA-256 hashes plus an encrypted copy for URL regeneration.
 - **Agent API** — list profiles, run shell/Python, read/write files, collect specs, check status, resume, hibernate.
 - **Parallel orchestration** — round-robin or least-loaded scheduling across active sandboxes with `asyncio.gather` and bounded concurrency.

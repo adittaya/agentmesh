@@ -5,6 +5,59 @@
 
   const toastRoot = document.getElementById("toast-root");
 
+  // Theme: follow the OS until the user makes an explicit choice.
+  const themeButtons = document.querySelectorAll("[data-theme-toggle]");
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  let storedTheme = null;
+  try {
+    storedTheme = window.localStorage.getItem("agentmesh-theme");
+  } catch (error) {
+    console.warn("Theme preference unavailable:", error);
+  }
+  if (storedTheme === "light" || storedTheme === "dark") {
+    document.documentElement.dataset.theme = storedTheme;
+  }
+
+  function isDarkTheme() {
+    const chosen = document.documentElement.dataset.theme;
+    return chosen === "dark" || (!chosen && darkQuery.matches);
+  }
+
+  function syncThemeButtons() {
+    const dark = isDarkTheme();
+    themeButtons.forEach((button) => {
+      const moon = button.querySelector('[data-icon="moon"]');
+      const sun = button.querySelector('[data-icon="sun"]');
+      if (moon) {
+        if (dark) moon.setAttribute("hidden", "");
+        else moon.removeAttribute("hidden");
+      }
+      if (sun) {
+        if (dark) sun.removeAttribute("hidden");
+        else sun.setAttribute("hidden", "");
+      }
+      const label = dark ? "Switch to light theme" : "Switch to dark theme";
+      button.setAttribute("aria-label", label);
+      button.setAttribute("aria-pressed", dark ? "true" : "false");
+      button.title = label;
+    });
+  }
+
+  themeButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      const next = isDarkTheme() ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try {
+        window.localStorage.setItem("agentmesh-theme", next);
+      } catch (error) {
+        console.warn("Theme preference unavailable:", error);
+      }
+      syncThemeButtons();
+    });
+  });
+  if (darkQuery.addEventListener) darkQuery.addEventListener("change", syncThemeButtons);
+  syncThemeButtons();
+
   function showToast(message, type = "success", duration = 2600) {
     if (!toastRoot) return;
     const node = document.createElement("div");

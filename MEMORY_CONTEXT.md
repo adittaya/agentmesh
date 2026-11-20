@@ -163,6 +163,16 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - `DESIGN.md` was updated with the shared control-height rules and re-uploaded to the linked Stitch project (project `14389163257652180573`, design system `4515260fdad840e2890bc83ec6fa0416`). Local Stitch capture artifacts are now ignored via `.gitignore`.
 - Validation after changes: `ruff`, `compileall`, `pytest -q` **105 passed**, `node --check`, `git diff --check` clean. Pushed to `origin/main`; Render deploy `dep-dc05t58ae00c73av4srg` is live for commit `db314f5`.
 
+## Premium light/dark UI pass (2026-11-20, this session)
+
+- Full project audit: FastAPI + Jinja + SQLAlchemy control plane, Node bridge, 12 dashboard/auth routes, 1593-line shared CSS, five-link top nav plus More sheet, and 105 passing tests. Previous UI pass was strict monochrome dark; user chose a Fluent 2 / Material 3-inspired light-first system with a restrained blue accent (GATE case study explicitly not used as reference).
+- Rewrote `DESIGN.md` as a light-first token system (soft neutral canvas, white surfaces, blue accent, semantic status colors, layered elevation) with full dark-theme token parity. Replaced every hardcoded dark-only color literal in `app/static/css/app.css` with semantic tokens; added `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark)` support.
+- Added a theme toggle in the top bar and auth header (`data-theme-toggle`), persisted in `localStorage` as `agentmesh-theme`; OS preference is the default until the user chooses. Fixed SVG icon visibility by using `setAttribute/removeAttribute("hidden")` (SVG elements do not honor the `hidden` IDL property).
+- Mobile polish: 64px translucent app bar, accent-tinted project chip chevron and active nav pills, elevated bottom navigation bar and More bottom sheet, accent focus rings, green/red semantic toasts and badges, tabular stat numerals, safe-area insets for top bar/auth header, accessible theme toggle labels.
+- Updated `base.html`, `auth_base.html`, `scripts/export_static.py` shells to `color-scheme: light dark` with media-specific `theme-color` values.
+- Verified with Playwright at 1440x900 and 390x844 in both OS schemes: 12 routes each 200, zero horizontal overflow, zero sub-44px controls, primary button/ink contrast 5.17:1 light and 8.96:1 dark, faint text 4.59:1 on canvas, More sheet exposes all 12 links, toggle persists across reload, icons/labels stay in sync.
+- Validation: `make lint`, `compileall`, `node --check app/static/js/app.js`, `git diff --check`, `pytest -q` 105 passed, `make demo` all clean.
+
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
 - `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
