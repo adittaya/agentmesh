@@ -195,17 +195,80 @@ button {
   color: var(--accent);
 }
 
-.env-badge {
-  margin-left: auto;
-  padding: 4px 8px;
+/* ── More menus ─────────────────────────────────────────────────────────── */
+.more-menu {
+  position: relative;
+}
+
+.more-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.more-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.more-menu > .more-trigger {
+  padding: 8px 11px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.more-menu > .more-trigger:hover,
+.more-menu[open] > .more-trigger {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.more-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  display: grid;
+  gap: 14px;
+  width: 250px;
+  padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 24px 60px -30px rgba(0, 0, 0, 0.95);
+}
+
+.more-group {
+  display: grid;
+  gap: 2px;
+}
+
+.more-label {
+  margin: 0 0 4px;
   color: var(--faint);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.58rem;
-  letter-spacing: 0.12em;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
 }
+
+.more-panel a {
+  display: block;
+  padding: 9px 10px;
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.more-panel a:hover,
+.more-panel a.active {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
 
 /* ── Layout ────────────────────────────────────────────────────────────── */
 .page {
@@ -364,6 +427,10 @@ h3 {
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+
+.card--narrow {
+  max-width: 640px;
 }
 
 .card-head {
@@ -550,9 +617,10 @@ h3 {
   gap: 12px;
 }
 
-.form-row {
+.form-row,
+.form-grid {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .field {
@@ -939,10 +1007,12 @@ h3 {
   backdrop-filter: blur(20px);
 }
 
-.bottom-nav a {
+.bottom-nav a,
+.bottom-nav summary {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   min-height: 54px;
   padding: 6px 4px;
@@ -950,11 +1020,37 @@ h3 {
   color: var(--faint);
   font-size: 0.64rem;
   font-weight: 650;
+  list-style: none;
 }
 
-.bottom-nav a.active {
+.bottom-nav summary::-webkit-details-marker {
+  display: none;
+}
+
+.bottom-nav a.active,
+.bottom-nav summary.active,
+.bottom-nav .more-sheet[open] > summary {
   background: rgba(255, 255, 255, 0.09);
   color: var(--accent);
+}
+
+.more-sheet {
+  position: relative;
+}
+
+.more-sheet > .more-panel {
+  position: fixed;
+  top: auto;
+  right: 0;
+  bottom: calc(var(--nav-height) + 10px + env(safe-area-inset-bottom));
+  left: 0;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  width: auto;
+  max-height: 60dvh;
+  overflow-y: auto;
+  margin: 0 10px;
+  padding: 16px;
 }
 
 /* ── Toasts ────────────────────────────────────────────────────────────── */
@@ -1050,6 +1146,10 @@ h3 {
   }
 }
 
+.mt-1 {
+  margin-top: 6px;
+}
+
 .mt-2 {
   margin-top: 10px;
 }
@@ -1065,6 +1165,60 @@ h3 {
 .is-copied {
   border-color: rgba(255, 255, 255, 0.5) !important;
   color: var(--accent) !important;
+}
+
+/* ── Shared layout helpers ─────────────────────────────────────────────── */
+.list-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.list-main--grow {
+  flex: 1;
+  min-width: 200px;
+}
+
+.panel--full {
+  width: 100%;
+}
+
+.hint-list {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0 18px;
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.scope-grid {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.inline-note {
+  margin-top: 4px;
+}
+
+.quiet-note {
+  color: var(--faint);
+  font-size: 0.75rem;
 }
 
 /* ── Responsive ────────────────────────────────────────────────────────── */
@@ -1111,7 +1265,8 @@ h3 {
     justify-content: flex-end;
   }
 
-  .form-row.two {
+  .form-row.two,
+  .form-grid {
     grid-template-columns: 1fr 1fr;
   }
 }
@@ -1135,6 +1290,10 @@ h3 {
 
   .copy-field .btn {
     width: 100%;
+  }
+
+  .more-sheet > .more-panel {
+    grid-template-columns: 1fr;
   }
 }
 

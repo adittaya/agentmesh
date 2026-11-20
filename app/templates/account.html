@@ -4,18 +4,14 @@
 
 {% block content %}
 <div class="page-head">
-  <h1>Account management</h1>
-  <p class="sub">Update the owner password or sign out. Provider connections and tool permissions are managed in <a href="/connections">Connections</a>.</p>
+  <h1>Account</h1>
+  <p class="sub">Change your password or sign out.</p>
 </div>
 
-<section class="card" style="max-width:640px;">
-  <div class="card-head">
-    <h2>{{ account_user.email }}</h2>
-  </div>
+<section class="card card--narrow">
+  <div class="card-head"><h2>{{ account_user.email }}</h2></div>
   <div class="card-body">
-    <p class="hint">Signed in as <strong>{{ account_user.email }}</strong>. Last login: {{ account_user.last_login_at or 'this session' }}.</p>
-    <p class="hint mt-1"><a href="/connections">Manage provider connections and tool permissions →</a></p>
-    <form method="post" action="/account/password" class="form mt-3">
+    <form method="post" action="/account/password" class="form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
         <label for="new_password">New password</label>
@@ -25,9 +21,10 @@
         <label for="confirm_password">Confirm password</label>
         <input id="confirm_password" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
       </div>
-      <button type="submit" class="btn btn-primary">Update password</button>
+      <button type="submit" class="btn btn-primary">Change password</button>
     </form>
-    <form method="post" action="/logout" class="form mt-3">
+    <hr class="divider">
+    <form method="post" action="/logout">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit" class="btn btn-ghost">Sign out</button>
     </form>

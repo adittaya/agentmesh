@@ -83,6 +83,17 @@
     }
   });
 
+  // Menus close when you tap elsewhere or press Escape.
+  const menus = document.querySelectorAll("[data-menu]");
+  document.addEventListener("click", (event) => {
+    menus.forEach((menu) => {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") menus.forEach((menu) => { menu.open = false; });
+  });
+
   // "Full access" is mutually exclusive with granular capability scopes.
   document.addEventListener("change", (event) => {
     const input = event.target;
@@ -104,7 +115,7 @@
       const file = input.files && input.files[0];
       const label = input.closest(".file-drop")?.querySelector(".file-name");
       if (label) {
-        label.textContent = file ? file.name : "Tap to choose a file";
+        label.textContent = file ? file.name : "Choose a file";
       }
     });
   });

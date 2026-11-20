@@ -1,13 +1,8 @@
-<div class="status-row">
+<div class="status-line">
   <span class="status-dot {% if bridge_online %}status-active{% else %}status-error{% endif %}"></span>
   <div>
-    <strong>{% if bridge_online %}Node bridge online{% else %}Node bridge offline{% endif %}</strong>
-    <small>
-      {% if bridge_online %}
-        {{ bridge_health.version|default("1.0.0") }}{% if bridge_mock %} · mock mode{% endif %}
-      {% else %}
-        Check the bridge process
-      {% endif %}
-    </small>
+    <strong>{% if bridge_online %}Everything is running{% else %}The bridge is offline{% endif %}</strong>
+    {% if bridge_online and bridge_mock %}<small class="quiet-note">Test mode</small>{% endif %}
+    {% if not bridge_online %}<small class="quiet-note">Check the bridge process.</small>{% endif %}
   </div>
 </div>

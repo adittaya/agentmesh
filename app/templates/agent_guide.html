@@ -1,91 +1,61 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Agent guide · AgentMesh{% endblock %}
+{% block title %}Agent setup · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <h1>Connect an agent</h1>
-  <p class="sub">Point the agent at a tokenized AgentMesh manifest URL to discover authorized tools and run work. Provider credentials remain managed by AgentMesh on the server side.</p>
+  <h1>Set up an agent</h1>
+  <p class="sub">Copy the link below into your agent. It will find the tools it can use.</p>
 </div>
 
 {% set active = keys|selectattr("mcp_url")|first %}
 
 <section class="card" aria-label="MCP connection">
-  <div class="card-head">
-    <div>
-      <h2>MCP manifest</h2>
-      <p>The URL ends in /agent.md</p>
-    </div>
-    {% if active %}<span class="badge badge-active">ready</span>{% else %}<span class="badge">needs key</span>{% endif %}
-  </div>
+  <div class="card-head"><div><h2>Connection link</h2><p>Use this in your agent</p></div></div>
   <div class="card-body">
     {% if active %}
-    <div class="field">
-      <span class="field-label">Manifest URL</span>
-      <div class="copy-field">
-        <code>{{ active.mcp_url }}</code>
-        <button type="button" class="btn btn-sm" data-copy="{{ active.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
-      </div>
+    <div class="copy-field">
+      <code>{{ active.mcp_url }}</code>
+      <button type="button" class="btn btn-sm" data-copy="{{ active.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
     </div>
-    <div class="list-actions mt-2">
-      <a class="btn btn-sm" href="{{ active.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open manifest</a>
+    <div class="list-actions mt-3">
+      <a class="btn btn-sm" href="{{ active.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open connection</a>
       <a class="btn btn-sm btn-ghost" href="/mcp">Manage connections</a>
     </div>
-    <p class="hint mt-2">Anyone with this URL can call the API until the key expires or is revoked.</p>
+    <p class="hint mt-2">Anyone with this link can use it until the key expires or is revoked.</p>
     {% else %}
-    <p class="hint">No active key is available yet. <a href="/keys">Generate a key</a> to get a tokenized manifest URL.</p>
+    <p class="hint">No key yet. <a href="/keys">Create one</a> to get a connection link.</p>
     {% endif %}
-
-    <p class="field-label mt-2">Base URL</p>
-    <div class="copy-field">
-      <code>{{ base_url }}</code>
-      <button type="button" class="btn btn-sm" data-copy="{{ base_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
-    </div>
   </div>
 </section>
 
-<section class="card" aria-label="Quickstart">
-  <div class="card-head">
-    <div>
-      <h2>Quickstart</h2>
-      <p>List the fleet with a generated key</p>
-    </div>
-  </div>
-  <div class="card-body">
-    <pre class="code-block">curl -s "{{ base_url }}/api/v1/sandboxes" \
-  -H "Authorization: Bearer YOUR_KEY"</pre>
-    <p class="hint mt-2">A non-zero command exit is still HTTP 200. Inspect <code class="mono">exit_code</code>, <code class="mono">stdout</code>, and <code class="mono">stderr</code> before reporting success.</p>
-  </div>
-</section>
-
-<section class="card" aria-label="Full agent prompt">
-  <div class="card-head">
-    <div>
-      <h2>Full agent prompt</h2>
-      <p>Paste into a new agent session</p>
-    </div>
+<section class="card">
+  <div class="card-head"><div><h2>Ready-made instructions</h2><p>Paste into a new agent session</p></div>
     <button type="button" class="btn btn-sm" data-copy="{{ agent_prompt }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
   </div>
   <div class="card-body">
     <pre class="code-block large">{{ agent_prompt }}</pre>
-    <p class="hint mt-2">This prompt embeds a live access token. Treat the copied text as a secret.</p>
+    <p class="hint mt-2">This text contains a live key. Treat it like a password.</p>
   </div>
 </section>
 
-<section class="card" aria-label="Machine-readable docs">
-  <div class="card-head">
-    <div>
-      <h2>Machine-readable docs</h2>
-      <p>Give the agent the full contract</p>
+<section class="card">
+  <details class="panel panel--full">
+    <summary>{{ icon('terminal', 'icon icon-sm') }} More for agents</summary>
+    <div class="details-body">
+      <div class="list-actions">
+        <a class="btn btn-sm" href="/agent.md" target="_blank" rel="noreferrer">{{ icon("file", "icon icon-sm") }} agent.md</a>
+        <a class="btn btn-sm btn-ghost" href="/docs" target="_blank" rel="noreferrer">{{ icon("code", "icon icon-sm") }} API docs</a>
+        <a class="btn btn-sm btn-ghost" href="/developer">{{ icon("terminal", "icon icon-sm") }} Developer tools</a>
+      </div>
+      <div class="field mt-3">
+        <span class="field-label">Command-line example</span>
+        <pre class="code-block">curl -s "{{ base_url }}/api/v1/sandboxes" \
+  -H "Authorization: Bearer YOUR_KEY"</pre>
+        <p class="hint mt-2">A command can report an error even when the web request succeeds. Check the result before saying it worked.</p>
+      </div>
     </div>
-  </div>
-  <div class="card-body">
-    <div class="list-actions">
-      <a class="btn btn-sm" href="/agent.md" target="_blank" rel="noreferrer">{{ icon("file", "icon icon-sm") }} agent.md</a>
-      <a class="btn btn-sm btn-ghost" href="/docs" target="_blank" rel="noreferrer">{{ icon("code", "icon icon-sm") }} OpenAPI</a>
-      <a class="btn btn-sm btn-ghost" href="/mcp">{{ icon("terminal", "icon icon-sm") }} MCP URL</a>
-    </div>
-  </div>
+  </details>
 </section>
 {% endblock %}

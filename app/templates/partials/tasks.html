@@ -1,10 +1,9 @@
 {% from "macros/icons.html" import icon %}
 <div class="card-head">
   <div>
-    <h2>Execution stream</h2>
-    <p>Live tasks and recent activity</p>
+    <h2>Activity</h2>
+    <p>Recent work</p>
   </div>
-  <span class="badge">{{ active_tasks|length }} live</span>
 </div>
 
 <div class="card-body">
@@ -28,7 +27,7 @@
   {% endif %}
 
   {% if recent_tasks %}
-  <p class="field-label {% if active_tasks %}mt-2{% endif %}">Recently completed</p>
+  <p class="field-label {% if active_tasks %}mt-2{% endif %}">Recently finished</p>
   <div>
     {% for task in recent_tasks[:6] %}
     <div class="task-row">
@@ -50,8 +49,8 @@
   {% if not active_tasks and not recent_tasks %}
   <div class="empty">
     {{ icon("activity", "icon") }}
-    <strong>No executions yet</strong>
-    <p>Run a command from your agent and it will appear here while the sandbox is working.</p>
+    <strong>No activity yet</strong>
+    <p>Work your agents do will show up here.</p>
   </div>
   {% endif %}
 </div>

@@ -1,6 +1,6 @@
 {% extends "auth_base.html" %}
 
-{% block title %}{% if mode == 'signup' %}Create owner account{% else %}Sign in{% endif %} · AgentMesh{% endblock %}
+{% block title %}{% if mode == 'signup' %}Create account{% else %}Sign in{% endif %} · AgentMesh{% endblock %}
 
 {% block auth_content %}
 <section class="auth-card">
@@ -8,17 +8,17 @@
     <span class="auth-icon" aria-hidden="true">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z"/><path d="m9.5 12 1.8 1.8 3.7-4"/></svg>
     </span>
-    <h1>{% if mode == 'signup' %}Create your owner account{% else %}Welcome back{% endif %}</h1>
-    <p class="sub">{% if mode == 'signup' %}Set up the single owner account for this AgentMesh deployment.{% else %}Sign in to manage connections, credentials and tool access.{% endif %}</p>
+    <h1>{% if mode == 'signup' %}Create your account{% else %}Welcome back{% endif %}</h1>
+    <p class="sub">{% if mode == 'signup' %}A one-time setup. You'll be the only admin.{% else %}Sign in to manage your connections.{% endif %}</p>
   </div>
 
   <div class="auth-card-body">
     {% if mode == 'signup' %}
-    <p class="hint" id="signup-hint">Only one owner account can exist. Sign-up closes automatically after this step.</p>
+    <p class="hint" id="signup-hint">Only one account can be created here. After this, sign in with the same email.</p>
     <form method="post" action="/signup" class="form mt-3" aria-describedby="signup-hint">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
-        <label for="email">Owner email</label>
+        <label for="email">Email</label>
         <input id="email" name="email" type="email" class="input" placeholder="you@example.com" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" autofocus required>
       </div>
       <div class="field">
@@ -39,14 +39,14 @@
           </button>
         </div>
       </div>
-      <button type="submit" class="btn btn-primary auth-submit">Create owner account</button>
+      <button type="submit" class="btn btn-primary auth-submit">Create account</button>
     </form>
     <p class="auth-switch">Already set up? <a href="/login">Sign in</a></p>
     {% else %}
     <form method="post" action="/login" class="form mt-3">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
-        <label for="email">Owner email</label>
+        <label for="email">Email</label>
         <input id="email" name="email" type="email" class="input" placeholder="you@example.com" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" autofocus required>
       </div>
       <div class="field">
@@ -60,10 +60,8 @@
       </div>
       <button type="submit" class="btn btn-primary auth-submit">Sign in</button>
     </form>
-    <p class="auth-switch">Use the owner email created during first-time setup.</p>
+    <p class="auth-switch">Use the email you created during setup.</p>
     {% endif %}
   </div>
 </section>
-
-<p class="auth-note">Provider credentials are added later in Connections and stored encrypted — never in <code>.env</code>.</p>
 {% endblock %}

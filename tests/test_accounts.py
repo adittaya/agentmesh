@@ -311,7 +311,7 @@ def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:
     assert "data-password-toggle" in signup.text
     assert 'class="desktop-nav"' not in signup.text
     assert 'class="bottom-nav"' not in signup.text
-    assert "Create your owner account" in signup.text
+    assert "Create your account" in signup.text
 
     token = _csrf(client, "/signup")
     created = client.post(

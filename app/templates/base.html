@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
-  <meta name="description" content="AgentMesh — a unified MCP bridge platform for AI agents, integrations, cloud compute, and automation.">
+  <meta name="description" content="AgentMesh — manage accounts, integrations and agent connections in one place.">
   <title>{% block title %}AgentMesh{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/css/app.css">
@@ -14,30 +14,31 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
+  {% set secondary = current_page in ['guide', 'mcp', 'keys', 'developer', 'security', 'account'] %}
+
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgentMesh home">
       <span class="brand-mark" aria-hidden="true">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7"/><path d="M8.3 13l7.4 4"/><path d="M18 8.5v7"/></svg>
       </span>
-      <span class="brand-copy">
-        <strong>AgentMesh</strong>
-        <small>Connect Agents. Unlock Everything.</small>
-      </span>
+      <span class="brand-copy"><strong>AgentMesh</strong></span>
     </a>
 
-    <nav class="desktop-nav" aria-label="Primary">
+    <nav class="desktop-nav" aria-label="Main">
       <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}">Overview</a>
-      <a href="/connections" class="{% if current_page == 'connections' %}active{% endif %}">Connections</a>
-      <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}">Registry</a>
+      <a href="/connections" class="{% if current_page == 'connections' %}active{% endif %}">Accounts</a>
+      <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}">Integrations</a>
       <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}">Colab</a>
-      <a href="/developer" class="{% if current_page == 'developer' %}active{% endif %}">Developer</a>
-      <a href="/security" class="{% if current_page == 'security' %}active{% endif %}">Security</a>
-      <a href="/mcp" class="{% if current_page == 'mcp' %}active{% endif %}">MCP URL</a>
-      <a href="/keys" class="{% if current_page == 'keys' %}active{% endif %}">Keys</a>
       <a href="/files" class="{% if current_page == 'files' %}active{% endif %}">Files</a>
-      <a href="/account" class="{% if current_page == 'account' %}active{% endif %}">Account</a>
-    </nav>
 
+      <details class="more-menu" data-menu>
+        <summary class="more-trigger" aria-label="More pages">
+          More
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="more-panel">{% include "partials/more_links.html" %}</div>
+      </details>
+    </nav>
   </header>
 
   {% if flashes %}
@@ -53,32 +54,35 @@
   </main>
 
   <footer class="footer">
-    <span>AgentMesh</span>
+    <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
     <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a>
-    <a href="/docs" target="_blank" rel="noreferrer">API</a>
   </footer>
 
-  <nav class="bottom-nav" aria-label="Mobile primary">
+  <nav class="bottom-nav" aria-label="Main">
     <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg>
       <span>Home</span>
     </a>
     <a href="/connections" class="{% if current_page == 'connections' %}active{% endif %}">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="18" cy="18" r="2"/><path d="M8 11l8-4M8 13l8 4M18 8v8"/></svg>
-      <span>Connect</span>
+      <span>Accounts</span>
     </a>
     <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}">
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5M8 17h3"/></svg>
       <span>Colab</span>
     </a>
-    <a href="/developer" class="{% if current_page == 'developer' %}active{% endif %}">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg>
-      <span>Dev</span>
+    <a href="/files" class="{% if current_page == 'files' %}active{% endif %}">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>
+      <span>Files</span>
     </a>
-    <a href="/security" class="{% if current_page == 'security' %}active{% endif %}">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z"/><path d="m9.5 12 1.8 1.8 3.7-4"/></svg>
-      <span>Security</span>
-    </a>
+
+    <details class="more-sheet" data-menu>
+      <summary class="more-trigger {% if secondary %}active{% endif %}" aria-label="More pages">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+        <span>More</span>
+      </summary>
+      <div class="more-panel">{% include "partials/more_links.html" %}</div>
+    </details>
   </nav>
 
   <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>

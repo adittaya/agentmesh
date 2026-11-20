@@ -1,18 +1,24 @@
 {% extends "base.html" %}
 
-{% block title %}Provider connections · AgentMesh{% endblock %}
+{% block title %}Connected accounts · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <h1>Provider accounts &amp; tool access</h1>
-  <p class="sub">Connect multiple Google Colab and GitHub accounts here. Credentials are encrypted in the database and the active connection is used by the public MCP endpoints. No provider secrets belong in <code>.env</code>.</p>
+  <h1>Connected accounts</h1>
+  <p class="sub">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are stored securely.</p>
 </div>
 
 <section class="card">
-  <div class="card-head"><div><h2>Google OAuth application</h2><p>Used for every “Connect Google Colab” account</p></div></div>
+  <div class="card-head"><div><h2>Google sign-in</h2><p>Used to connect Google Colab</p></div></div>
   <div class="card-body">
-    <p class="hint">Create a <strong>Web application</strong> OAuth client in Google Cloud, enable the Colab API, and add this exact redirect URI to the client:</p>
-    <p class="mono hint mt-1">{{ oauth_config.redirect_uri }}</p>
+    <details class="panel">
+      <summary>Setup instructions</summary>
+      <div class="details-body">
+        <p class="hint">Create a Web application in Google Cloud, turn on the Colab API, and add this address to your app:</p>
+        <div class="copy-field"><code>{{ oauth_config.redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ oauth_config.redirect_uri }}">Copy</button></div>
+      </div>
+    </details>
+
     <form method="post" action="/dashboard/oauth/config" class="form mt-3">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid">
@@ -25,46 +31,51 @@
           <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}">
         </div>
         <div class="field">
-          <label for="redirect_uri">Redirect URI</label>
+          <label for="redirect_uri">Redirect address</label>
           <input id="redirect_uri" name="redirect_uri" class="input mono" value="{{ oauth_config.redirect_uri }}" required>
         </div>
         <div class="field">
-          <label for="scopes">Scopes</label>
+          <label for="scopes">Permissions</label>
           <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
         </div>
       </div>
-      <p class="hint mt-1">Leave the client secret blank to keep the existing encrypted secret only if your browser retains it; otherwise paste the current secret again.</p>
-      <button type="submit" class="btn btn-primary mt-2">Save Google OAuth settings</button>
+      <p class="hint mt-1">Leave the secret as <code>***configured***</code> to keep the one you already saved.</p>
+      <button type="submit" class="btn btn-primary mt-2">Save Google settings</button>
     </form>
-    <p class="mt-3"><a href="/auth/google/start" class="btn">Connect Google Colab account</a></p>
+
+    <div class="list-actions mt-3">
+      <a href="/auth/google/start" class="btn btn-primary">Connect Google account</a>
+    </div>
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>Google Colab connections</h2><p>{{ google_connections|length }} configured</p></div></div>
+  <div class="card-head"><div><h2>Google accounts</h2><p>{{ google_connections|length }} saved</p></div></div>
   <div class="list">
     {% for item in google_connections %}
     <article class="list-item">
       <div class="list-main">
-        <strong>{{ item.label or item.account or 'Google account' }}</strong>
-        <code>{{ item.account or 'pending profile' }}</code>
-        <div class="list-meta">
-          <span>{{ 'active' if item.is_active else 'standby' }}</span>
-          <span>{{ item.status }}</span>
-          {% if item.expires_at %}<span>expires {{ item.expires_at }}</span>{% endif %}
+        <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+        <div>
+          <strong>{{ item.label or item.account or 'Google account' }}</strong>
+          <code>{{ item.account or 'Waiting for Google' }}</code>
+          <div class="list-meta">
+            <span>{% if item.is_active %}In use{% else %}Saved{% endif %}</span>
+            {% if item.expires_at %}<span>expires {{ item.expires_at }}</span>{% endif %}
+          </div>
         </div>
       </div>
       <div class="list-actions">
         {% if not item.is_active %}
         <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm">Make active</button>
+          <button type="submit" class="btn btn-sm">Use this</button>
         </form>
         {% endif %}
         <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
-          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Disable' if item.is_enabled else 'Enable' }}</button>
+          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
         </form>
         <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -73,43 +84,51 @@
       </div>
     </article>
     {% else %}
-    <p class="hint card-body">No Google accounts connected yet.</p>
+    <div class="empty"><strong>No Google accounts yet</strong><p>Connect one above to use Colab through AgentMesh.</p></div>
     {% endfor %}
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>GitHub token connections</h2><p>{{ github_connections|length }} configured</p></div></div>
+  <div class="card-head"><div><h2>GitHub accounts</h2><p>{{ github_connections|length }} saved</p></div></div>
   <div class="card-body">
-    <p class="hint">Add a token with the GitHub MCP permissions you want AgentMesh to use. Each token is encrypted and can be made active independently.</p>
-    <form method="post" action="/dashboard/connections/github" class="form mt-2">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="form-grid">
-        <div class="field"><label for="gh_label">Label</label><input id="gh_label" name="label" class="input" placeholder="Personal GitHub"></div>
-        <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required></div>
+    <details class="panel">
+      <summary>Add a GitHub account</summary>
+      <div class="details-body">
+        <form method="post" action="/dashboard/connections/github" class="form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="form-grid">
+            <div class="field"><label for="gh_label">Name</label><input id="gh_label" name="label" class="input" placeholder="My GitHub"></div>
+            <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required></div>
+          </div>
+          <p class="hint mt-1">Only the permissions you choose for this token are available to your agents.</p>
+          <button type="submit" class="btn btn-primary mt-2">Add GitHub account</button>
+        </form>
       </div>
-      <button type="submit" class="btn btn-primary mt-2">Add GitHub connection</button>
-    </form>
+    </details>
   </div>
   <div class="list">
     {% for item in github_connections %}
     <article class="list-item">
       <div class="list-main">
-        <strong>{{ item.label }}</strong>
-        <code>{{ item.account or 'token not verified' }}</code>
-        <div class="list-meta"><span>{{ 'active' if item.is_active else 'standby' }}</span><span>{{ item.status }}</span></div>
+        <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+        <div>
+          <strong>{{ item.label }}</strong>
+          <code>{{ item.account or 'Not verified yet' }}</code>
+          <div class="list-meta"><span>{% if item.is_active %}In use{% else %}Saved{% endif %}</span></div>
+        </div>
       </div>
       <div class="list-actions">
         {% if not item.is_active %}
         <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm">Make active</button>
+          <button type="submit" class="btn btn-sm">Use this</button>
         </form>
         {% endif %}
         <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
-          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Disable' if item.is_enabled else 'Enable' }}</button>
+          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
         </form>
         <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -118,36 +137,32 @@
       </div>
     </article>
     {% else %}
-    <p class="hint card-body">No GitHub connections configured yet.</p>
+    <div class="empty"><strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p></div>
     {% endfor %}
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>MCP tool access</h2><p>Every available tool is enabled by default</p></div></div>
+  <div class="card-head"><div><h2>Tool access</h2><p>Choose what your agents can do</p></div></div>
   <form method="post" action="/dashboard/tools/permissions" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% for integration in integrations %}
     <details class="panel" {% if loop.first %}open{% endif %}>
-      <summary>{{ integration.name }} <span class="hint">({{ integration.key }})</span></summary>
+      <summary>{{ integration.name }}</summary>
       <div class="details-body">
         {% for tool in integration.tools %}
-        <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;">
+        <label class="check-row">
           <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
-          <span><code>{{ tool.name }}</code> — {{ tool.description }}</span>
+          <span><code>{{ tool.name }}</code><span class="quiet-note">{{ tool.description }}</span></span>
         </label>
         {% else %}
-        <p class="hint">No tools registered for this integration.</p>
+        <p class="hint">No tools available for this service yet.</p>
         {% endfor %}
       </div>
     </details>
     {% endfor %}
     <button type="submit" class="btn btn-primary mt-3">Save tool access</button>
+    <p class="hint mt-2">Need to turn off a whole service? <a href="/integrations">Manage integrations →</a></p>
   </form>
-</section>
-
-<section class="card">
-  <div class="card-head"><div><h2>Integration master switches</h2><p>Provider connections work only while the integration is enabled</p></div></div>
-  <div class="card-body"><p class="hint"><a href="/integrations">Open MCP Connections →</a> to enable or disable each integration globally.</p></div>
 </section>
 {% endblock %}

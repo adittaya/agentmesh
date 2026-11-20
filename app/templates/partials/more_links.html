@@ -1,0 +1,23 @@
+{# Shared links for the desktop "More" menu and the mobile "More" sheet. #}
+{% macro nav_link(href, label, key) -%}
+<a href="{{ href }}" class="{% if current_page == key %}active{% endif %}">{{ label }}</a>
+{%- endmacro %}
+
+<div class="more-group">
+  <p class="more-label">Workspace</p>
+  {{ nav_link('/', 'Overview', 'dashboard') }}
+  {{ nav_link('/connections', 'Connected accounts', 'connections') }}
+  {{ nav_link('/integrations', 'Integrations', 'integrations') }}
+  {{ nav_link('/colab', 'Colab', 'colab') }}
+  {{ nav_link('/files', 'Files', 'files') }}
+</div>
+
+<div class="more-group">
+  <p class="more-label">Advanced</p>
+  {{ nav_link('/agent-guide', 'Agent setup', 'guide') }}
+  {{ nav_link('/mcp', 'Agent connections', 'mcp') }}
+  {{ nav_link('/keys', 'Access keys', 'keys') }}
+  {{ nav_link('/developer', 'Developer tools', 'developer') }}
+  {{ nav_link('/security', 'Security', 'security') }}
+  {{ nav_link('/account', 'Account', 'account') }}
+</div>

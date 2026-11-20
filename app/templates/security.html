@@ -1,28 +1,16 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Security &amp; Permissions · AgentMesh{% endblock %}
+{% block title %}Security · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <h1>Security &amp; permissions</h1>
-  <p class="sub">Manage website-based access, connection capabilities, revocation, and integration permissions. AgentMesh enforces backend authorization and keeps provider secrets server-side.</p>
+  <h1>Security</h1>
+  <p class="sub">See what has access and remove it anytime.</p>
 </div>
 
 <section class="card">
-  <div class="card-head"><div><h2>Backend authorization model</h2><p>Client auth vs server-managed authorization</p></div></div>
-  <div class="card-body">
-    <ul class="hint" style="margin:0 0 0 18px; display:grid; gap:6px;">
-      <li>MCP clients connect using AgentMesh-managed capability URLs/tokens issued from the website; provider API keys and OAuth client credentials for downstream services are not required in the client.</li>
-      <li>Downstream credentials (for example CodeSandbox, Google/Colab, GitHub) are stored encrypted server-side and used only by AgentMesh backends when authorized.</li>
-      <li>Access can be revoked immediately by revoking capabilities/keys or disabling integrations. Permission checks and isolation controls are applied to sensitive operations.</li>
-      <li>Never expose refresh tokens, cloud credentials, or internal secrets to MCP clients or public responses.</li>
-    </ul>
-  </div>
-</section>
-
-<section class="card">
-  <div class="card-head"><div><h2>Connection capabilities</h2><p>Revoke access immediately</p></div></div>
+  <div class="card-head"><div><h2>Keys with access</h2><p>Revoke a key to cut access immediately</p></div></div>
   <div class="list">
     {% for row in keys %}
     <article class="list-item">
@@ -31,27 +19,30 @@
         <div>
           <strong>{{ row.record.name }}</strong>
           <code>{{ row.record.prefix }}…</code>
-          <div class="list-meta"><span>{{ row.status }}</span><span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span></div>
+          <div class="list-meta">
+            <span>{{ row.status }}</span>
+            <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
+          </div>
         </div>
       </div>
       <div class="list-actions">
         {% if row.status == 'active' %}
-        <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any connection using it will stop working.">
+        <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any agent using it will stop working.">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
         </form>
         {% endif %}
-        <a class="btn btn-sm btn-ghost" href="/keys">Manage</a>
+        <a class="btn btn-sm btn-ghost" href="/keys">Details</a>
       </div>
     </article>
     {% else %}
-    <div class="empty"><strong>No capabilities yet</strong><p>Create a website-managed connection capability from the Keys or MCP page.</p></div>
+    <div class="empty"><strong>No keys yet</strong><p>Create one from <a href="/keys">Access keys</a>.</p></div>
     {% endfor %}
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>Integration permissions</h2><p>Enable/disable authorized integrations</p></div></div>
+  <div class="card-head"><div><h2>Services</h2><p>Turn a service off to block all its tools</p></div></div>
   <div class="list">
     {% for item in integrations %}
     <article class="list-item">
@@ -59,13 +50,14 @@
         <span class="status-dot {% if item.enabled %}status-active{% else %}status-error{% endif %}"></span>
         <div>
           <strong>{{ item.name }}</strong>
-          <code>{{ item.key }}</code>
-          <div class="list-meta"><span>{{ 'enabled' if item.enabled else 'disabled' }}</span><span>{{ item.status }}</span></div>
+          <div class="list-meta"><span>{{ 'On' if item.enabled else 'Off' }}</span></div>
         </div>
       </div>
-      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/integrations">Configure</a></div>
+      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/integrations">Manage</a></div>
     </article>
     {% endfor %}
   </div>
 </section>
+
+<p class="hint mt-3">Agents only connect with keys from this website. Provider credentials stay on the server and are never sent to an agent.</p>
 {% endblock %}

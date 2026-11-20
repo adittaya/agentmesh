@@ -644,7 +644,7 @@ def test_files_page_renders_upload_controls(client: TestClient) -> None:
 
     keys_page = client.get("/keys")
     assert keys_page.status_code == 200
-    assert "Generate key" in keys_page.text
+    assert "Create key" in keys_page.text
 
     mcp_page = client.get("/mcp")
     assert mcp_page.status_code == 200

@@ -1,72 +1,58 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Dashboard · AgentMesh{% endblock %}
+{% block title %}Overview · AgentMesh{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <h1>AgentMesh Control Plane</h1>
-  <p class="sub">Manage website-authorized connections, sandbox compute, MCP manifests, and artifact links from a unified control plane.</p>
+  <h1>Overview</h1>
+  <p class="sub">Everything you need to run your agents, in one place.</p>
 </div>
 
-<section class="stat-grid" aria-label="Platform summary">
+<section class="stat-grid" aria-label="Summary">
   <div class="stat">
-    <span>Sandbox profiles</span>
+    <span>Workspaces</span>
     <strong>{{ counts.total }}</strong>
-    <small>{{ counts.active }} active · {{ counts.sleeping }} sleeping</small>
+    <small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small>
   </div>
   <div class="stat">
     <span>Integrations</span>
     <strong>{{ integration_enabled_count|default(0) }}</strong>
-    <small>{{ integration_configured_count|default(0) }} configured · {{ integration_issue_count|default(0) }} need attention</small>
+    <small>{{ integration_configured_count|default(0) }} ready · {{ integration_issue_count|default(0) }} need attention</small>
   </div>
   <div class="stat">
-    <span>Live tasks</span>
+    <span>Running</span>
     <strong>{{ active_tasks|length }}</strong>
-    <small>executions in flight</small>
+    <small>tasks in progress</small>
   </div>
   <div class="stat">
     <span>Files</span>
     <strong>{{ file_count }}</strong>
-    <small>{{ storage_bytes|filesizeformat }} · {{ file_ttl_days }}d default retention</small>
+    <small>{{ storage_bytes|filesizeformat }} stored</small>
   </div>
 </section>
 
 <section class="quick-grid" aria-label="Quick actions">
   <a class="quick" href="/connections">
     {{ icon("server") }}
-    <span><strong>MCP connections</strong><small>Accounts, credentials &amp; tool access</small></span>
+    <span><strong>Connect accounts</strong><small>Google &amp; GitHub</small></span>
   </a>
-  <a class="quick" href="/colab">
-    {{ icon("code") }}
-    <span><strong>Colab GPU console</strong><small>Runtime &amp; execution tools</small></span>
-  </a>
-  <a class="quick" href="/developer">
+  <a class="quick" href="/agent-guide">
     {{ icon("terminal") }}
-    <span><strong>Developer console</strong><small>Endpoints, tools, diagnostics</small></span>
-  </a>
-  <a class="quick" href="/security">
-    {{ icon("shield") }}
-    <span><strong>Security</strong><small>Permissions &amp; revocation</small></span>
-  </a>
-  <a class="quick" href="/mcp">
-    {{ icon("link") }}
-    <span><strong>MCP URL</strong><small>Website-managed capability</small></span>
+    <span><strong>Set up an agent</strong><small>Copy one link</small></span>
   </a>
   <a class="quick" href="/files">
     {{ icon("cloud-upload") }}
-    <span><strong>Files</strong><small>Artifacts &amp; links</small></span>
+    <span><strong>Share a file</strong><small>Upload &amp; get a link</small></span>
+  </a>
+  <a class="quick" href="/security">
+    {{ icon("shield") }}
+    <span><strong>Security</strong><small>Review access</small></span>
   </a>
 </section>
 
-<section class="card" aria-label="System status">
-  <div class="card-head">
-    <div>
-      <h2>System</h2>
-      <p>Bridge and runtime health</p>
-    </div>
-    <span class="badge">{% if bridge_online %}live{% else %}degraded{% endif %}</span>
-  </div>
+<section class="card" aria-label="Status">
+  <div class="card-head"><div><h2>Status</h2><p>Is everything running?</p></div></div>
   <div class="card-body" data-poll-url="/dashboard/partials/system-status" data-poll-interval="20000">
     {% include "partials/system_status.html" %}
   </div>
@@ -75,11 +61,11 @@
 {% if counts.error %}
 <div class="card card-danger">
   <div class="card-body">
-    <div class="status-row">
+    <div class="status-line">
       <span class="status-dot status-error"></span>
       <div>
-        <strong>{{ counts.error }} sandbox{% if counts.error != 1 %}es{% endif %} need attention</strong>
-        <small>Refresh status or re-enter the CodeSandbox token below.</small>
+        <strong>{{ counts.error }} workspace{% if counts.error != 1 %}s{% endif %} need attention</strong>
+        <small class="quiet-note">Check the details below.</small>
       </div>
     </div>
   </div>
@@ -87,26 +73,20 @@
 {% endif %}
 
 <section class="card" id="sandboxes">
-  <div class="card-head">
-    <div>
-      <h2>Sandbox connections</h2>
-      <p>Connected CodeSandbox runtimes currently available as AgentMesh execution targets</p>
-    </div>
-    <span class="badge">{{ profiles|length }}</span>
-  </div>
+  <div class="card-head"><div><h2>Workspaces</h2><p>Where your agents run</p></div></div>
 
   <div class="card-body">
     <details class="panel">
-      <summary>{{ icon("plus", "icon icon-sm") }} Add a sandbox</summary>
+      <summary>{{ icon("plus", "icon icon-sm") }} Add a workspace</summary>
       <div class="details-body">
         <form method="post" action="/dashboard/sandbox" class="form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <div class="field">
-            <label for="add-name">Display name</label>
+            <label for="add-name">Name</label>
             <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
           </div>
           <div class="field">
-            <label for="add-tier">Machine size</label>
+            <label for="add-tier">Size</label>
             <select id="add-tier" name="vm_tier" class="input">
               <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
               <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
@@ -116,14 +96,13 @@
               <option value="Large">Large — 32 CPU / 64 GiB RAM</option>
               <option value="XLarge">XLarge — 64 CPU / 128 GiB RAM</option>
             </select>
-            <p class="hint">CodeSandbox selects the closest available machine for this size.</p>
           </div>
           <div class="field">
-            <label for="add-key">CodeSandbox API token</label>
+            <label for="add-key">API token</label>
             <input id="add-key" name="csb_api_key" class="input mono" type="password" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
-            <p class="hint">Needs all scopes, including <code>sandbox:create</code>. Encrypted at rest and never shown again.</p>
+            <p class="hint">Stored securely and never shown again.</p>
           </div>
-          <button type="submit" class="btn btn-primary">{{ icon("plus", "icon icon-sm") }} Add sandbox</button>
+          <button type="submit" class="btn btn-primary">{{ icon("plus", "icon icon-sm") }} Add workspace</button>
         </form>
       </div>
     </details>
@@ -140,14 +119,13 @@
           <code>{{ profile.csb_sandbox_id }}</code>
           <div class="list-meta">
             <span>{{ profile.status }}</span>
-            <span>added {{ profile.created_at|timeago }}</span>
             {% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}
             {% if active_task_counts.get(profile.id) %}
             <span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>
             {% endif %}
           </div>
           {% if profile.last_error %}
-          <p class="hint text-danger" title="{{ profile.last_error }}">{{ profile.last_error }}</p>
+          <p class="hint text-danger inline-note">{{ profile.last_error }}</p>
           {% endif %}
         </div>
       </div>
@@ -157,35 +135,33 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="icon-btn" title="Refresh status" aria-label="Refresh {{ profile.name }} status">{{ icon("refresh", "icon icon-sm") }}</button>
         </form>
-
         {% if profile.status == 'active' %}
         <form method="post" action="/dashboard/sandbox/{{ profile.id }}/hibernate">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="icon-btn" title="Hibernate sandbox" aria-label="Hibernate {{ profile.name }}">{{ icon("moon", "icon icon-sm") }}</button>
+          <button type="submit" class="icon-btn" title="Put to sleep" aria-label="Put {{ profile.name }} to sleep">{{ icon("moon", "icon icon-sm") }}</button>
         </form>
         {% else %}
         <form method="post" action="/dashboard/sandbox/{{ profile.id }}/resume">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="icon-btn" title="Wake sandbox" aria-label="Wake {{ profile.name }}">{{ icon("sun", "icon icon-sm") }}</button>
+          <button type="submit" class="icon-btn" title="Wake up" aria-label="Wake {{ profile.name }}">{{ icon("sun", "icon icon-sm") }}</button>
         </form>
         {% endif %}
-
         <details class="panel row-menu">
           <summary>{{ icon("edit", "icon icon-sm") }} Manage</summary>
           <div class="details-body">
             <form method="post" action="/dashboard/sandbox/{{ profile.id }}/edit" class="form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <div class="field">
-                <label for="edit-name-{{ profile.id }}">Display name</label>
+                <label for="edit-name-{{ profile.id }}">Name</label>
                 <input id="edit-name-{{ profile.id }}" name="name" class="input" type="text" value="{{ profile.name }}" maxlength="120" required autocomplete="off">
               </div>
               <div class="field">
-                <label for="edit-key-{{ profile.id }}">Replace token (optional)</label>
+                <label for="edit-key-{{ profile.id }}">New token (optional)</label>
                 <input id="edit-key-{{ profile.id }}" name="csb_api_key" class="input mono" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" spellcheck="false">
-                <p class="hint">Replacing the token creates a new sandbox with the machine size below.</p>
+                <p class="hint">Changing the token creates a new workspace with the size below.</p>
               </div>
               <div class="field">
-                <label for="edit-tier-{{ profile.id }}">New sandbox machine size</label>
+                <label for="edit-tier-{{ profile.id }}">Size</label>
                 <select id="edit-tier-{{ profile.id }}" name="vm_tier" class="input">
                   <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
                   <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
@@ -199,9 +175,9 @@
               <button type="submit" class="btn btn-primary btn-sm">{{ icon("check", "icon icon-sm") }} Save changes</button>
             </form>
             <hr class="divider">
-            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/delete" class="form" data-confirm="Delete {{ profile.name }}? The devbox itself is not deleted, but its stored token is.">
+            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/delete" class="form" data-confirm="Delete {{ profile.name }}? The workspace itself stays, but its saved token is removed.">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Delete profile</button>
+              <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Remove</button>
             </form>
           </div>
         </details>
@@ -212,8 +188,8 @@
   {% else %}
   <div class="empty">
     {{ icon("server", "icon") }}
-    <strong>No sandboxes yet</strong>
-    <p>Add a CodeSandbox API token and sandbox ID to give your agents a target.</p>
+    <strong>No workspaces yet</strong>
+    <p>Add a workspace to give your agents somewhere to run.</p>
   </div>
   {% endif %}
 </section>
