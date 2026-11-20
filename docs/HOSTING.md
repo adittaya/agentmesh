@@ -122,3 +122,14 @@ signed Storage URLs, so artifact bytes do not pass through the Render container.
 
 Cloudflare is only the public proxy; Render still runs both processes. There is
 no tunnel and no process running on your laptop.
+
+### Website account schema on Supabase
+
+The app creates missing tables at startup, but the owner table is intentionally
+named `agentmesh_users` (not `users`) because Supabase projects often already
+have a `public.users` table. For an explicit, reviewable schema apply
+[`supabase/migrations/20261120000000_agentmesh_owner_and_connections.sql`](../supabase/migrations/20261120000000_agentmesh_owner_and_connections.sql)
+in the Supabase SQL editor. It creates `agentmesh_users`, `oauth_client_configs`,
+`provider_connections`, and `tool_permissions` with `IF NOT EXISTS`, so it is
+safe to re-run. Verify with the query at the end of that file; `/healthz` should
+then report `"database":"ok"` and the website pages should stop returning 500.
