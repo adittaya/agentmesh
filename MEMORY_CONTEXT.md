@@ -96,6 +96,8 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Cloudflare `_worker.js` is a transparent proxy with no auth layer, so the public paths work through `https://sandbox-commander.pages.dev/...` unchanged.
 - Docs: `AGENT.md` §3.14 (dedicated + universal, curl examples, error codes), endpoint table, tool map, prompt rules; `app/agent_prompt.py` §15; `README.md` feature/layout and test counts.
 - New `tests/test_public_mcp.py` (17 tests) covers registration, no-token access with `CONTROL_API_TOKEN` set, tools/list/initialize, toggle gating, alias, all tool families via mocks, error translation, and toggle-state discovery. Test count now 77.
+- Final validation: `pytest -q` **77 passed**, `make lint` clean, `make e2e` 20/20, `make demo` OK, compileall/node --check/bash -n clean. Commit `fc5f19a` pushed; Render deploy live.
+- Deployment fix: Cloudflare Pages project `sandbox-commander` still proxied to the suspended legacy Render service. Updated its production `BACKEND_ORIGIN` secret to `https://agentmesh-y4mf.onrender.com` (preserved `LEGACY_ORIGINS`) via the Cloudflare API, then re-deployed the Pages worker with `wrangler pages deploy`. Verified `https://sandbox-commander.pages.dev/MCP`, `/Sandbox/MCP` (tools/list and tools/call), `/Collab/MCP` toggle error (`-32001`) and `/healthz` all return 200.
 
 ## Repository Notes
 - Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.
