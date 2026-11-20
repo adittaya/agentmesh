@@ -1,0 +1,271 @@
+"""Tests for public, toggle-gated JSON-RPC MCP endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+
+from app.config import settings
+from app.database import AsyncSessionLocal
+from app.models import Integration
+from app.services.integrations import (
+    ensure_builtin_integrations,
+    get_integration,
+    set_integration_enabled,
+    update_integration_config,
+)
+from tests.conftest import FakeBridge, create_profile
+
+PATHS = (
+    "/Collab/MCP",
+    "/Sandbox/MCP",
+    "/Package/MCP",
+    "/GitHub/MCP",
+    "/UniversalAPI/MCP",
+)
+
+
+def _rpc(name: str | None = None, arguments: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {"jsonrpc": "2.0", "method": "tools/call", "id": 1}
+    if name is not None:
+        body["params"] = {"name": name, "arguments": arguments or {}}
+    body.update(extra)
+    return body
+
+
+async def _enable(key: str, config: dict[str, Any] | None = None) -> None:
+    async with AsyncSessionLocal() as db:
+        assert await get_integration(db, key) is not None
+        await set_integration_enabled(db, key, True)
+        if config:
+            await update_integration_config(db, key, config)
+
+
+async def _reset_integrations() -> None:
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(Integration))
+        await db.commit()
+        await ensure_builtin_integrations(db)
+
+
+@pytest.fixture(autouse=True)
+def reset_integrations(client: TestClient) -> Any:
+    client.portal.call(_reset_integrations)
+    yield
+    client.portal.call(_reset_integrations)
+
+
+def test_public_endpoints_are_registered_and_discoverable(client: TestClient) -> None:
+    for path in PATHS:
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["endpoint"] == path
+        assert data["protocol"] == "jsonrpc-2.0"
+        assert data["methods"] == ["initialize", "tools/list", "tools/call"]
+
+
+def test_public_endpoint_needs_no_bearer_token(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "control_api_token", "production-secret-token")
+    # The regular API is protected when a token is configured.
+    assert client.get("/api/v1/sandboxes").status_code == 401
+    # The friendly MCP endpoint is not, but the integration toggle still applies.
+    response = client.post("/Sandbox/MCP", json=_rpc("sandbox_list"))
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["structuredContent"]["sandboxes"] == []
+
+
+def test_sandbox_tools_execute_through_public_endpoint(
+    client: TestClient, bridge: FakeBridge
+) -> None:
+    client.portal.call(_enable, "codesandbox_compute")
+    profile = create_profile(client)
+
+    listed = client.post("/Sandbox/MCP", json=_rpc("sandbox_list"))
+    assert listed.json()["result"]["structuredContent"]["sandboxes"][0]["id"] == profile["id"]
+
+    run = client.post(
+        "/Sandbox/MCP",
+        json=_rpc("sandbox_run", {"sandbox_id": profile["id"], "command": "echo hi"}),
+    )
+    data = run.json()
+    assert data["result"]["structuredContent"]["stdout"] == "42\n"
+    assert any(call[0] == "run" for call in bridge.calls)
+
+
+def test_tools_list_uses_catalog(client: TestClient) -> None:
+    response = client.post("/Sandbox/MCP", json={"jsonrpc": "2.0", "method": "tools/list", "id": 7})
+    data = response.json()
+    assert data["id"] == 7
+    names = {item["name"] for item in data["result"]["tools"]}
+    assert {"sandbox_list", "sandbox_run", "sandbox_fs_write"} <= names
+
+
+def test_initialize_returns_server_info(client: TestClient) -> None:
+    response = client.post("/Sandbox/MCP", json={"jsonrpc": "2.0", "method": "initialize", "id": 3})
+    assert response.json()["result"]["capabilities"] == {"tools": {}}
+
+
+def test_disabled_integration_is_gated(client: TestClient) -> None:
+    # Colab is disabled by default in the built-in catalog.
+    response = client.post("/Collab/MCP", json=_rpc("colab_list_runtimes"))
+    error = response.json()["error"]
+    assert error["code"] == -32001
+    assert error["data"]["integration"] == "colab_gpu"
+
+
+def test_enabled_but_unconfigured_integration_is_gated(client: TestClient) -> None:
+    client.portal.call(_enable, "github_mcp")
+    response = client.post("/GitHub/MCP", json=_rpc("get_file_contents", {"path": "README.md"}))
+    error = response.json()["error"]
+    assert error["code"] == -32002
+    assert error["data"]["integration"] == "github_mcp"
+
+
+def test_invalid_jsonrpc_requests(client: TestClient) -> None:
+    unknown = client.post("/Sandbox/MCP", json=_rpc("no_such_tool"))
+    assert unknown.json()["error"]["code"] == -32601
+
+    missing_arg = client.post("/Sandbox/MCP", json=_rpc("sandbox_run", {}))
+    assert missing_arg.json()["error"]["code"] == -32602
+
+    bad_version = client.post(
+        "/Sandbox/MCP", json={"jsonrpc": "1.0", "method": "tools/list", "id": 1}
+    )
+    assert bad_version.json()["error"]["code"] == -32600
+
+    bad_method = client.post(
+        "/Sandbox/MCP", json={"jsonrpc": "2.0", "method": "resources/list", "id": 1}
+    )
+    assert bad_method.json()["error"]["code"] == -32601
+
+
+def test_app_errors_become_jsonrpc_errors(client: TestClient) -> None:
+    response = client.post(
+        "/Sandbox/MCP",
+        json=_rpc("sandbox_run", {"sandbox_id": "does-not-exist", "command": "echo hi"}),
+    )
+    error = response.json()["error"]
+    assert error["code"] == -32000
+    assert error["data"]["code"] == "sandbox_not_found"
+
+
+def test_package_tool_through_public_endpoint(client: TestClient) -> None:
+    response = client.post(
+        "/Package/MCP",
+        json=_rpc(
+            "resolve_dependencies",
+            {"target": {"os": "alpine", "arch": "x86_64"}, "packages": [{"name": "curl"}]},
+        ),
+    )
+    data = response.json()
+    assert data["result"]["structuredContent"]["manager"] == "apk"
+    assert "content" in data["result"]
+
+
+def test_colab_tool_through_public_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+
+    async def fake_call(_integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        return {"tool": tool_name, "arguments": arguments}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_mcp", fake_call)
+    response = client.post(
+        "/Collab/MCP", json=_rpc("colab_execute_code", {"code": "print(1)"})
+    )
+    assert response.json()["result"]["structuredContent"]["tool"] == "colab_execute_code"
+
+
+def test_github_tool_through_public_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(_enable, "github_mcp", {"access_token": "fake-token"})
+
+    async def fake_call(_integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        return {"tool": tool_name, "arguments": arguments}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_github_mcp", fake_call)
+    response = client.post(
+        "/GitHub/MCP",
+        json=_rpc("get_file_contents", {"owner": "o", "repo": "r", "path": "README.md"}),
+    )
+    assert response.json()["result"]["structuredContent"]["tool"] == "get_file_contents"
+
+
+def test_universal_api_tool_through_public_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(_enable, "universal_api", {"base_url": "https://example.invalid"})
+
+    async def fake_call(_integration: Any, **kwargs: Any) -> Any:
+        return {"ok": True, "method": kwargs.get("method")}
+
+    monkeypatch.setattr("app.routers.universal_api.call_configured_api", fake_call)
+    response = client.post(
+        "/UniversalAPI/MCP", json=_rpc("api_call", {"method": "GET", "path": "/v1/items"})
+    )
+    assert response.json()["result"]["structuredContent"] == {"ok": True, "method": "GET"}
+
+
+def test_universal_endpoint_reports_toggle_state(client: TestClient) -> None:
+    response = client.get("/MCP")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["mode"] == "universal"
+    by_key = {item["integration"]: item for item in data["integrations"]}
+    assert by_key["codesandbox_compute"]["enabled"] is True
+    assert by_key["colab_gpu"]["enabled"] is False
+    assert by_key["github_mcp"]["dedicated_path"] == "/GitHub/MCP"
+
+    alias = client.get("/UniversalMCP")
+    assert alias.status_code == 200
+    assert alias.json()["mode"] == "universal"
+
+
+def test_universal_tools_list_follows_toggles(client: TestClient) -> None:
+    before = {
+        item["name"] for item in client.post("/MCP", json=_rpc(method="tools/list")).json()["result"]["tools"]
+    }
+    assert "colab_check_gpu" not in before
+
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+    after = {
+        item["name"] for item in client.post("/MCP", json=_rpc(method="tools/list")).json()["result"]["tools"]
+    }
+    assert "colab_check_gpu" in after
+    assert any(
+        item["integration"] == "colab_gpu"
+        for item in client.post("/MCP", json=_rpc(method="tools/list")).json()["result"]["tools"]
+    )
+
+
+def test_universal_call_routes_to_toggled_integration(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disabled = client.post("/MCP", json=_rpc("colab_check_gpu"))
+    assert disabled.json()["error"]["code"] == -32001
+
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+
+    async def fake_call(_integration: Any, tool_name: str, _arguments: dict[str, Any]) -> Any:
+        return {"tool": tool_name, "via": "universal"}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_mcp", fake_call)
+    allowed = client.post("/MCP", json=_rpc("colab_check_gpu"))
+    assert allowed.json()["result"]["structuredContent"] == {
+        "tool": "colab_check_gpu",
+        "via": "universal",
+    }
+
+    alias = client.post("/UniversalMCP", json=_rpc("sandbox_list"))
+    assert "sandboxes" in alias.json()["result"]["structuredContent"]
+
+
+def test_universal_unknown_tool(client: TestClient) -> None:
+    response = client.post("/MCP", json=_rpc("definitely_not_a_tool"))
+    assert response.json()["error"]["code"] == -32601

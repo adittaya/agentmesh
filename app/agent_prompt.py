@@ -155,6 +155,19 @@ Headers: {{ {json_headers} }}
 - `install` example: {{"sandbox_id":"<profile-id>","plan_id":"<id>","approval_token":"<token>","verify_checksums":true,"cleanup_after_install":true}}
 - Never install without the approval token. Offline sandboxes require a configured MCP download service on the `package_downloader` integration.
 
+### 15) Public JSON-RPC MCP endpoints (no bearer token)
+POST {base_url}/MCP  (all-in-one; alias: /UniversalMCP)
+POST {base_url}/Collab/MCP
+POST {base_url}/Sandbox/MCP
+POST {base_url}/Package/MCP
+POST {base_url}/GitHub/MCP
+POST {base_url}/UniversalAPI/MCP
+- These URLs require NO Authorization header. They are gated by the website integration on/off switches in MCP Connections; tools/list returns only tools whose integration is enabled.
+- Request shape: {{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{{"name":"<tool_name>","arguments":{{}}}}}}
+- Also supports `tools/list` and `initialize`. GET on any path returns usage info; GET /MCP also reports each integration's enabled/configured state.
+- Example: {{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{{"name":"sandbox_run","arguments":{{"sandbox_id":"<profile-id>","command":"uname -a"}}}}}}
+- JSON-RPC errors: -32001 integration disabled, -32002 enabled but not authorized, -32602 invalid params, -32601 unknown tool.
+
 ## Response conventions
 - Success payloads are JSON.
 - Errors use: {{"error": {{"code": "...", "message": "...", "details": {{}}}}}}

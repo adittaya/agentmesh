@@ -151,6 +151,7 @@ any VPS; the app itself is unchanged.
 - **File dropzone** — dashboard upload with 1-day, 1-week, 1-month, or never expiry; public link plus a copy-ready `curl` command; streamed uploads with a hard size cap, SHA-256, atomic move, hourly cleanup, and lazy expiry checks.
 - **Security** — encrypted credentials, hashed API keys, optional bearer auth, optional dashboard Basic auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, bridge shared secret.
 - **Universal Package Downloader** — a modular plugin with `download_package`, `install_package`, `resolve_dependencies` and `get_package_status`. Detects APT/RPM/APK/pip/uv/npm/pnpm/Cargo targets, resolves dependencies, builds SHA-256-verified offline bundles, transfers them through the bridge in chunks, and requires explicit approval before privileged installation.
+- **Public friendly MCP URLs** — no bearer token required. Dedicated endpoints (`/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/GitHub/MCP`, `/UniversalAPI/MCP`) plus an all-in-one `/MCP` (alias `/UniversalMCP`) that routes every tool to its owning integration. Each call is gated by the website integration on/off switch; `tools/list` only shows tools whose integration is enabled.
 - **MCP-style guide** — `/agent.md` can be fetched with a generated token, and `/agent-guide` provides copy-paste prompts, tool schemas, and endpoint examples.
 
 ## Requirements
@@ -300,7 +301,7 @@ The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: 
 ## Tests
 
 ```bash
-make test    # 60 pytest tests (temp SQLite + fake bridge)
+make test    # 77 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
@@ -348,7 +349,9 @@ app/
     agent_files.py        Upload/list/delete/public download
     dashboard.py          UI, CRUD, keys, MCP URL, files, /agent.md
     integrations.py       Integration registry, tools, Colab/API/GitHub/package APIs
-    features/packages/router.py  Package tool endpoints (/api/v1/packages)
+    mcp_public.py         Public JSON-RPC MCP endpoints (dedicated + all-in-one /MCP)
+  features/packages/
+    router.py             Package tool endpoints (/api/v1/packages)
   services/
     api_keys.py           Key generation, expiry, revocation, MCP URLs
     bridge.py             httpx bridge client + auto-wake
@@ -364,7 +367,7 @@ bridge/
   src/errors.js           Error classification
 deploy/hosting/demo.js   Client-side shim for the static Firebase preview
 scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
-tests/                    Pytest suite (60 tests)
+tests/                    Pytest suite (77 tests)
 firebase.json             Firebase Hosting config (public: dist/)
 render.yaml               Render free Docker blueprint (single container)
 Dockerfile                FastAPI + Node bridge production image

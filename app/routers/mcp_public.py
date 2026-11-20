@@ -1,0 +1,628 @@
+"""Public, toggle-gated MCP endpoints at friendly paths.
+
+These routes accept JSON-RPC 2.0 ``tools/call`` (and ``tools/list`` /
+``initialize``) so an MCP client can reach AgentMesh tools with a single URL::
+
+    POST https://<domain>/Collab/MCP
+
+They intentionally do **not** require an AgentMesh bearer token. Access is
+controlled by the website's integration on/off switch and server-side provider
+credentials: disabling an integration in MCP Connections immediately disables
+its public MCP endpoint. The human dashboard keeps its own HTTP Basic login.
+
+All tool execution is delegated to the same service functions used by the
+authenticated ``/api/v1/*`` endpoints, so behaviour, task tracking, approval
+rules and error handling stay identical.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from typing import Annotated, Any, Awaitable, Callable
+
+from fastapi import APIRouter, Depends
+from fastapi.encoders import jsonable_encoder
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.exceptions import AppError
+from app.features.packages import service as package_service
+from app.features.packages.schemas import (
+    DownloadPackageRequest,
+    GetPackageStatusRequest,
+    InstallPackageRequest,
+    ResolveDependenciesRequest,
+)
+from app.models import Integration
+from app.routers import api as api_router
+from app.routers import orchestrate as orchestrate_router
+from app.routers import universal_api as universal_router
+from app.schemas import FsReadRequest, FsWriteRequest, ParallelRequest, RunCommandRequest
+from app.services.bridge import BridgeClient, get_bridge_client
+from app.services.colab import call_colab_mcp
+from app.services.github_mcp import call_github_mcp
+from app.services.integrations import (
+    get_integration,
+    integration_tools,
+    record_integration_result,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["Public MCP"])
+
+DbDep = Annotated[AsyncSession, Depends(get_db)]
+BridgeDep = Annotated[BridgeClient, Depends(get_bridge_client)]
+
+# JSON-RPC 2.0 standard error codes plus a small application-specific range.
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+APP_ERROR = -32000
+INTEGRATION_DISABLED = -32001
+INTEGRATION_NOT_CONFIGURED = -32002
+
+SERVER_INFO = {
+    "name": "AgentMesh Public MCP",
+    "version": "1.0.0",
+    "protocolVersion": "2024-11-05",
+    "capabilities": {"tools": {}},
+}
+
+
+class JsonRpcRequest(BaseModel):
+    """Minimal JSON-RPC 2.0 request envelope accepted by all friendly paths."""
+
+    jsonrpc: str = "2.0"
+    method: str
+    params: dict[str, Any] | None = None
+    id: Any = None
+
+
+class _RpcError(Exception):
+    """Internal signal carrying a JSON-RPC error code."""
+
+    def __init__(self, code: int, message: str, data: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = data
+
+
+ToolHandler = Callable[
+    [str, dict[str, Any], AsyncSession, BridgeClient, Integration], Awaitable[Any]
+]
+
+
+@dataclass(frozen=True)
+class _Endpoint:
+    integration_key: str
+    require_configured: bool
+    handlers: dict[str, ToolHandler]
+    fallback: ToolHandler | None = None
+
+
+def _arg(arguments: dict[str, Any], key: str) -> str:
+    """Return a required string argument or raise a JSON-RPC invalid-params error."""
+
+    value = arguments.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise _RpcError(INVALID_PARAMS, f"'{key}' is required and must be a non-empty string.")
+    return value.strip()
+
+
+def _without_sandbox_id(arguments: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in arguments.items() if key != "sandbox_id"}
+
+
+# ── Sandbox / compute tools ───────────────────────────────────────────────────
+
+
+async def _sandbox_list(
+    _name: str, _args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    return jsonable_encoder(await api_router.list_sandboxes(db))
+
+
+async def _sandbox_run(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    sandbox_id = _arg(args, "sandbox_id")
+    body = RunCommandRequest(**_without_sandbox_id(args))
+    return jsonable_encoder(await api_router.run_command(sandbox_id, body, db, bridge))
+
+
+async def _sandbox_fs_read(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    sandbox_id = _arg(args, "sandbox_id")
+    body = FsReadRequest(**_without_sandbox_id(args))
+    return jsonable_encoder(await api_router.read_file(sandbox_id, body, db, bridge))
+
+
+async def _sandbox_fs_write(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    sandbox_id = _arg(args, "sandbox_id")
+    body = FsWriteRequest(**_without_sandbox_id(args))
+    return jsonable_encoder(await api_router.write_file(sandbox_id, body, db, bridge))
+
+
+async def _sandbox_specs(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    return jsonable_encoder(await api_router.get_specs(_arg(args, "sandbox_id"), db, bridge))
+
+
+async def _sandbox_status(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    return jsonable_encoder(await api_router.get_status(_arg(args, "sandbox_id"), db, bridge))
+
+
+async def _sandbox_resume(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    return jsonable_encoder(await api_router.resume_sandbox(_arg(args, "sandbox_id"), db, bridge))
+
+
+async def _sandbox_hibernate(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    return jsonable_encoder(await api_router.hibernate_sandbox(_arg(args, "sandbox_id"), db, bridge))
+
+
+async def _orchestrate_parallel(
+    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    body = ParallelRequest(**args)
+    return jsonable_encoder(await orchestrate_router.orchestrate_parallel(body, db, bridge))
+
+
+# ── Colab tools ───────────────────────────────────────────────────────────────
+
+
+async def _colab_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
+) -> Any:
+    try:
+        result = await call_colab_mcp(integration, name, args)
+    except Exception as exc:
+        await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
+        raise
+    await record_integration_result(db, "colab_gpu", ok=True, details={"last_tool": name})
+    return result
+
+
+# ── GitHub tools ──────────────────────────────────────────────────────────────
+
+
+async def _github_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
+) -> Any:
+    try:
+        result = await call_github_mcp(integration, name, args)
+    except Exception as exc:
+        await record_integration_result(db, "github_mcp", ok=False, message=str(exc))
+        raise
+    await record_integration_result(db, "github_mcp", ok=True, details={"last_tool": name})
+    return result
+
+
+# ── Universal API tools ───────────────────────────────────────────────────────
+
+
+async def _universal_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    if name in {"api_list_endpoints", "list_endpoints"}:
+        return jsonable_encoder(await universal_router.list_configured_endpoints(db))
+    body = universal_router.ApiCallRequest(**args)
+    if name in {"api_health_check", "health_check"}:
+        return jsonable_encoder(await universal_router.health_check(body, db))
+    return jsonable_encoder(await universal_router.execute_api_call(body, db))
+
+
+# ── Package tools ─────────────────────────────────────────────────────────────
+
+
+async def _package_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+) -> Any:
+    if name == "resolve_dependencies":
+        return await package_service.resolve_dependencies(
+            db, bridge, ResolveDependenciesRequest(**args)
+        )
+    if name == "download_package":
+        return await package_service.download_package(db, bridge, DownloadPackageRequest(**args))
+    if name == "install_package":
+        return await package_service.install_package(db, bridge, InstallPackageRequest(**args))
+    if name == "get_package_status":
+        return await package_service.get_package_status(db, bridge, GetPackageStatusRequest(**args))
+    raise _RpcError(METHOD_NOT_FOUND, f"Unknown package tool: {name}")
+
+
+# ── Endpoint registry ─────────────────────────────────────────────────────────
+
+
+COLAB_TOOL_NAMES = {
+    "colab_start_runtime": _colab_tool,
+    "colab_list_runtimes": _colab_tool,
+    "colab_get_runtime": _colab_tool,
+    "colab_check_gpu": _colab_tool,
+    "colab_create_session": _colab_tool,
+    "colab_execute_code": _colab_tool,
+    "colab_get_execution": _colab_tool,
+    "colab_install_packages": _colab_tool,
+    "colab_upload_file": _colab_tool,
+    "colab_download_file": _colab_tool,
+    "colab_list_sessions": _colab_tool,
+    "colab_delete_session": _colab_tool,
+    "colab_stop_runtime": _colab_tool,
+}
+
+SANDBOX_TOOL_NAMES: dict[str, ToolHandler] = {
+    "sandbox_list": _sandbox_list,
+    "list_sandboxes": _sandbox_list,
+    "sandbox_run": _sandbox_run,
+    "run_command": _sandbox_run,
+    "sandbox_fs_read": _sandbox_fs_read,
+    "fs_read": _sandbox_fs_read,
+    "sandbox_fs_write": _sandbox_fs_write,
+    "fs_write": _sandbox_fs_write,
+    "sandbox_specs": _sandbox_specs,
+    "specs": _sandbox_specs,
+    "sandbox_status": _sandbox_status,
+    "status": _sandbox_status,
+    "sandbox_resume": _sandbox_resume,
+    "resume": _sandbox_resume,
+    "sandbox_hibernate": _sandbox_hibernate,
+    "hibernate": _sandbox_hibernate,
+    "orchestrate_parallel": _orchestrate_parallel,
+    "parallel": _orchestrate_parallel,
+}
+
+GITHUB_TOOL_NAMES: dict[str, ToolHandler] = {
+    "github_repo_read": _github_tool,
+    "github_issue_manage": _github_tool,
+    "github_pr_manage": _github_tool,
+    "github_actions_inspect": _github_tool,
+}
+
+UNIVERSAL_TOOL_NAMES: dict[str, ToolHandler] = {
+    "api_call": _universal_tool,
+    "universal_api_call": _universal_tool,
+    "api_list_endpoints": _universal_tool,
+    "list_endpoints": _universal_tool,
+    "api_health_check": _universal_tool,
+    "health_check": _universal_tool,
+}
+
+PACKAGE_TOOL_NAMES: dict[str, ToolHandler] = {
+    "download_package": _package_tool,
+    "install_package": _package_tool,
+    "resolve_dependencies": _package_tool,
+    "get_package_status": _package_tool,
+}
+
+ENDPOINTS: dict[str, _Endpoint] = {
+    "/Collab/MCP": _Endpoint("colab_gpu", True, COLAB_TOOL_NAMES),
+    "/Sandbox/MCP": _Endpoint("codesandbox_compute", False, SANDBOX_TOOL_NAMES),
+    "/Package/MCP": _Endpoint("package_downloader", False, PACKAGE_TOOL_NAMES),
+    "/GitHub/MCP": _Endpoint("github_mcp", True, GITHUB_TOOL_NAMES, _github_tool),
+    "/UniversalAPI/MCP": _Endpoint("universal_api", True, UNIVERSAL_TOOL_NAMES),
+}
+
+# Flat tool registry for the all-in-one endpoint. Dedicated endpoints keep their
+# own (possibly aliased) names; the universal endpoint uses canonical names.
+UNIVERSAL_TOOLS: dict[str, tuple[_Endpoint, ToolHandler]] = {}
+for _ep in ENDPOINTS.values():
+    for _tool_name, _handler in _ep.handlers.items():
+        UNIVERSAL_TOOLS.setdefault(_tool_name, (_ep, _handler))
+
+
+def _result_response(rpc_id: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "result": result, "id": rpc_id}
+
+
+def _error_response(rpc_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = jsonable_encoder(data)
+    return {"jsonrpc": "2.0", "error": error, "id": rpc_id}
+
+
+def _mcp_content(result: Any) -> dict[str, Any]:
+    payload = jsonable_encoder(result)
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    content: dict[str, Any] = {"content": [{"type": "text", "text": text}]}
+    if isinstance(payload, dict):
+        content["structuredContent"] = payload
+    return content
+
+
+async def _gate(endpoint: _Endpoint, db: AsyncSession) -> Integration:
+    """Enforce the website integration toggle before any tool executes."""
+
+    integration = await get_integration(db, endpoint.integration_key)
+    if integration is None or not integration.enabled:
+        raise _RpcError(
+            INTEGRATION_DISABLED,
+            "This MCP integration is disabled. Enable it in MCP Connections.",
+            {"integration": endpoint.integration_key},
+        )
+    if endpoint.require_configured and not integration.config_encrypted:
+        raise _RpcError(
+            INTEGRATION_NOT_CONFIGURED,
+            "This MCP integration is enabled but not authorized. "
+            "Configure its server-side credentials in MCP Connections.",
+            {"integration": endpoint.integration_key},
+        )
+    return integration
+
+
+async def _execute_tool(
+    rpc_id: Any,
+    endpoint: _Endpoint,
+    name: str,
+    arguments: dict[str, Any],
+    db: AsyncSession,
+    bridge: BridgeClient,
+    integration: Integration,
+) -> dict[str, Any]:
+    """Run one tool and translate failures into JSON-RPC errors."""
+
+    handler = endpoint.handlers.get(name) or endpoint.fallback
+    if handler is None:
+        return _error_response(rpc_id, METHOD_NOT_FOUND, f"Unknown tool: {name}")
+
+    try:
+        result = await handler(name, arguments, db, bridge, integration)
+    except _RpcError as exc:
+        return _error_response(rpc_id, exc.code, exc.message, exc.data)
+    except ValidationError as exc:
+        return _error_response(rpc_id, INVALID_PARAMS, "Invalid tool arguments.", exc.errors())
+    except AppError as exc:
+        return _error_response(
+            rpc_id,
+            APP_ERROR,
+            exc.message,
+            {"code": exc.code, "status_code": exc.status_code, "details": exc.details},
+        )
+    except Exception as exc:
+        logger.exception("Public MCP tool %s failed", name)
+        return _error_response(
+            rpc_id, INTERNAL_ERROR, "Tool execution failed.", {"type": type(exc).__name__}
+        )
+    return _result_response(rpc_id, _mcp_content(result))
+
+
+async def _dispatch(
+    endpoint: _Endpoint,
+    body: JsonRpcRequest,
+    db: AsyncSession,
+    bridge: BridgeClient,
+) -> dict[str, Any]:
+    rpc_id = body.id
+    if body.jsonrpc != "2.0":
+        return _error_response(rpc_id, INVALID_REQUEST, "jsonrpc must be '2.0'.")
+
+    if body.method == "initialize":
+        return _result_response(rpc_id, dict(SERVER_INFO))
+
+    try:
+        integration = await _gate(endpoint, db)
+
+        if body.method == "tools/list":
+            tools = [
+                {
+                    "name": item.get("name"),
+                    "description": item.get("description", ""),
+                    "inputSchema": {"type": "object", "additionalProperties": True},
+                }
+                for item in integration_tools(integration)
+                if item.get("name")
+            ]
+            return _result_response(rpc_id, {"tools": tools})
+
+        if body.method != "tools/call":
+            return _error_response(
+                rpc_id, METHOD_NOT_FOUND, f"Unsupported method: {body.method}"
+            )
+
+        params = body.params or {}
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(name, str) or not name:
+            return _error_response(rpc_id, INVALID_PARAMS, "'name' is required in params.")
+        if not isinstance(arguments, dict):
+            return _error_response(rpc_id, INVALID_PARAMS, "'arguments' must be an object.")
+
+        return await _execute_tool(rpc_id, endpoint, name, arguments, db, bridge, integration)
+    except _RpcError as exc:
+        return _error_response(rpc_id, exc.code, exc.message, exc.data)
+    except AppError as exc:
+        return _error_response(
+            rpc_id,
+            APP_ERROR,
+            exc.message,
+            {"code": exc.code, "status_code": exc.status_code, "details": exc.details},
+        )
+
+
+async def _dispatch_universal(
+    body: JsonRpcRequest,
+    db: AsyncSession,
+    bridge: BridgeClient,
+) -> dict[str, Any]:
+    """All-in-one dispatcher: route each tool to its own toggled integration."""
+
+    rpc_id = body.id
+    if body.jsonrpc != "2.0":
+        return _error_response(rpc_id, INVALID_REQUEST, "jsonrpc must be '2.0'.")
+
+    if body.method == "initialize":
+        return _result_response(rpc_id, dict(SERVER_INFO))
+
+    try:
+        if body.method == "tools/list":
+            tools: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for endpoint in ENDPOINTS.values():
+                integration = await get_integration(db, endpoint.integration_key)
+                if integration is None or not integration.enabled:
+                    continue
+                for item in integration_tools(integration):
+                    name = item.get("name")
+                    if not name or name in seen:
+                        continue
+                    seen.add(name)
+                    tools.append(
+                        {
+                            "name": name,
+                            "description": item.get("description", ""),
+                            "integration": endpoint.integration_key,
+                            "inputSchema": {"type": "object", "additionalProperties": True},
+                        }
+                    )
+            return _result_response(rpc_id, {"tools": tools})
+
+        if body.method != "tools/call":
+            return _error_response(rpc_id, METHOD_NOT_FOUND, f"Unsupported method: {body.method}")
+
+        params = body.params or {}
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(name, str) or not name:
+            return _error_response(rpc_id, INVALID_PARAMS, "'name' is required in params.")
+        if not isinstance(arguments, dict):
+            return _error_response(rpc_id, INVALID_PARAMS, "'arguments' must be an object.")
+
+        entry = UNIVERSAL_TOOLS.get(name)
+        if entry is None:
+            return _error_response(rpc_id, METHOD_NOT_FOUND, f"Unknown tool: {name}")
+        endpoint, _handler = entry
+        integration = await _gate(endpoint, db)
+        return await _execute_tool(rpc_id, endpoint, name, arguments, db, bridge, integration)
+    except _RpcError as exc:
+        return _error_response(rpc_id, exc.code, exc.message, exc.data)
+    except AppError as exc:
+        return _error_response(
+            rpc_id,
+            APP_ERROR,
+            exc.message,
+            {"code": exc.code, "status_code": exc.status_code, "details": exc.details},
+        )
+
+
+async def _universal_info(db: AsyncSession) -> dict[str, Any]:
+    integrations: list[dict[str, Any]] = []
+    for path, endpoint in ENDPOINTS.items():
+        record = await get_integration(db, endpoint.integration_key)
+        integrations.append(
+            {
+                "integration": endpoint.integration_key,
+                "dedicated_path": path,
+                "enabled": bool(record and record.enabled),
+                "configured": bool(record and record.config_encrypted),
+            }
+        )
+    return {
+        "endpoint": "/MCP",
+        "protocol": "jsonrpc-2.0",
+        "mode": "universal",
+        "methods": ["initialize", "tools/list", "tools/call"],
+        "integrations": integrations,
+        "example": {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "<tool_name>", "arguments": {}},
+            "id": 1,
+        },
+        "note": "No bearer token required. Each tool is gated by its integration toggle in MCP Connections.",
+    }
+
+
+def _info(integration_key: str, path: str) -> dict[str, Any]:
+    return {
+        "endpoint": path,
+        "integration": integration_key,
+        "protocol": "jsonrpc-2.0",
+        "methods": ["initialize", "tools/list", "tools/call"],
+        "example": {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "params": {"name": "<tool_name>", "arguments": {}},
+            "id": 1,
+        },
+        "note": "No bearer token required. Enable and authorize this integration in MCP Connections.",
+    }
+
+
+@router.post("/Collab/MCP")
+async def collab_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Collab/MCP"], body, db, bridge)
+
+
+@router.get("/Collab/MCP", include_in_schema=False)
+async def collab_mcp_info() -> dict[str, Any]:
+    return _info("colab_gpu", "/Collab/MCP")
+
+
+@router.post("/Sandbox/MCP")
+async def sandbox_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Sandbox/MCP"], body, db, bridge)
+
+
+@router.get("/Sandbox/MCP", include_in_schema=False)
+async def sandbox_mcp_info() -> dict[str, Any]:
+    return _info("codesandbox_compute", "/Sandbox/MCP")
+
+
+@router.post("/Package/MCP")
+async def package_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Package/MCP"], body, db, bridge)
+
+
+@router.get("/Package/MCP", include_in_schema=False)
+async def package_mcp_info() -> dict[str, Any]:
+    return _info("package_downloader", "/Package/MCP")
+
+
+@router.post("/GitHub/MCP")
+async def github_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/GitHub/MCP"], body, db, bridge)
+
+
+@router.get("/GitHub/MCP", include_in_schema=False)
+async def github_mcp_info() -> dict[str, Any]:
+    return _info("github_mcp", "/GitHub/MCP")
+
+
+@router.post("/UniversalAPI/MCP")
+async def universal_api_mcp(
+    body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/UniversalAPI/MCP"], body, db, bridge)
+
+
+@router.get("/UniversalAPI/MCP", include_in_schema=False)
+async def universal_api_mcp_info() -> dict[str, Any]:
+    return _info("universal_api", "/UniversalAPI/MCP")
+
+
+@router.post("/MCP")
+@router.post("/UniversalMCP", include_in_schema=False)
+async def universal_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch_universal(body, db, bridge)
+
+
+@router.get("/MCP", include_in_schema=False)
+@router.get("/UniversalMCP", include_in_schema=False)
+async def universal_mcp_info(db: DbDep) -> dict[str, Any]:
+    return await _universal_info(db)

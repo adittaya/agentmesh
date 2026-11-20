@@ -57,7 +57,7 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 ### Passed locally (2026-11-20, final state)
 - `python3 -m compileall -q app scripts tests`; `node --check` on bridge/static JS; `bash -n scripts/*.sh`
 - `make lint` (Ruff) — clean
-- `pytest -q` — **60 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py` + 11 package-downloader tests in `tests/test_packages.py`)
+- `pytest -q` — **77 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py` + 11 package-downloader tests in `tests/test_packages.py` + 17 public-MCP tests in `tests/test_public_mcp.py`)
 - `make e2e` — **20/20** checks against the real Node bridge in mock mode
 - `make demo` — static export renders all 9 pages with no broken internal links
 
@@ -88,6 +88,14 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - New `PackagePlan` ORM model tracks plans/status/approval hash (no token stored in plaintext), with best-effort `create_all` schema addition and test fixture cleanup.
 - Docs updated: `AGENT.md` (scope, endpoints, config, 3.13 workflow, JSON tool schemas, tool map, prompt rules), `app/agent_prompt.py` section 14, `README.md` features/layout/test counts (60).
 - Validation so far: `pytest -q` **60 passed**, `ruff check` clean, app import/route wiring verified. `make e2e`, `make demo`, compile/Node syntax re-check pending in final pass.
+
+### Public friendly MCP pass (2026-11-20, this session)
+
+- New router `app/routers/mcp_public.py` (wired in `app/main.py`) exposes JSON-RPC 2.0 `tools/call`, `tools/list` and `initialize` at dedicated paths `/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/GitHub/MCP`, `/UniversalAPI/MCP`, plus an all-in-one `/MCP` (alias `/UniversalMCP`). No AgentMesh bearer token is required; each tool is gated by its integration's `enabled` flag and, for external providers, `config_encrypted`. `tools/list` on `/MCP` only returns tools from enabled integrations, and `GET /MCP` reports `enabled`/`configured` and dedicated paths.
+- Tool execution reuses the existing authenticated service functions (`app.routers.api/orchestrate/universal_api`, `call_colab_mcp`, `call_github_mcp`, package `service`), so task tracking, approval tokens and error handling stay identical. Errors are JSON-RPC: -32001 disabled, -32002 unconfigured, -32601 unknown tool/method, -32602 invalid params, -32000 application error (with `data.code`).
+- Cloudflare `_worker.js` is a transparent proxy with no auth layer, so the public paths work through `https://sandbox-commander.pages.dev/...` unchanged.
+- Docs: `AGENT.md` §3.14 (dedicated + universal, curl examples, error codes), endpoint table, tool map, prompt rules; `app/agent_prompt.py` §15; `README.md` feature/layout and test counts.
+- New `tests/test_public_mcp.py` (17 tests) covers registration, no-token access with `CONTROL_API_TOKEN` set, tools/list/initialize, toggle gating, alias, all tool families via mocks, error translation, and toggle-state discovery. Test count now 77.
 
 ## Repository Notes
 - Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.

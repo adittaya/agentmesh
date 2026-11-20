@@ -126,6 +126,11 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/packages/plans/{plan_id}` | Inspect one package plan | Bearer (`packages`) |
 | `DELETE` | `/api/v1/packages/plans/{plan_id}` | Clean up a plan and staged files | Bearer (`packages`) |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
+| `POST` | `/Collab/MCP` | JSON-RPC 2.0 `tools/call` for Colab tools | Public (website toggle) |
+| `POST` | `/Sandbox/MCP` | JSON-RPC 2.0 `tools/call` for sandbox tools | Public (website toggle) |
+| `POST` | `/Package/MCP` | JSON-RPC 2.0 `tools/call` for package tools | Public (website toggle) |
+| `POST` | `/GitHub/MCP` | JSON-RPC 2.0 `tools/call` for GitHub tools | Public (website toggle) |
+| `POST` | `/UniversalAPI/MCP` | JSON-RPC 2.0 `tools/call` for configured API tools | Public (website toggle) |
 
 ### 3.1 Create a sandbox profile
 
@@ -567,6 +572,68 @@ Example explicit target (no sandbox needed for planning):
 
 Errors are stable: `incompatible_package_manager` (422), `download_service_not_configured` (409), `package_approval_required` (403), `package_bundle_error` (500), `package_install_failed` (502), and `package_already_installed` (409).
 
+### 3.14 Friendly MCP endpoints (no bearer token)
+
+AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh bearer token — access is controlled entirely by the integration on/off switch and server-side credentials in the website (MCP Connections). Turning an integration off there immediately returns a JSON-RPC `-32001` error. Human dashboard login is unaffected.
+
+**Dedicated endpoints** expose one integration each:
+
+| Path | Integration key | Requires server-side credentials |
+| --- | --- | --- |
+| `/Collab/MCP` | `colab_gpu` | Yes |
+| `/Sandbox/MCP` | `codesandbox_compute` | No (toggle only) |
+| `/Package/MCP` | `package_downloader` | No (toggle only) |
+| `/GitHub/MCP` | `github_mcp` | Yes |
+| `/UniversalAPI/MCP` | `universal_api` | Yes |
+
+**All-in-one endpoint**: `POST /MCP` (alias `/UniversalMCP`) exposes every tool from every enabled integration through a single URL. Each `tools/call` is routed to its owning integration and checked against that integration's toggle before execution. `tools/list` only returns tools whose integration is currently enabled, so the tool list is an exact reflection of website toggle state. `GET /MCP` reports each integration's `enabled` and `configured` flags plus its dedicated path.
+
+Supported methods on all paths: `initialize`, `tools/list`, `tools/call`. A `GET` on any path returns a usage document.
+
+```bash
+BASE="https://sandbox-commander.pages.dev"
+
+# Discover available tools for an integration
+curl -s -X POST "$BASE/Sandbox/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+
+# Run a command — no Authorization header required
+curl -s -X POST "$BASE/Sandbox/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":2,
+       "params":{"name":"sandbox_run","arguments":{"sandbox_id":"PROFILE_ID","command":"uname -a"}}}'
+
+# Call a Colab tool (requires the Colab connection enabled + authorized on the website)
+curl -s -X POST "$BASE/Collab/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":3,
+       "params":{"name":"colab_check_gpu","arguments":{}}}'
+
+# Call a package tool (requires the Package Downloader toggle on)
+curl -s -X POST "$BASE/Package/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":4,
+       "params":{"name":"resolve_dependencies",
+                 "arguments":{"target":{"os":"ubuntu","arch":"amd64"},"packages":[{"name":"curl"}]}}}'
+
+# All-in-one: list only the tools whose integrations are enabled on the website
+curl -s -X POST "$BASE/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":5}'
+
+# All-in-one: the same call is routed to its owning integration and toggle
+curl -s -X POST "$BASE/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":6,
+       "params":{"name":"sandbox_list","arguments":{}}}'
+
+# Inspect toggle/configuration state and the dedicated path for each integration
+curl -s "$BASE/MCP"
+```
+
+Successful `tools/call` responses use MCP content blocks and also include `structuredContent` when the tool result is an object:
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{...}"}],"structuredContent":{...}}}
+```
+
+JSON-RPC error codes: `-32600` invalid request, `-32601` method/tool not found, `-32602` invalid params, `-32603` internal error, `-32000` application error (details in `error.data.code`), `-32001` integration disabled, `-32002` integration enabled but not authorized.
+
 ---
 
 ## 4. Auto-wake semantics
@@ -972,6 +1039,8 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
 | `resolve_dependencies` | `POST /api/v1/packages/resolve-dependencies` |
 | `get_package_status` | `POST /api/v1/packages/status` |
 
+Each tool is also callable without a bearer token through its friendly JSON-RPC endpoint: Colab tools via `POST /Collab/MCP`, sandbox/orchestration tools via `POST /Sandbox/MCP`, package tools via `POST /Package/MCP`, GitHub tools via `POST /GitHub/MCP`, and configured API tools via `POST /UniversalAPI/MCP`. All tools are additionally available through the all-in-one `POST /MCP` (alias `/UniversalMCP`). Every call is gated by its integration toggle (see §3.14).
+
 ---
 
 ## 7. Native MCP adapter
@@ -1043,6 +1112,7 @@ Rules:
 6. Never expose CodeSandbox API keys. Use only the control-plane token.
 7. Download links expire after the chosen retention (1 day, 1 week, 1 month, or never). Mention the expiry when handing over a link.
 8. Package installs require explicit human approval. Show the `plan_id`, packages and checksum from `download_package`, then pass the one-time `approval_token` to `install_package`. Never auto-approve privileged installs.
+9. For a simple JSON-RPC MCP client, use the public URLs below instead of the bearer-token API. They need no token: `POST {BASE_URL}/MCP` serves all tools, or use a dedicated path such as `{BASE_URL}/Collab/MCP`. Availability follows the website integration toggles; call `tools/list` first to see currently enabled tools.
 
 Tools:
 - GET  {BASE_URL}/api/v1/sandboxes
@@ -1067,8 +1137,10 @@ Tools:
 - POST {BASE_URL}/api/v1/agent/upload
 - GET  {BASE_URL}/api/v1/agent/files
 - DELETE {BASE_URL}/api/v1/agent/files/{token}
+- POST {BASE_URL}/MCP (all-in-one JSON-RPC; no token) — methods: initialize, tools/list, tools/call
+- POST {BASE_URL}/Collab/MCP, /Sandbox/MCP, /Package/MCP, /GitHub/MCP, /UniversalAPI/MCP (dedicated JSON-RPC; no token)
 
-Errors: {"error":{"code":"...","message":"...","details":{}}}
+Errors: REST {"error":{"code":"...","message":"...","details":{}}}; JSON-RPC {"jsonrpc":"2.0","error":{"code":...,"message":"..."},"id":...}
 Begin by discovering sandboxes/integrations, then use the smallest set of tools needed. Provider credentials for integrations are managed server-side by AgentMesh and never required in the client.
 ```
 

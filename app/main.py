@@ -28,6 +28,7 @@ from app.routers import (
     dashboard,
     github_mcp,
     integrations,
+    mcp_public,
     orchestrate,
     universal_api,
 )
@@ -125,6 +126,7 @@ app.include_router(colab.router)
 app.include_router(universal_api.router)
 app.include_router(github_mcp.router)
 app.include_router(package_router)
+app.include_router(mcp_public.router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)
