@@ -63,7 +63,7 @@ Entirely grayscale. Any value below is achromatic (R = G = B).
 - **Canvas**: `1280px` desktop standard; primary content capped at `1040px`, centered, `20px 16px 30px` padding.
 - **Grid**: 2-column stat and quick-action grids on desktop, single stack on narrow screens.
 - **Spacing — generous by default**: `4px/8px` baseline; prefer `12–20px` between cards, `16–20px` card padding, `20px` page-head margin, `12px` form gap. Whitespace is the default; elements take space from it.
-- **Responsive**: Desktop nav (5 links + More) replaces the mobile bottom tab bar (4 tabs + More sheet) at `760px`; auth views stay a single centered column. Grids stack to one column on narrow screens. All nav items, buttons, inputs, selects and checkbox rows share a `44px` touch target; footer text links keep a `36px` minimum. Long tool names wrap instead of widening the page. No horizontal page scroll at any width.
+- **Responsive**: Desktop nav (5 links + More) replaces the mobile bottom tab bar (4 tabs + More sheet) at `760px`; auth views stay a single centered column. Grids stack to one column on narrow screens. All nav items, buttons, inputs, selects, details summaries and checkbox rows share a `44px` touch target; footer and inline help links keep a `36px` minimum. Long tool names wrap instead of widening the page. No horizontal page scroll at any width.
 - **Depth**: Surface lightness only — Canvas → Surface → Raised → Edge. No colored shadows, no glows, no gradients.
 
 ## 6. Anti-clutter rules (UI/UX)
