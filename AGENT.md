@@ -504,12 +504,13 @@ Configuration is managed in the website (e.g. `base_url`, `headers`, `bearer_tok
 
 ### 3.12 GitHub MCP
 
-When the `github_mcp` integration is enabled and configured with a server-side GitHub token/authorization, AgentMesh can proxy authorized MCP tool calls to GitHub’s MCP service (default `https://api.githubcopilot.com/mcp/`).
+When the `github_mcp` integration is enabled, AgentMesh resolves the active website GitHub connection and proxies authorized calls to GitHub’s MCP service (default `https://api.githubcopilot.com/mcp/`). Legacy server-side integration config remains a fallback.
 
+- `POST /GitHub/MCP` — public JSON-RPC endpoint; no bearer token, gated by website toggles.
 - `POST /api/v1/integrations/github-mcp/tools/{tool_name}`
 - `POST /api/v1/integrations/github-mcp/call` with body `{ "tool": "tool_name", "arguments": { ... } }`
 
-Tool availability and permissions depend on the configured GitHub authorization and upstream MCP capabilities.
+The catalog covers all official GitHub MCP tools plus AgentMesh REST-backed tools for releases, release assets, Actions artifacts, repository archives and GitHub Packages. Website controls can set `X-MCP-Toolsets`, `X-MCP-Tools`, `X-MCP-Exclude-Tools`, read-only, lockdown, insiders and features headers. Package tools require a classic PAT with `read:packages`. See `docs/GITHUB_CONTROL_REFERENCE.md` for the full inventory and scope guidance.
 
 ### 3.13 Universal Package Downloader
 

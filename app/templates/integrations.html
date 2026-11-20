@@ -60,6 +60,43 @@
           <p class="hint mt-1"><code>{"base_url":"https://api.example.com","headers":{"Accept":"application/json"},"bearer_token":"&lt;token&gt;","endpoints":{"list_items":{"method":"GET","path":"/items"}}}</code></p>
           {% elif item.key == 'github_mcp' %}
           <p class="hint mt-1"><code>{"access_token":"&lt;github-token&gt;", "endpoint":"https://api.githubcopilot.com/mcp/"}</code></p>
+          <form method="post" action="/dashboard/integrations/github_mcp/controls" class="form mt-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <p class="field-label">GitHub controls</p>
+            <p class="hint">Choose which upstream toolsets and tools GitHub offers. Leave a field blank to use GitHub's default.</p>
+            <div class="form-grid">
+              <div class="field">
+                <label for="gh-toolsets-{{ item.key }}">Toolsets</label>
+                <input id="gh-toolsets-{{ item.key }}" name="toolsets" class="input mono" placeholder="context,repos,issues" value="{{ item.config.get('headers', {}).get('X-MCP-Toolsets', '') if item.config else '' }}">
+              </div>
+              <div class="field">
+                <label for="gh-tools-{{ item.key }}">Only these tools</label>
+                <input id="gh-tools-{{ item.key }}" name="tools" class="input mono" placeholder="get_file_contents,list_releases" value="{{ item.config.get('headers', {}).get('X-MCP-Tools', '') if item.config else '' }}">
+              </div>
+              <div class="field">
+                <label for="gh-exclude-{{ item.key }}">Exclude tools</label>
+                <input id="gh-exclude-{{ item.key }}" name="exclude_tools" class="input mono" placeholder="delete_repository" value="{{ item.config.get('headers', {}).get('X-MCP-Exclude-Tools', '') if item.config else '' }}">
+              </div>
+              <div class="field">
+                <label for="gh-endpoint-{{ item.key }}">MCP endpoint</label>
+                <input id="gh-endpoint-{{ item.key }}" name="endpoint" class="input mono" placeholder="https://api.githubcopilot.com/mcp/" value="{{ item.config.get('endpoint', '') if item.config else '' }}">
+              </div>
+              <div class="field">
+                <label for="gh-rest-{{ item.key }}">REST endpoint</label>
+                <input id="gh-rest-{{ item.key }}" name="rest_endpoint" class="input mono" placeholder="https://api.github.com" value="{{ item.config.get('rest_endpoint', '') if item.config else '' }}">
+              </div>
+              <div class="field">
+                <label for="gh-features-{{ item.key }}">Features</label>
+                <input id="gh-features-{{ item.key }}" name="features" class="input mono" placeholder="skills" value="{{ item.config.get('headers', {}).get('X-MCP-Features', '') if item.config else '' }}">
+              </div>
+            </div>
+            <div class="form-grid mt-2">
+              <label class="check-row"><input type="checkbox" name="readonly" value="true" {% if item.config and item.config.get('headers', {}).get('X-MCP-Readonly') %}checked{% endif %}> Read-only tools</label>
+              <label class="check-row"><input type="checkbox" name="lockdown" value="true" {% if item.config and item.config.get('headers', {}).get('X-MCP-Lockdown') %}checked{% endif %}> Lockdown mode</label>
+              <label class="check-row"><input type="checkbox" name="insiders" value="true" {% if item.config and item.config.get('headers', {}).get('X-MCP-Insiders') %}checked{% endif %}> Insiders mode</label>
+            </div>
+            <button type="submit" class="btn btn-primary btn-sm mt-2">Save GitHub controls</button>
+          </form>
           {% endif %}
           <form method="post" action="/dashboard/integrations/{{ item.key }}/config" class="form mt-2">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

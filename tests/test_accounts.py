@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models import OAuthClientConfig, ProviderConnection, User
-from app.security import decrypt_secret
+from app.security import decrypt_secret, encrypt_secret
 from app.services.integrations import set_integration_enabled
 from app.services.mcp_gateway import load_config as integration_load_config
 
@@ -300,6 +300,183 @@ def test_alias_uses_canonical_tool_permission(client: TestClient) -> None:
     denied = client.post("/Sandbox/MCP", json=_rpc("list_sandboxes")).json()
     assert denied["error"]["code"] == -32003
     assert denied["error"]["data"]["tool"] == "sandbox_list"
+
+
+def test_github_catalog_exposes_full_controls() -> None:
+    from app.services.github_catalog import github_catalog_tools
+
+    names = {str(item["name"]) for item in github_catalog_tools()}
+    assert len(names) >= 110
+    for name in (
+        "github_repo_read",
+        "get_file_contents",
+        "list_releases",
+        "get_latest_release",
+        "get_release_by_tag",
+        "actions_get",
+        "github_release_asset_download",
+        "github_actions_artifact_download",
+        "github_package_list",
+        "github_package_restore",
+    ):
+        assert name in names
+
+
+def test_active_connection_preserves_github_toolset_headers(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.accounts import set_connection_active
+    from app.services.integrations import update_integration_config
+
+    async def _prepare() -> str:
+        async with AsyncSessionLocal() as db:
+            await set_integration_enabled(db, "github_mcp", True)
+            await update_integration_config(
+                db,
+                "github_mcp",
+                {
+                    "headers": {
+                        "X-MCP-Toolsets": "repos,issues",
+                        "X-MCP-Readonly": "true",
+                    }
+                },
+            )
+        async with AsyncSessionLocal() as db:
+            connection = ProviderConnection(
+                provider="github",
+                label="website-token",
+                account="octocat",
+                credential_encrypted=encrypt_secret(
+                    json.dumps({"access_token": "website-token"})
+                ),
+                is_active=True,
+                is_enabled=True,
+                status="connected",
+            )
+            db.add(connection)
+            await db.commit()
+            await db.refresh(connection)
+            await set_connection_active(db, str(connection.id))
+            return str(connection.id)
+
+    client.portal.call(_prepare)
+    captured: list[dict[str, Any]] = []
+
+    async def _fake_call(integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        config = integration_load_config(integration)
+        captured.append(config)
+        return {"tool": tool_name}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_github_mcp", _fake_call)
+    response = client.post("/GitHub/MCP", json=_rpc("get_file_contents", {"path": "README.md"}))
+    assert response.status_code == 200, response.text
+    assert captured
+    assert captured[0]["access_token"] == "website-token"
+    assert captured[0]["headers"] == {
+        "X-MCP-Toolsets": "repos,issues",
+        "X-MCP-Readonly": "true",
+    }
+
+
+def test_github_release_rest_tool_uses_active_token(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _prepare() -> None:
+        async with AsyncSessionLocal() as db:
+            await set_integration_enabled(db, "github_mcp", True)
+            db.add(
+                ProviderConnection(
+                    provider="github",
+                    label="rest-token",
+                    credential_encrypted=encrypt_secret(json.dumps({"access_token": "rest-token"})),
+                    is_active=True,
+                    is_enabled=True,
+                    status="connected",
+                )
+            )
+            await db.commit()
+
+    client.portal.call(_prepare)
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    class FakeResponse:
+        status_code = 200
+        content = b'{"tag_name":"v1.0.0"}'
+        text = '{"tag_name":"v1.0.0"}'
+
+        def json(self) -> dict[str, Any]:
+            return {"tag_name": "v1.0.0"}
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
+            calls.append((method, url, kwargs))
+            return FakeResponse()
+
+    monkeypatch.setattr("app.services.github_rest.httpx.AsyncClient", FakeClient)
+    response = client.post(
+        "/GitHub/MCP",
+        json=_rpc("github_release_latest", {"owner": "octocat", "repo": "hello"}),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["structuredContent"]["tag_name"] == "v1.0.0"
+    assert calls
+    method, url, kwargs = calls[0]
+    assert method == "GET"
+    assert url == "https://api.github.com/repos/octocat/hello/releases/latest"
+    assert kwargs["headers"]["Authorization"] == "Bearer rest-token"
+
+
+def test_github_controls_form_saves_toolset_headers(client: TestClient) -> None:
+    from app.services.integrations import get_integration
+
+    csrf = _csrf(client, "/integrations")
+    response = client.post(
+        "/dashboard/integrations/github_mcp/controls",
+        data={
+            "csrf_token": csrf,
+            "toolsets": "repos,issues",
+            "tools": "get_file_contents",
+            "readonly": "true",
+            "rest_endpoint": "https://api.github.com",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    async def _check() -> None:
+        async with AsyncSessionLocal() as db:
+            record = await get_integration(db, "github_mcp")
+            assert record is not None
+            config = integration_load_config(record)
+            assert config["headers"] == {
+                "X-MCP-Toolsets": "repos,issues",
+                "X-MCP-Tools": "get_file_contents",
+                "X-MCP-Readonly": "true",
+            }
+            assert config["rest_endpoint"] == "https://api.github.com"
+
+    client.portal.call(_check)
+
+
+def test_github_controls_are_visible_on_website(client: TestClient) -> None:
+    connections = client.get("/connections")
+    assert connections.status_code == 200
+    assert "github_release_asset_download" in connections.text
+    assert "Token permissions" in connections.text
+
+    integrations = client.get("/integrations")
+    assert integrations.status_code == 200
+    assert 'name="toolsets"' in integrations.text
+    assert "GitHub controls" in integrations.text
 
 
 def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:

@@ -102,6 +102,14 @@
             <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required></div>
           </div>
           <p class="hint mt-1">Only the permissions you choose for this token are available to your agents.</p>
+          <details class="panel mt-2">
+            <summary>Token permissions</summary>
+            <div class="details-body">
+              <p class="hint">Fine-grained tokens are best for repositories. Choose <code>Contents</code>, <code>Issues</code>, <code>Pull requests</code> and <code>Actions</code> as needed.</p>
+              <p class="hint">Packages need a classic token with <code>read:packages</code>. Add <code>delete:packages</code> to remove packages or <code>write:packages</code> to restore them.</p>
+              <p class="hint">Workflow edits need <code>workflow</code>. Organization tools need <code>read:org</code>. GitHub enforces these permissions; AgentMesh only exposes the tools you enable below.</p>
+            </div>
+          </details>
           <button type="submit" class="btn btn-primary mt-2">Add GitHub account</button>
         </form>
       </div>
@@ -150,11 +158,18 @@
     <details class="panel" {% if loop.first %}open{% endif %}>
       <summary>{{ integration.name }}</summary>
       <div class="details-body">
-        {% for tool in integration.tools %}
-        <label class="check-row">
-          <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
-          <span><code>{{ tool.name }}</code><span class="quiet-note">{{ tool.description }}</span></span>
-        </label>
+        {% for group in integration.tools|groupby('toolset') %}
+        <details class="panel" {% if loop.first %}open{% endif %}>
+          <summary>{{ group.grouper if group.grouper and group.grouper != 'None' else 'Tools' }}</summary>
+          <div class="details-body">
+            {% for tool in group.list %}
+            <label class="check-row">
+              <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
+              <span><code>{{ tool.name }}</code><span class="quiet-note">{{ tool.description }}</span></span>
+            </label>
+            {% endfor %}
+          </div>
+        </details>
         {% else %}
         <p class="hint">No tools available for this service yet.</p>
         {% endfor %}

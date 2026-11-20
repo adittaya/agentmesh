@@ -117,6 +117,53 @@ async def configure_integration(
     return RedirectResponse("/integrations", status_code=303)
 
 
+@dashboard_router.post("/dashboard/integrations/github_mcp/controls")
+async def configure_github_controls(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    toolsets: Annotated[str, Form()] = "",
+    tools: Annotated[str, Form()] = "",
+    exclude_tools: Annotated[str, Form()] = "",
+    readonly: Annotated[str, Form()] = "",
+    lockdown: Annotated[str, Form()] = "",
+    insiders: Annotated[str, Form()] = "",
+    features: Annotated[str, Form()] = "",
+    endpoint: Annotated[str, Form()] = "",
+    rest_endpoint: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    """Save structured GitHub MCP and REST controls from the website."""
+
+    _csrf_guard(request, csrf_token)
+    rec = await get_integration(db, "github_mcp")
+    if rec is None:
+        flash(request, "GitHub integration is not registered.", "error")
+        return RedirectResponse("/integrations", status_code=303)
+
+    headers: dict[str, str] = {}
+    _HEADER_FIELDS = (
+        ("X-MCP-Toolsets", toolsets),
+        ("X-MCP-Tools", tools),
+        ("X-MCP-Exclude-Tools", exclude_tools),
+        ("X-MCP-Readonly", readonly),
+        ("X-MCP-Lockdown", lockdown),
+        ("X-MCP-Insiders", insiders),
+        ("X-MCP-Features", features),
+    )
+    for header, value in _HEADER_FIELDS:
+        if value.strip():
+            headers[header] = value.strip()
+
+    patch: dict[str, Any] = {"headers": headers}
+    if endpoint.strip():
+        patch["endpoint"] = endpoint.strip()
+    if rest_endpoint.strip():
+        patch["rest_endpoint"] = rest_endpoint.strip()
+    await update_integration_config(db, "github_mcp", patch)
+    flash(request, "GitHub controls saved.")
+    return RedirectResponse("/integrations", status_code=303)
+
+
 @dashboard_router.post("/dashboard/integrations/{key}/test")
 async def test_integration_action(
     key: str,

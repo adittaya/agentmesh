@@ -43,6 +43,7 @@ from app.routers import api as api_router
 from app.routers import orchestrate as orchestrate_router
 from app.routers import universal_api as universal_router
 from app.schemas import FsReadRequest, FsWriteRequest, ParallelRequest, RunCommandRequest
+from app.security import decrypt_secret, encrypt_secret
 from app.services.accounts import (
     active_connection,
     is_tool_enabled,
@@ -50,12 +51,15 @@ from app.services.accounts import (
 )
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.colab import call_colab_mcp
+from app.services.github_catalog import github_catalog_tools
 from app.services.github_mcp import call_github_mcp
+from app.services.github_rest import call_github_rest_tool
 from app.services.integrations import (
     get_integration,
     integration_tools,
     record_integration_result,
 )
+from app.services.mcp_gateway import load_config
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +226,18 @@ async def _github_tool(
     return result
 
 
+async def _github_rest_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
+) -> Any:
+    try:
+        result = await call_github_rest_tool(name, args, db, integration)
+    except Exception as exc:
+        await record_integration_result(db, "github_mcp", ok=False, message=str(exc))
+        raise
+    await record_integration_result(db, "github_mcp", ok=True, details={"last_tool": name})
+    return result
+
+
 # ── Universal API tools ───────────────────────────────────────────────────────
 
 
@@ -295,11 +311,15 @@ SANDBOX_TOOL_NAMES: dict[str, ToolHandler] = {
     "parallel": _orchestrate_parallel,
 }
 
+_REST_GITHUB_TOOLS = {
+    str(item["name"]) for item in github_catalog_tools() if item.get("toolset") == "files_and_packages"
+}
+
 GITHUB_TOOL_NAMES: dict[str, ToolHandler] = {
-    "github_repo_read": _github_tool,
-    "github_issue_manage": _github_tool,
-    "github_pr_manage": _github_tool,
-    "github_actions_inspect": _github_tool,
+    str(item["name"]): (
+        _github_rest_tool if str(item["name"]) in _REST_GITHUB_TOOLS else _github_tool
+    )
+    for item in github_catalog_tools()
 }
 
 UNIVERSAL_TOOL_NAMES: dict[str, ToolHandler] = {
@@ -397,8 +417,21 @@ async def _effective_integration(
     token, connection = await resolve_active_token(db, provider)
     if not token or connection is None:
         return integration
+    # Merge instead of replace: website-managed toolsets, headers and endpoints
+    # must survive credential rotation through the active connection.
+    merged = load_config(integration)
+    try:
+        credential = json.loads(decrypt_secret(connection.credential_encrypted or ""))
+        if not isinstance(credential, dict):
+            credential = {}
+    except Exception:
+        credential = {}
+    for key in ("access_token", "token", "bearer_token", "api_key"):
+        merged.pop(key, None)
+    merged.update(credential)
+    merged["access_token"] = token
     effective = copy.copy(integration)
-    effective.config_encrypted = connection.credential_encrypted
+    effective.config_encrypted = encrypt_secret(json.dumps(merged, ensure_ascii=False))
     return effective
 
 

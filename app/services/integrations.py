@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Integration, utcnow
 from app.security import decrypt_secret, encrypt_secret
+from app.services.github_catalog import github_catalog_tools
 
 # Built-in integration catalog. Keys are stable identifiers.
 BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
@@ -76,14 +77,9 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
         "key": "github_mcp",
         "name": "GitHub MCP",
         "type": "developer",
-        "description": "Integration with GitHub\'s official MCP service for repository, issue, pull request, and development workflows.",
+        "description": "GitHub repository, release, package and development controls through the official MCP service and server-side REST calls.",
         "endpoint": "https://api.githubcopilot.com/mcp/",
-        "tools": [
-            {"name": "github_repo_read", "description": "Read repository content and metadata (authorized)."},
-            {"name": "github_issue_manage", "description": "Work with issues (authorized)."},
-            {"name": "github_pr_manage", "description": "Work with pull requests (authorized)."},
-            {"name": "github_actions_inspect", "description": "Inspect workflows and runs (authorized)."},
-        ],
+        "tools": github_catalog_tools(),
     },
     {
         "key": "package_downloader",
@@ -123,6 +119,12 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
         "tools": [],
     },
 ]
+
+# Give every catalog entry a stable group for the website's tool list.
+for _integration_item in BUILTIN_INTEGRATIONS:
+    for _tool_item in _integration_item.get("tools", []):
+        if isinstance(_tool_item, dict):
+            _tool_item.setdefault("toolset", _integration_item["key"])
 
 
 def _builtin_by_key() -> dict[str, dict[str, Any]]:
