@@ -27,6 +27,7 @@ from app.models import (
     as_utc,
     utcnow,
 )
+from app.project_context import DEFAULT_PROJECT_ID, get_project_id
 from app.security import decrypt_secret, encrypt_secret
 from app.services.integrations import BUILTIN_INTEGRATIONS
 
@@ -117,19 +118,32 @@ async def change_owner_password(db: AsyncSession, user: User, new_password: str)
 # ---------------------------------------------------------------------------
 
 
-def default_redirect_uri(base_url: str) -> str:
-    return f"{base_url.rstrip('/')}/auth/google/callback"
+def default_redirect_uri(base_url: str, project_id: str | None = None) -> str:
+    """Return the OAuth callback URL for a project.
+
+    The default workspace keeps the original unprefixed callback so existing
+    Google client configurations and generated links keep working. Additional
+    projects get their own callback path, which makes parallel OAuth flows safe.
+    """
+
+    root = base_url.rstrip("/")
+    if project_id and project_id != DEFAULT_PROJECT_ID:
+        return f"{root}/{project_id}/auth/google/callback"
+    return f"{root}/auth/google/callback"
 
 
 async def get_oauth_config(db: AsyncSession, base_url: str = "") -> dict[str, Any]:
-    record = await db.get(OAuthClientConfig, "default")
+    project_id = get_project_id(db)
+    record = await db.scalar(
+        select(OAuthClientConfig).where(OAuthClientConfig.project_id == project_id)
+    )
     client_id = record.client_id if record else ""
     redirect_uri = record.redirect_uri if record else ""
     scopes = record.scopes if record else GOOGLE_SCOPES
     secret_configured = bool(record and record.client_secret_encrypted)
     return {
         "client_id": client_id,
-        "redirect_uri": redirect_uri or default_redirect_uri(base_url),
+        "redirect_uri": redirect_uri or default_redirect_uri(base_url, project_id),
         "scopes": scopes,
         "configured": bool(client_id and secret_configured),
         "secret_configured": secret_configured,
@@ -148,9 +162,12 @@ async def save_oauth_config(
             status_code=400,
             code="oauth_config_incomplete",
         )
-    record = await db.get(OAuthClientConfig, "default")
+    project_id = get_project_id(db)
+    record = await db.scalar(
+        select(OAuthClientConfig).where(OAuthClientConfig.project_id == project_id)
+    )
     if record is None:
-        record = OAuthClientConfig(id="default")
+        record = OAuthClientConfig(project_id=project_id)
         db.add(record)
     if client_secret:
         record.client_secret_encrypted = encrypt_secret(client_secret)
@@ -170,7 +187,10 @@ async def save_oauth_config(
 
 
 async def google_oauth_secret(db: AsyncSession) -> str:
-    record = await db.get(OAuthClientConfig, "default")
+    project_id = get_project_id(db)
+    record = await db.scalar(
+        select(OAuthClientConfig).where(OAuthClientConfig.project_id == project_id)
+    )
     if record is None or not record.client_secret_encrypted:
         raise AppError(
             "Google OAuth client is not configured. Add it in Connections.",
@@ -254,6 +274,7 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
         "expires_at": expires_at.isoformat() if expires_at else "",
     }
     connection = ProviderConnection(
+        project_id=get_project_id(db),
         provider="colab",
         label=email or "Google account",
         account=email,
@@ -304,6 +325,7 @@ async def add_github_connection(db: AsyncSession, label: str, token: str) -> Pro
     except Exception:
         pass
     connection = ProviderConnection(
+        project_id=get_project_id(db),
         provider="github",
         label=label.strip() or account or "GitHub token",
         account=account,
@@ -320,20 +342,27 @@ async def add_github_connection(db: AsyncSession, label: str, token: str) -> Pro
 
 
 async def list_connections(db: AsyncSession, provider: str | None = None) -> list[ProviderConnection]:
-    statement = select(ProviderConnection).order_by(ProviderConnection.created_at)
+    statement = select(ProviderConnection).where(
+        ProviderConnection.project_id == get_project_id(db)
+    )
     if provider:
         statement = statement.where(ProviderConnection.provider == provider)
+    statement = statement.order_by(ProviderConnection.created_at)
     result = await db.execute(statement)
     return list(result.scalars().all())
 
 
 async def get_connection(db: AsyncSession, connection_id: str) -> ProviderConnection | None:
-    return await db.get(ProviderConnection, connection_id)
+    connection = await db.get(ProviderConnection, connection_id)
+    if connection is None or connection.project_id != get_project_id(db):
+        return None
+    return connection
 
 
 async def active_connection(db: AsyncSession, provider: str) -> ProviderConnection | None:
     result = await db.execute(
         select(ProviderConnection).where(
+            ProviderConnection.project_id == get_project_id(db),
             ProviderConnection.provider == provider,
             ProviderConnection.is_active.is_(True),
             ProviderConnection.is_enabled.is_(True),
@@ -479,9 +508,14 @@ def connection_public(connection: ProviderConnection) -> dict[str, Any]:
 
 
 async def ensure_tool_permissions(db: AsyncSession) -> None:
+    project_id = get_project_id(db)
     existing = {
         (row.integration_key, row.tool_name)
-        for row in (await db.execute(select(ToolPermission))).scalars().all()
+        for row in (
+            await db.execute(
+                select(ToolPermission).where(ToolPermission.project_id == project_id)
+            )
+        ).scalars().all()
     }
     added = False
     for integration in BUILTIN_INTEGRATIONS:
@@ -489,7 +523,14 @@ async def ensure_tool_permissions(db: AsyncSession) -> None:
             name = tool.get("name") if isinstance(tool, dict) else None
             if not name or (integration["key"], name) in existing:
                 continue
-            db.add(ToolPermission(integration_key=integration["key"], tool_name=name, enabled=True))
+            db.add(
+                ToolPermission(
+                    project_id=project_id,
+                    integration_key=integration["key"],
+                    tool_name=name,
+                    enabled=True,
+                )
+            )
             added = True
     if added:
         await db.commit()
@@ -497,7 +538,12 @@ async def ensure_tool_permissions(db: AsyncSession) -> None:
 
 async def list_tool_permissions(db: AsyncSession) -> dict[str, dict[str, bool]]:
     result: dict[str, dict[str, bool]] = {}
-    for row in (await db.execute(select(ToolPermission))).scalars().all():
+    rows = (
+        await db.execute(
+            select(ToolPermission).where(ToolPermission.project_id == get_project_id(db))
+        )
+    ).scalars().all()
+    for row in rows:
         result.setdefault(row.integration_key, {})[row.tool_name] = bool(row.enabled)
     return result
 
@@ -505,6 +551,7 @@ async def list_tool_permissions(db: AsyncSession) -> dict[str, dict[str, bool]]:
 async def is_tool_enabled(db: AsyncSession, integration_key: str, tool_name: str) -> bool:
     row = await db.execute(
         select(ToolPermission).where(
+            ToolPermission.project_id == get_project_id(db),
             ToolPermission.integration_key == integration_key,
             ToolPermission.tool_name == tool_name,
         )
@@ -516,6 +563,7 @@ async def is_tool_enabled(db: AsyncSession, integration_key: str, tool_name: str
 async def set_tool_permission(db: AsyncSession, integration_key: str, tool_name: str, enabled: bool) -> None:
     row = await db.execute(
         select(ToolPermission).where(
+            ToolPermission.project_id == get_project_id(db),
             ToolPermission.integration_key == integration_key,
             ToolPermission.tool_name == tool_name,
         )
@@ -523,7 +571,10 @@ async def set_tool_permission(db: AsyncSession, integration_key: str, tool_name:
     permission = row.scalar_one_or_none()
     if permission is None:
         permission = ToolPermission(
-            integration_key=integration_key, tool_name=tool_name, enabled=enabled
+            project_id=get_project_id(db),
+            integration_key=integration_key,
+            tool_name=tool_name,
+            enabled=enabled,
         )
         db.add(permission)
     else:
@@ -532,6 +583,8 @@ async def set_tool_permission(db: AsyncSession, integration_key: str, tool_name:
 
 
 async def reset_tool_permissions(db: AsyncSession) -> None:
-    await db.execute(delete(ToolPermission))
+    await db.execute(
+        delete(ToolPermission).where(ToolPermission.project_id == get_project_id(db))
+    )
     await db.commit()
     await ensure_tool_permissions(db)

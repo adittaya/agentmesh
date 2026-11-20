@@ -23,13 +23,16 @@
       </span>
       <span class="brand-copy"><strong>AgentMesh</strong></span>
     </a>
+    <a href="/projects" class="project-chip" aria-label="Active project">
+      {{ current_project.name if current_project else 'Projects' }}
+    </a>
 
     <nav class="desktop-nav" aria-label="Main">
       <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}">Overview</a>
+      <a href="/projects" class="{% if current_page == 'projects' %}active{% endif %}">Projects</a>
       <a href="/connections" class="{% if current_page == 'connections' %}active{% endif %}">Accounts</a>
       <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}">Integrations</a>
       <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}">Colab</a>
-      <a href="/files" class="{% if current_page == 'files' %}active{% endif %}">Files</a>
 
       <details class="more-menu" data-menu>
         <summary class="more-trigger" aria-label="More pages">
@@ -71,9 +74,9 @@
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5M8 17h3"/></svg>
       <span>Colab</span>
     </a>
-    <a href="/files" class="{% if current_page == 'files' %}active{% endif %}">
-      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>
-      <span>Files</span>
+    <a href="/projects" class="{% if current_page == 'projects' %}active{% endif %}">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H3Z"/><path d="M3 7V5a2 2 0 0 1 2-2h4l2 2"/></svg>
+      <span>Projects</span>
     </a>
 
     <details class="more-sheet" data-menu>

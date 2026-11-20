@@ -1,0 +1,126 @@
+"""Project workspace management routes."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.exceptions import AppError
+from app.project_context import DEFAULT_PROJECT_ID, get_project_id
+from app.security import require_site_auth, validate_csrf
+from app.services.projects import (
+    create_project,
+    delete_project,
+    ensure_default_project,
+    list_projects,
+    project_public,
+    rename_project,
+)
+from app.templating import flash, get_base_url, render
+
+DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+router = APIRouter(prefix="/projects", include_in_schema=False, dependencies=[Depends(require_site_auth)])
+
+MCP_PATHS = (
+    ("MCP", "All tools"),
+    ("Collab/MCP", "Colab"),
+    ("Sandbox/MCP", "Sandbox"),
+    ("GitHub/MCP", "GitHub"),
+    ("Package/MCP", "Packages"),
+    ("UniversalAPI/MCP", "Universal API"),
+)
+
+
+def _csrf_guard(request: Request, token: str) -> None:
+    if not validate_csrf(request, token):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token. Reload and try again.")
+
+
+def _selected_project(request: Request) -> str:
+    return str(request.session.get("project_id") or DEFAULT_PROJECT_ID)
+
+
+@router.get("")
+async def projects_page(request: Request, db: DbDep) -> Any:
+    await ensure_default_project(db)
+    projects = [project_public(item) for item in await list_projects(db)]
+    base_url = get_base_url(request)
+    for project in projects:
+        project["endpoints"] = [
+            {"label": label, "url": f"{base_url}/{project['id']}/{path}"}
+            for path, label in MCP_PATHS
+        ]
+    return render(
+        request,
+        "projects.html",
+        projects=projects,
+        selected_project=_selected_project(request),
+        current_page="projects",
+    )
+
+
+@router.post("")
+async def create_project_action(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    name: Annotated[str, Form()] = "",
+    project_id: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    try:
+        project = await create_project(db, name, project_id)
+    except AppError as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse("/projects", status_code=303)
+    flash(request, f"Project '{project.name}' created. Its accounts and settings are isolated.")
+    return RedirectResponse("/projects", status_code=303)
+
+
+@router.post("/{project_id}/select")
+async def select_project(
+    project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    request.session["project_id"] = get_project_id(db)
+    flash(request, "Active project switched.")
+    return RedirectResponse("/projects", status_code=303)
+
+
+@router.post("/{project_id}/rename")
+async def rename_project_action(
+    project_id: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    name: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    try:
+        updated = await rename_project(db, project_id, name)
+    except AppError as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse("/projects", status_code=303)
+    flash(request, f"Project renamed to '{updated.name}'." if updated else "Project not found.", "success" if updated else "error")
+    return RedirectResponse("/projects", status_code=303)
+
+
+@router.post("/{project_id}/delete")
+async def delete_project_action(
+    project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    try:
+        deleted = await delete_project(db, project_id)
+    except AppError as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse("/projects", status_code=303)
+    if deleted and _selected_project(request) == project_id:
+        request.session["project_id"] = DEFAULT_PROJECT_ID
+    flash(request, "Project deleted." if deleted else "Project not found.", "success" if deleted else "error")
+    return RedirectResponse("/projects", status_code=303)

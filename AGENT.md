@@ -31,6 +31,29 @@ The control plane owns downstream provider credentials (CodeSandbox, Google/Cola
 
 Every `/api/v1/*` endpoint except the public download URL requires a token when `CONTROL_API_TOKEN` is configured. Dashboard-generated keys can expire or be revoked. In local development the token may be blank; do not expose that configuration to a network.
 
+### Project workspaces
+
+Projects are isolated workspaces. Each project has its own provider accounts,
+active/default account selection, tool permissions, integration configuration,
+API keys, sandboxes, tasks and files. Insert a project id after the base URL to
+address a non-default workspace:
+
+```bash
+export SC_BASE="https://<domain>/<project_id>"
+curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
+```
+
+The default project is named `default`. Its unprefixed URLs are kept for
+compatibility: `/Collab/MCP` and `{BASE_URL}/api/v1/...` both address the
+default workspace. For any other project use the prefixed form, for example
+`/{project_id}/Collab/MCP` or `/{project_id}/GitHub/MCP`. Public MCP endpoints
+never require an AgentMesh bearer token; they are controlled by that project's
+website toggles and active provider account.
+
+Dashboard-generated keys are project-bound. A key created for project A cannot
+authenticate project B's prefixed API. The static `CONTROL_API_TOKEN` is a
+cross-project break-glass credential.
+
 ### Scoped capabilities
 
 Dashboard-generated keys are scoped. The static `CONTROL_API_TOKEN` has full access. Unknown scopes are ignored, and a key with no recognized scopes has no API access.
@@ -126,11 +149,15 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/packages/plans/{plan_id}` | Inspect one package plan | Bearer (`packages`) |
 | `DELETE` | `/api/v1/packages/plans/{plan_id}` | Clean up a plan and staged files | Bearer (`packages`) |
 | `GET` | `/api/v1/health` | Authenticated health | Bearer |
-| `POST` | `/Collab/MCP` | JSON-RPC 2.0 `tools/call` for Colab tools | Public (website toggle) |
-| `POST` | `/Sandbox/MCP` | JSON-RPC 2.0 `tools/call` for sandbox tools | Public (website toggle) |
-| `POST` | `/Package/MCP` | JSON-RPC 2.0 `tools/call` for package tools | Public (website toggle) |
-| `POST` | `/GitHub/MCP` | JSON-RPC 2.0 `tools/call` for GitHub tools | Public (website toggle) |
-| `POST` | `/UniversalAPI/MCP` | JSON-RPC 2.0 `tools/call` for configured API tools | Public (website toggle) |
+| `POST` | `/{project_id}/Collab/MCP` | JSON-RPC 2.0 `tools/call` for Colab tools | Public (website toggle) |
+| `POST` | `/{project_id}/Sandbox/MCP` | JSON-RPC 2.0 `tools/call` for sandbox tools | Public (website toggle) |
+| `POST` | `/{project_id}/Package/MCP` | JSON-RPC 2.0 `tools/call` for package tools | Public (website toggle) |
+| `POST` | `/{project_id}/GitHub/MCP` | JSON-RPC 2.0 `tools/call` for GitHub tools | Public (website toggle) |
+| `POST` | `/{project_id}/UniversalAPI/MCP` | JSON-RPC 2.0 `tools/call` for configured API tools | Public (website toggle) |
+| `POST` | `/{project_id}/MCP` | All-in-one JSON-RPC 2.0 tool router | Public (website toggle) |
+
+For the default project, omit `/{project_id}`; the unprefixed paths above remain
+valid aliases.
 
 ### 3.1 Create a sandbox profile
 

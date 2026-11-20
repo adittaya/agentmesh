@@ -20,7 +20,7 @@ from app.services.integrations import (
     test_integration,
     update_integration_config,
 )
-from app.templating import flash, get_base_url, render
+from app.templating import flash, get_project_base_url, render
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
@@ -185,7 +185,7 @@ async def test_integration_action(
 @dashboard_router.get("/developer")
 async def developer_console(request: Request, db: DbDep) -> Any:
     records = await list_integrations(db)
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     keys = key_rows(await list_api_keys(db), base_url)
     return render(
         request,
@@ -200,7 +200,7 @@ async def developer_console(request: Request, db: DbDep) -> Any:
 
 @dashboard_router.get("/security")
 async def security_page(request: Request, db: DbDep) -> Any:
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     keys = key_rows(await list_api_keys(db), base_url)
     records = await list_integrations(db)
     return render(

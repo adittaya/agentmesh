@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ApiKey, as_utc, utcnow
+from app.project_context import get_project_id
 from app.security import (
     ALL_SCOPES,
     API_KEY_PREFIX,
@@ -103,6 +104,7 @@ async def create_api_key(
     raw = generate_api_key()
     normalized_scopes = normalize_scopes(scopes)
     record = ApiKey(
+        project_id=get_project_id(db),
         name=clean_name,
         prefix=key_prefix(raw),
         key_hash=hash_api_key(raw),
@@ -117,12 +119,20 @@ async def create_api_key(
 
 
 async def list_api_keys(db: AsyncSession) -> list[ApiKey]:
-    return list((await db.scalars(select(ApiKey).order_by(ApiKey.created_at.desc()))).all())
+    return list(
+        (
+            await db.scalars(
+                select(ApiKey)
+                .where(ApiKey.project_id == get_project_id(db))
+                .order_by(ApiKey.created_at.desc())
+            )
+        ).all()
+    )
 
 
 async def revoke_api_key(db: AsyncSession, key_id: str) -> ApiKey | None:
     record = await db.get(ApiKey, key_id)
-    if record is None:
+    if record is None or record.project_id != get_project_id(db):
         return None
     if record.revoked_at is None:
         record.revoked_at = utcnow()

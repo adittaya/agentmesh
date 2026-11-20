@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.exceptions import AppError
 from app.models import AgentFile, Integration
+from app.project_context import get_project_id
 from app.services.accounts import resolve_active_token
 from app.services.files import (
     build_download_url,
@@ -186,6 +187,7 @@ async def _download(
         raise GitHubRestError(f"GitHub download failed: {type(exc).__name__}") from exc
 
     record = AgentFile(
+        project_id=get_project_id(db),
         token=file_token,
         original_name=original_name,
         stored_name=stored_name,

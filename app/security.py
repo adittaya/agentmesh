@@ -18,6 +18,7 @@ from app.config import settings
 from app.database import get_db
 from app.exceptions import AppError
 from app.models import ApiKey, User, as_utc, utcnow
+from app.project_context import get_project_id
 
 # Capability scopes for website-managed AgentMesh access tokens.
 ALL_SCOPES = "*"
@@ -129,7 +130,12 @@ async def find_valid_api_key(db: AsyncSession, raw: str | None) -> ApiKey | None
 
     if not raw:
         return None
-    record = await db.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw)))
+    record = await db.scalar(
+        select(ApiKey).where(
+            ApiKey.key_hash == hash_api_key(raw),
+            ApiKey.project_id == get_project_id(db),
+        )
+    )
     if record is None or record.revoked_at is not None:
         return None
     if record.expires_at is not None and as_utc(record.expires_at) <= utcnow():

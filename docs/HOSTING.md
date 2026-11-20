@@ -131,5 +131,29 @@ have a `public.users` table. For an explicit, reviewable schema apply
 [`supabase/migrations/20261120000000_agentmesh_owner_and_connections.sql`](../supabase/migrations/20261120000000_agentmesh_owner_and_connections.sql)
 in the Supabase SQL editor. It creates `agentmesh_users`, `oauth_client_configs`,
 `provider_connections`, and `tool_permissions` with `IF NOT EXISTS`, so it is
-safe to re-run. Verify with the query at the end of that file; `/healthz` should
-then report `"database":"ok"` and the website pages should stop returning 500.
+safe to re-run. Then apply
+[`supabase/migrations/20261120110000_agentmesh_project_workspaces.sql`](../supabase/migrations/20261120110000_agentmesh_project_workspaces.sql).
+The second migration creates `agentmesh_projects`, adds `project_id` to every
+project-scoped table, backfills all legacy rows to `default`, and replaces the
+old global uniqueness rules with project-scoped ones. It is also safe to re-run.
+Verify with the three queries at the end of that file; `/healthz` should report
+`"database":"ok"` and the website pages should stop returning 500.
+
+### Project URLs
+
+A project is an isolated workspace for provider accounts, tool permissions and
+integration settings. The website uses a project switcher; machine-facing URLs
+carry the project id in the path:
+
+- `/Collab/MCP` — default workspace (legacy-compatible).
+- `/{project_id}/Collab/MCP` — that project's Colab MCP endpoint.
+- `/{project_id}/GitHub/MCP`, `/{project_id}/Sandbox/MCP`,
+  `/{project_id}/Package/MCP`, `/{project_id}/UniversalAPI/MCP`,
+  `/{project_id}/MCP` — the other project-scoped MCP endpoints.
+- `/{project_id}/api/v1/...` — project-scoped authenticated API.
+- `/{project_id}/auth/google/callback` — project-scoped Google OAuth callback.
+
+Unprefixed MCP/API/agent URLs always resolve the `default` project, regardless
+of the browser's selected project. Generated dashboard keys are bound to their
+project: a key from project A cannot call project B's prefixed API. The static
+`CONTROL_API_TOKEN` remains a cross-project break-glass credential.

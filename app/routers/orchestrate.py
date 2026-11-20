@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import AsyncSessionLocal, get_db
 from app.exceptions import AppError, SandboxNotFound
 from app.models import SandboxProfile
+from app.project_context import get_project_id, set_project_id
 from app.schemas import ParallelRequest, ParallelResponse, ParallelTask, ParallelTaskResult
 from app.security import require_api_scope
 from app.services.bridge import BridgeClient, get_bridge_client
@@ -41,7 +42,14 @@ async def _load_profiles(db: AsyncSession, ids: list[str]) -> dict[str, SandboxP
     if not unique_ids:
         return {}
     profiles = list(
-        (await db.scalars(select(SandboxProfile).where(SandboxProfile.id.in_(unique_ids)))).all()
+        (
+            await db.scalars(
+                select(SandboxProfile).where(
+                    SandboxProfile.project_id == get_project_id(db),
+                    SandboxProfile.id.in_(unique_ids),
+                )
+            )
+        ).all()
     )
     return {profile.id: profile for profile in profiles}
 
@@ -80,13 +88,15 @@ async def _run_parallel_task(
     orchestration_id: str,
     bridge: BridgeClient,
     semaphore: asyncio.Semaphore,
+    project_id: str,
 ) -> ParallelTaskResult:
     name = task.name or f"Task {index + 1}"
     started = time.perf_counter()
     async with semaphore:
         async with AsyncSessionLocal() as db:
+            set_project_id(db, project_id)
             profile = await db.get(SandboxProfile, profile_id)
-            if profile is None:
+            if profile is None or profile.project_id != project_id:
                 return ParallelTaskResult(
                     index=index,
                     name=name,
@@ -265,7 +275,10 @@ async def orchestrate_parallel(
             (
                 await db.scalars(
                     select(SandboxProfile)
-                    .where(SandboxProfile.status == "active")
+                    .where(
+                        SandboxProfile.project_id == get_project_id(db),
+                        SandboxProfile.status == "active",
+                    )
                     .order_by(SandboxProfile.name)
                 )
             ).all()
@@ -311,6 +324,7 @@ async def orchestrate_parallel(
                 orchestration_id,
                 bridge,
                 semaphore,
+                get_project_id(db),
             )
         )
 

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.exceptions import AppError
+from app.project_context import get_project_id
 from app.security import require_site_auth, validate_csrf
 from app.services.accounts import (
     add_github_connection,
@@ -39,6 +40,10 @@ public_router = APIRouter(include_in_schema=False)
 dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_site_auth)])
 
 OAUTH_STATE_KEY = "_google_oauth_state"
+
+
+def _oauth_state_key(project_id: str) -> str:
+    return f"{OAUTH_STATE_KEY}:{project_id}"
 
 
 def _csrf_guard(request: Request, token: str) -> None:
@@ -100,16 +105,19 @@ async def save_google_oauth_config(
 
 @dashboard_router.get("/auth/google/start")
 async def google_oauth_start(request: Request, db: DbDep) -> Any:
+    project_id = get_project_id(db)
     config = await get_oauth_config(db, get_base_url(request))
     if not config["configured"]:
         flash(request, "Add your Google OAuth client ID and secret first.", "error")
         return RedirectResponse("/connections", status_code=303)
-    state = request.session.get(OAUTH_STATE_KEY)
+    state_key = _oauth_state_key(project_id)
+    state = request.session.get(state_key)
     if not isinstance(state, dict) or time.time() - float(state.get("at", 0)) > 600:
         state = {"value": "", "at": time.time()}
     state["value"] = secrets.token_urlsafe(32)
     state["at"] = time.time()
-    request.session[OAUTH_STATE_KEY] = state
+    state["project_id"] = project_id
+    request.session[state_key] = state
     url = build_google_authorize_url(
         config["client_id"], config["redirect_uri"], state["value"], config["scopes"]
     )
@@ -127,9 +135,16 @@ async def google_oauth_callback(
     if error:
         flash(request, f"Google authorization was cancelled: {error}", "error")
         return RedirectResponse("/connections", status_code=303)
-    saved = request.session.get(OAUTH_STATE_KEY)
-    request.session.pop(OAUTH_STATE_KEY, None)
-    if not saved or not state or not hmac.compare_digest(str(saved.get("value", "")), state):
+    project_id = str(request.path_params.get("project_id") or get_project_id(db))
+    state_key = _oauth_state_key(project_id)
+    saved = request.session.get(state_key)
+    request.session.pop(state_key, None)
+    if (
+        not isinstance(saved, dict)
+        or not state
+        or not hmac.compare_digest(str(saved.get("value", "")), state)
+        or (saved.get("project_id") and saved["project_id"] != project_id)
+    ):
         flash(request, "Invalid Google OAuth state. Try connecting again.", "error")
         return RedirectResponse("/connections", status_code=303)
     if not code:
@@ -142,6 +157,7 @@ async def google_oauth_callback(
     except AppError as exc:
         flash(request, exc.message, "error")
         return RedirectResponse("/connections", status_code=303)
+    request.session["project_id"] = project_id
     flash(request, f"Connected Google account {connection.account or connection.label}.")
     return RedirectResponse("/connections", status_code=303)
 

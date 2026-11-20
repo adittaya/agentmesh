@@ -19,6 +19,7 @@ from app.exceptions import (
     SandboxSuspended,
 )
 from app.models import SandboxProfile, TaskRun, utcnow
+from app.project_context import get_project_id
 from app.security import CredentialError, decrypt_secret
 from app.services.bridge import BridgeClient
 
@@ -35,7 +36,7 @@ def iso_utc(value: datetime | None) -> str | None:
 
 async def get_profile_or_404(db: AsyncSession, profile_id: str) -> SandboxProfile:
     profile = await db.get(SandboxProfile, profile_id)
-    if profile is None:
+    if profile is None or profile.project_id != get_project_id(db):
         raise SandboxNotFound(f"No sandbox profile exists with id '{profile_id}'.")
     return profile
 
@@ -94,6 +95,7 @@ async def execute_tracked(
     """
 
     task = TaskRun(
+        project_id=get_project_id(db),
         sandbox_id=profile.id,
         sandbox_name=profile.name,
         kind=kind,

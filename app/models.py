@@ -5,10 +5,21 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+from app.project_context import DEFAULT_PROJECT_ID
 
 
 def utcnow() -> datetime:
@@ -49,12 +60,33 @@ class User(Base):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class Project(Base):
+    """An isolated workspace with its own accounts, permissions and settings."""
+
+    __tablename__ = "agentmesh_projects"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class OAuthClientConfig(Base):
     """Website-managed Google OAuth application settings (no .env required)."""
 
     __tablename__ = "oauth_client_configs"
+    __table_args__ = (UniqueConstraint("project_id", name="uq_oauth_clients_project"),)
 
-    id: Mapped[str] = mapped_column(String(40), primary_key=True, default="default")
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     client_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     redirect_uri: Mapped[str] = mapped_column(String(500), nullable=False, default="")
@@ -70,6 +102,9 @@ class ProviderConnection(Base):
     __tablename__ = "provider_connections"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     provider: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     account: Mapped[str] = mapped_column(String(255), nullable=False, default="")
@@ -91,9 +126,20 @@ class ToolPermission(Base):
     """Website-managed per-tool enable flag for every MCP tool."""
 
     __tablename__ = "tool_permissions"
-    __table_args__ = (Index("ix_tool_permissions_key_tool", "integration_key", "tool_name", unique=True),)
+    __table_args__ = (
+        Index(
+            "uq_tool_permissions_project_key_tool",
+            "project_id",
+            "integration_key",
+            "tool_name",
+            unique=True,
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     integration_key: Mapped[str] = mapped_column(String(80), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(120), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -104,8 +150,12 @@ class ToolPermission(Base):
 
 class SandboxProfile(Base):
     __tablename__ = "sandbox_profiles"
+    __table_args__ = (Index("ix_sandbox_profiles_project_name", "project_id", "name"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     # Fernet ciphertext. Never store or return the plaintext key.
     csb_api_key: Mapped[str] = mapped_column(Text, nullable=False)
@@ -132,6 +182,9 @@ class AgentFile(Base):
     __tablename__ = "agent_files"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
     original_name: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
@@ -161,6 +214,9 @@ class ApiKey(Base):
     __tablename__ = "api_keys"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
@@ -181,6 +237,9 @@ class TaskRun(Base):
     __tablename__ = "task_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     sandbox_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("sandbox_profiles.id", ondelete="SET NULL"),
@@ -215,9 +274,13 @@ class Integration(Base):
     """A managed integration exposed through the AgentMesh tool/MCP registry."""
 
     __tablename__ = "integrations"
+    __table_args__ = (UniqueConstraint("project_id", "key", name="uq_integrations_project_key"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    key: Mapped[str] = mapped_column(String(80), nullable=False, unique=True, index=True)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    key: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -249,6 +312,9 @@ class PackagePlan(Base):
     __tablename__ = "package_plans"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
     plan_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     sandbox_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     sandbox_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")

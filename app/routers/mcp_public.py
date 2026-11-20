@@ -3,7 +3,9 @@
 These routes accept JSON-RPC 2.0 ``tools/call`` (and ``tools/list`` /
 ``initialize``) so an MCP client can reach AgentMesh tools with a single URL::
 
-    POST https://<domain>/Collab/MCP
+    POST https://<domain>/{project_id}/Collab/MCP
+
+The default project may omit the prefix (``/Collab/MCP``) for compatibility.
 
 They intentionally do **not** require an AgentMesh bearer token. Access is
 controlled by the website's integration on/off switch, the active provider
@@ -629,9 +631,10 @@ async def _dispatch_universal(
         )
 
 
-async def _universal_info(db: AsyncSession) -> dict[str, Any]:
+async def _universal_info(db: AsyncSession, project_prefix: str = "") -> dict[str, Any]:
     integrations: list[dict[str, Any]] = []
     for path, endpoint in ENDPOINTS.items():
+        public_path = f"{project_prefix}{path}"
         record = await get_integration(db, endpoint.integration_key)
         provider = {"colab_gpu": "colab", "github_mcp": "github"}.get(endpoint.integration_key)
         configured = bool(record and record.config_encrypted)
@@ -640,13 +643,14 @@ async def _universal_info(db: AsyncSession) -> dict[str, Any]:
         integrations.append(
             {
                 "integration": endpoint.integration_key,
-                "dedicated_path": path,
+                "dedicated_path": public_path,
                 "enabled": bool(record and record.enabled),
                 "configured": configured,
             }
         )
     return {
-        "endpoint": "/MCP",
+        "endpoint": f"{project_prefix}/MCP" if project_prefix else "/MCP",
+        "project_id": project_prefix.strip("/") or None,
         "protocol": "jsonrpc-2.0",
         "mode": "universal",
         "methods": ["initialize", "tools/list", "tools/call"],
@@ -661,9 +665,10 @@ async def _universal_info(db: AsyncSession) -> dict[str, Any]:
     }
 
 
-def _info(integration_key: str, path: str) -> dict[str, Any]:
+def _info(integration_key: str, path: str, project_id: str | None = None) -> dict[str, Any]:
     return {
         "endpoint": path,
+        "project_id": project_id,
         "integration": integration_key,
         "protocol": "jsonrpc-2.0",
         "methods": ["initialize", "tools/list", "tools/call"],
@@ -739,3 +744,87 @@ async def universal_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> d
 @router.get("/UniversalMCP", include_in_schema=False)
 async def universal_mcp_info(db: DbDep) -> dict[str, Any]:
     return await _universal_info(db)
+
+
+# ── Project-scoped endpoints ──────────────────────────────────────────────────
+# Each project is an isolated workspace: the path project id selects the
+# provider connections, tool permissions and integration settings used below.
+
+
+@router.post("/{project_id}/Collab/MCP")
+async def project_collab_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Collab/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/Collab/MCP", include_in_schema=False)
+async def project_collab_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/Collab/MCP"
+    return _info("colab_gpu", path, project_id)
+
+
+@router.post("/{project_id}/Sandbox/MCP")
+async def project_sandbox_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Sandbox/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/Sandbox/MCP", include_in_schema=False)
+async def project_sandbox_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/Sandbox/MCP"
+    return _info("codesandbox_compute", path, project_id)
+
+
+@router.post("/{project_id}/Package/MCP")
+async def project_package_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Package/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/Package/MCP", include_in_schema=False)
+async def project_package_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/Package/MCP"
+    return _info("package_downloader", path, project_id)
+
+
+@router.post("/{project_id}/GitHub/MCP")
+async def project_github_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/GitHub/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/GitHub/MCP", include_in_schema=False)
+async def project_github_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/GitHub/MCP"
+    return _info("github_mcp", path, project_id)
+
+
+@router.post("/{project_id}/UniversalAPI/MCP")
+async def project_universal_api_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/UniversalAPI/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/UniversalAPI/MCP", include_in_schema=False)
+async def project_universal_api_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/UniversalAPI/MCP"
+    return _info("universal_api", path, project_id)
+
+
+@router.post("/{project_id}/MCP")
+@router.post("/{project_id}/UniversalMCP", include_in_schema=False)
+async def project_universal_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch_universal(body, db, bridge)
+
+
+@router.get("/{project_id}/MCP", include_in_schema=False)
+@router.get("/{project_id}/UniversalMCP", include_in_schema=False)
+async def project_universal_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    return await _universal_info(db, f"/{project_id}")

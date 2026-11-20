@@ -170,6 +170,27 @@ button {
   text-transform: uppercase;
 }
 
+.project-chip {
+  display: inline-flex;
+  max-width: 126px;
+  min-height: 30px;
+  align-items: center;
+  padding: 5px 9px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-chip:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+  color: var(--text);
+}
+
 .desktop-nav {
   display: none;
   align-items: center;

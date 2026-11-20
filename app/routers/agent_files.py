@@ -25,6 +25,7 @@ from app.config import settings
 from app.database import get_db
 from app.exceptions import UploadTooLarge
 from app.models import AgentFile, as_utc, utcnow
+from app.project_context import get_project_id
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
 from app.security import require_api_scope
 from app.services.execution import iso_utc
@@ -109,6 +110,7 @@ async def upload_agent_file(
         await file.close()
 
     record = AgentFile(
+        project_id=get_project_id(db),
         token=token,
         original_name=original_name,
         stored_name=stored_name,
@@ -167,7 +169,10 @@ async def list_agent_files(
         (
             await db.scalars(
                 select(AgentFile)
-                .where(AgentFile.expires_at > utcnow())
+                .where(
+                    AgentFile.project_id == get_project_id(db),
+                    AgentFile.expires_at > utcnow(),
+                )
                 .order_by(AgentFile.created_at.desc())
                 .limit(limit)
             )
@@ -183,7 +188,12 @@ async def list_agent_files(
 async def delete_agent_file_api(token: str, db: DbDep) -> dict[str, bool]:
     """Delete an uploaded artifact immediately (auth required)."""
 
-    record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+    record = await db.scalar(
+        select(AgentFile).where(
+            AgentFile.token == token,
+            AgentFile.project_id == get_project_id(db),
+        )
+    )
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
     await delete_agent_file(db, record)

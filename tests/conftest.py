@@ -38,8 +38,10 @@ from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     AgentFile,
     ApiKey,
+    Integration,
     OAuthClientConfig,
     PackagePlan,
+    Project,
     ProviderConnection,
     SandboxProfile,
     TaskRun,
@@ -47,6 +49,7 @@ from app.models import (  # noqa: E402
     User,
     utcnow,
 )
+from app.project_context import DEFAULT_PROJECT_ID  # noqa: E402
 
 
 class FakeBridge:
@@ -143,8 +146,20 @@ async def _truncate() -> None:
         await db.execute(delete(SandboxProfile))
         await db.execute(delete(ToolPermission))
         await db.execute(delete(ProviderConnection))
+        await db.execute(delete(Integration))
         await db.execute(delete(OAuthClientConfig))
+        await db.execute(delete(Project))
         await db.execute(delete(User))
+        db.add(
+            Project(
+                id=DEFAULT_PROJECT_ID,
+                name="Default",
+                description="The original AgentMesh workspace.",
+                is_default=True,
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
         await db.commit()
 
 
@@ -168,12 +183,14 @@ def bridge(client: TestClient) -> FakeBridge:
 
 @pytest.fixture(autouse=True)
 def clean_state(client: TestClient) -> None:
+    client.cookies.clear()
     client.portal.call(_truncate)
     drops = TMP_ROOT / "drops"
     for item in drops.iterdir() if drops.exists() else []:
         if item.is_file():
             item.unlink()
     yield
+    client.cookies.clear()
     client.portal.call(_truncate)
 
 

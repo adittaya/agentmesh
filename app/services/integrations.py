@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Integration, utcnow
+from app.project_context import get_project_id
 from app.security import decrypt_secret, encrypt_secret
 from app.services.github_catalog import github_catalog_tools
 
@@ -265,12 +266,21 @@ def _merge_config_preserving_masks(new: Any, existing: Any, key_name: str | None
 
 
 async def ensure_builtin_integrations(db: AsyncSession) -> None:
-    existing = {row.key for row in (await db.scalars(select(Integration))).all()}
+    project_id = get_project_id(db)
+    existing = {
+        row.key
+        for row in (
+            await db.scalars(
+                select(Integration).where(Integration.project_id == project_id)
+            )
+        ).all()
+    }
     changed = False
     for item in BUILTIN_INTEGRATIONS:
         if item["key"] in existing:
             continue
         rec = Integration(
+            project_id=project_id,
             key=item["key"],
             name=item["name"],
             type=item["type"],
@@ -291,12 +301,26 @@ async def ensure_builtin_integrations(db: AsyncSession) -> None:
 
 async def list_integrations(db: AsyncSession) -> list[Integration]:
     await ensure_builtin_integrations(db)
-    return list((await db.scalars(select(Integration).order_by(Integration.name))).all())
+    project_id = get_project_id(db)
+    return list(
+        (
+            await db.scalars(
+                select(Integration)
+                .where(Integration.project_id == project_id)
+                .order_by(Integration.name)
+            )
+        ).all()
+    )
 
 
 async def get_integration(db: AsyncSession, key: str) -> Integration | None:
     await ensure_builtin_integrations(db)
-    return await db.scalar(select(Integration).where(Integration.key == key))
+    project_id = get_project_id(db)
+    return await db.scalar(
+        select(Integration).where(
+            Integration.project_id == project_id, Integration.key == key
+        )
+    )
 
 
 def integration_public(record: Integration) -> dict[str, Any]:

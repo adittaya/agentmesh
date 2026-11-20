@@ -56,6 +56,7 @@ from app.features.packages.schemas import (
     ResolveDependenciesRequest,
 )
 from app.models import PackagePlan, SandboxProfile, utcnow
+from app.project_context import get_project_id
 from app.services.bridge import BridgeClient
 from app.services.execution import get_profile_or_404
 from app.services.integrations import get_integration
@@ -118,7 +119,12 @@ async def require_integration(db: AsyncSession) -> tuple[Integration, dict[str, 
 
 
 async def get_plan(db: AsyncSession, plan_id: str) -> PackagePlan:
-    plan = await db.scalar(select(PackagePlan).where(PackagePlan.plan_id == plan_id))
+    plan = await db.scalar(
+        select(PackagePlan).where(
+            PackagePlan.plan_id == plan_id,
+            PackagePlan.project_id == get_project_id(db),
+        )
+    )
     if plan is None:
         raise PackagePlanError(f"No package plan exists with id '{plan_id}'.")
     return plan
@@ -254,6 +260,7 @@ async def download_package(
     require_approval = bool(config.get("require_approval", True))
 
     plan = PackagePlan(
+        project_id=get_project_id(db),
         plan_id=plan_id,
         sandbox_id=profile.id if profile else None,
         sandbox_name=profile.name if profile else "",
@@ -467,7 +474,11 @@ async def get_package_status(
 
 
 async def list_plans(db: AsyncSession, sandbox_id: str | None = None) -> dict[str, Any]:
-    statement = select(PackagePlan).order_by(PackagePlan.created_at.desc())
+    statement = (
+        select(PackagePlan)
+        .where(PackagePlan.project_id == get_project_id(db))
+        .order_by(PackagePlan.created_at.desc())
+    )
     if sandbox_id:
         statement = statement.where(PackagePlan.sandbox_id == sandbox_id)
     rows = (await db.scalars(statement.limit(200))).all()
@@ -480,7 +491,7 @@ async def delete_plan(db: AsyncSession, bridge: BridgeClient, plan_id: str) -> d
     plan = await get_plan(db, plan_id)
     if plan.sandbox_id and plan.transferred_parts:
         profile = await db.get(SandboxProfile, plan.sandbox_id)
-        if profile is not None:
+        if profile is not None and profile.project_id == get_project_id(db):
             adapter = SandboxAdapter(db, bridge, profile)
             await adapter.run(
                 cleanup_command(workdir_for(plan.plan_id)),

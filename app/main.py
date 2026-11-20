@@ -32,16 +32,20 @@ from app.routers import (
     integrations,
     mcp_public,
     orchestrate,
+    projects,
     universal_api,
 )
-from app.services.accounts import ensure_tool_permissions
 from app.services.bridge import BridgeClient
 from app.services.files import (
     cleanup_worker,
     ensure_supabase_bucket,
     mark_stale_tasks_interrupted,
 )
-from app.services.integrations import ensure_builtin_integrations
+from app.services.projects import (
+    ensure_default_project,
+    list_projects,
+    seed_project_records,
+)
 from app.services.seed import seed_default_profile
 
 logging.basicConfig(
@@ -66,8 +70,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from app.database import AsyncSessionLocal
 
         async with AsyncSessionLocal() as _db:
-            await ensure_builtin_integrations(_db)
-            await ensure_tool_permissions(_db)
+            await ensure_default_project(_db)
+            for _project in await list_projects(_db):
+                await seed_project_records(_db, _project.id)
     except Exception:
         logger.exception("Failed to seed built-in integrations; continuing startup.")
     stale = await mark_stale_tasks_interrupted()
@@ -131,6 +136,7 @@ app.include_router(universal_api.router)
 app.include_router(github_mcp.router)
 app.include_router(package_router)
 app.include_router(mcp_public.router)
+app.include_router(projects.router)
 app.include_router(accounts.public_router)
 app.include_router(connections.public_router)
 app.include_router(accounts.dashboard_router)
@@ -138,6 +144,26 @@ app.include_router(connections.dashboard_router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)
+
+# Project-prefixed copies of the machine-facing APIs. They share handlers with
+# the unprefixed routes; get_db() scopes each request from the path parameter.
+for _project_api_router in (
+    api.router,
+    orchestrate.router,
+    agent_files.router,
+    integrations.api_router,
+    colab.router,
+    universal_api.router,
+    github_mcp.router,
+    package_router,
+    dashboard.public_router,
+    connections.public_router,
+):
+    app.include_router(
+        _project_api_router,
+        prefix="/{project_id}",
+        include_in_schema=False,
+    )
 
 
 @app.middleware("http")
@@ -163,14 +189,37 @@ async def security_headers(request: Request, call_next: Any) -> Any:
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     path = request.url.path
+    segments = [part for part in path.split("/") if part]
+    prefixed_page = (
+        len(segments) >= 2
+        and segments[1] in {
+            "dashboard",
+            "agent-guide",
+            "keys",
+            "mcp",
+            "files",
+            "integrations",
+            "developer",
+            "security",
+            "colab",
+            "agent.md",
+            "connections",
+            "projects",
+            "account",
+        }
+    )
     if (
-        path == "/"
+        prefixed_page
+        or path == "/"
         or path.startswith("/dashboard")
         or path.startswith("/agent-guide")
         or path.startswith("/keys")
         or path.startswith("/mcp")
         or path.startswith("/files")
         or path.startswith("/integrations")
+        or path.startswith("/connections")
+        or path.startswith("/account")
+        or path.startswith("/projects")
         or path.startswith("/developer")
         or path.startswith("/security")
         or path.startswith("/colab")

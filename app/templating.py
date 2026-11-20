@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from app.config import BASE_DIR, settings
+from app.project_context import DEFAULT_PROJECT_ID
 from app.security import get_csrf_token
 
 TEMPLATES_DIR = BASE_DIR / "app" / "templates"
@@ -82,6 +83,20 @@ def get_base_url(request: Request) -> str:
     return (settings.public_base_url or str(request.base_url)).rstrip("/")
 
 
+def project_prefix(request: Request) -> str:
+    """Return the URL prefix for the request's active project."""
+
+    project = getattr(request.state, "project", None)
+    project_id = getattr(project, "id", DEFAULT_PROJECT_ID)
+    return "" if project_id == DEFAULT_PROJECT_ID else f"/{project_id}"
+
+
+def get_project_base_url(request: Request) -> str:
+    """Base URL that includes the current project prefix."""
+
+    return f"{get_base_url(request)}{project_prefix(request)}"
+
+
 def flash(request: Request, message: str, category: str = "success") -> None:
     items = request.session.setdefault("_flashes", [])
     items.append({"message": message, "category": category})
@@ -109,6 +124,8 @@ def render(
             "environment": settings.environment,
             "file_ttl_days": settings.file_ttl_days,
             "max_upload_bytes": settings.max_upload_bytes,
+            "current_project": getattr(request.state, "project", None),
+            "project_prefix": project_prefix(request),
         }
     )
     return templates.TemplateResponse(

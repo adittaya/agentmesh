@@ -17,6 +17,7 @@ from app.config import BASE_DIR, settings
 from app.database import get_db
 from app.exceptions import AppError
 from app.models import AgentFile, SandboxProfile, TaskRun, utcnow
+from app.project_context import get_project_id
 from app.schemas import MACHINE_TIERS
 from app.security import (
     CredentialError,
@@ -53,7 +54,7 @@ from app.services.files import (
     store_upload_stream,
 )
 from app.services.integrations import list_integrations
-from app.templating import flash, get_base_url, render, render_partial
+from app.templating import flash, get_project_base_url, render, render_partial
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +81,24 @@ def _redirect(path: str = "/") -> RedirectResponse:
     return RedirectResponse(path, status_code=status.HTTP_303_SEE_OTHER)
 
 
+async def _project_sandbox(db: AsyncSession, profile_id: str) -> SandboxProfile | None:
+    """Load a sandbox only when it belongs to the active project."""
+
+    profile = await db.get(SandboxProfile, profile_id)
+    if profile is None or profile.project_id != get_project_id(db):
+        return None
+    return profile
+
+
 async def _task_sets(db: AsyncSession) -> tuple[list[TaskRun], list[TaskRun]]:
     active = list(
         (
             await db.scalars(
                 select(TaskRun)
-                .where(TaskRun.status.in_(["queued", "running"]))
+                .where(
+                    TaskRun.project_id == get_project_id(db),
+                    TaskRun.status.in_(["queued", "running"]),
+                )
                 .order_by(desc(TaskRun.created_at))
                 .limit(30)
             )
@@ -95,7 +108,10 @@ async def _task_sets(db: AsyncSession) -> tuple[list[TaskRun], list[TaskRun]]:
         (
             await db.scalars(
                 select(TaskRun)
-                .where(TaskRun.status.notin_(["queued", "running"]))
+                .where(
+                    TaskRun.project_id == get_project_id(db),
+                    TaskRun.status.notin_(["queued", "running"]),
+                )
                 .order_by(desc(TaskRun.created_at))
                 .limit(10)
             )
@@ -129,16 +145,18 @@ async def dashboard(request: Request, db: DbDep) -> Any:
     profiles = list(
         (
             await db.scalars(
-                select(SandboxProfile).order_by(desc(SandboxProfile.created_at))
+                select(SandboxProfile)
+                .where(SandboxProfile.project_id == get_project_id(db))
+                .order_by(desc(SandboxProfile.created_at))
             )
         ).all()
     )
 
     count_rows = (
         await db.execute(
-            select(SandboxProfile.status, func.count(SandboxProfile.id)).group_by(
-                SandboxProfile.status
-            )
+            select(SandboxProfile.status, func.count(SandboxProfile.id))
+            .where(SandboxProfile.project_id == get_project_id(db))
+            .group_by(SandboxProfile.status)
         )
     ).all()
     counts = {str(row[0]): int(row[1]) for row in count_rows}
@@ -151,7 +169,10 @@ async def dashboard(request: Request, db: DbDep) -> Any:
     active_task_rows = (
         await db.execute(
             select(TaskRun.sandbox_id, func.count(TaskRun.id))
-            .where(TaskRun.status.in_(["queued", "running"]))
+            .where(
+                TaskRun.project_id == get_project_id(db),
+                TaskRun.status.in_(["queued", "running"]),
+            )
             .group_by(TaskRun.sandbox_id)
         )
     ).all()
@@ -162,7 +183,7 @@ async def dashboard(request: Request, db: DbDep) -> Any:
             select(
                 func.count(AgentFile.id),
                 func.coalesce(func.sum(AgentFile.size_bytes), 0),
-            )
+            ).where(AgentFile.project_id == get_project_id(db))
         )
     ).one()
     try:
@@ -262,6 +283,7 @@ async def create_sandbox(
         return _redirect("/")
 
     profile = SandboxProfile(
+        project_id=get_project_id(db),
         name=clean_name,
         csb_api_key=encrypt_secret(api_key),
         csb_sandbox_id=clean_sandbox_id,
@@ -286,7 +308,7 @@ async def edit_sandbox(
     vm_tier: Annotated[str, Form()] = "Micro",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    profile = await db.get(SandboxProfile, profile_id)
+    profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
         return _redirect("/")
@@ -348,7 +370,7 @@ async def delete_sandbox(
     csrf_token: Annotated[str, Form()],
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    profile = await db.get(SandboxProfile, profile_id)
+    profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
         return _redirect("/")
@@ -379,7 +401,7 @@ async def refresh_sandbox_status(
     csrf_token: Annotated[str, Form()],
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    profile = await db.get(SandboxProfile, profile_id)
+    profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
         return _redirect("/")
@@ -413,7 +435,7 @@ async def resume_sandbox(
     csrf_token: Annotated[str, Form()],
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    profile = await db.get(SandboxProfile, profile_id)
+    profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
         return _redirect("/")
@@ -447,7 +469,7 @@ async def hibernate_sandbox(
     csrf_token: Annotated[str, Form()],
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    profile = await db.get(SandboxProfile, profile_id)
+    profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
         return _redirect("/")
@@ -523,7 +545,7 @@ async def system_status_partial(request: Request, bridge: BridgeDep) -> Any:
 
 @router.get("/keys")
 async def keys_page(request: Request, db: DbDep) -> Any:
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     return render(
         request,
         "keys.html",
@@ -545,7 +567,7 @@ async def create_key(
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     try:
         record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"])
     except ValueError as exc:
@@ -588,7 +610,7 @@ async def revoke_key(
 
 @router.get("/mcp")
 async def mcp_page(request: Request, db: DbDep) -> Any:
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     return render(
         request,
         "mcp.html",
@@ -612,7 +634,7 @@ async def create_mcp_key(
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     try:
         record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"])
     except ValueError as exc:
@@ -647,7 +669,7 @@ async def resolve_mcp_token(
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     raw = token.strip()
     record = await find_valid_api_key(db, raw)
     static_ok = bool(settings.control_api_token) and hmac.compare_digest(
@@ -671,12 +693,15 @@ async def resolve_mcp_token(
 
 @router.get("/files")
 async def files_page(request: Request, db: DbDep) -> Any:
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     records = list(
         (
             await db.scalars(
                 select(AgentFile)
-                .where(AgentFile.expires_at > utcnow())
+                .where(
+                    AgentFile.project_id == get_project_id(db),
+                    AgentFile.expires_at > utcnow(),
+                )
                 .order_by(desc(AgentFile.created_at))
                 .limit(100)
             )
@@ -724,6 +749,7 @@ async def upload_dashboard_file(
         await file.close()
 
     record = AgentFile(
+        project_id=get_project_id(db),
         token=token,
         original_name=original_name,
         stored_name=stored_name,
@@ -740,12 +766,15 @@ async def upload_dashboard_file(
         await delete_stored_file(stored_name)
         raise
 
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     records = list(
         (
             await db.scalars(
                 select(AgentFile)
-                .where(AgentFile.expires_at > utcnow())
+                .where(
+                    AgentFile.project_id == get_project_id(db),
+                    AgentFile.expires_at > utcnow(),
+                )
                 .order_by(desc(AgentFile.created_at))
                 .limit(100)
             )
@@ -764,7 +793,7 @@ async def upload_dashboard_file(
 
 @router.get("/agent-guide")
 async def agent_guide(request: Request, db: DbDep) -> Any:
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     active_keys = [
         row for row in await _key_rows(db, base_url) if row["status"] == "active"
     ]
@@ -807,7 +836,7 @@ async def agent_markdown(
     if not path.is_file():
         raise HTTPException(status_code=404, detail="AGENT.md is not installed.")
 
-    base_url = get_base_url(request)
+    base_url = get_project_base_url(request)
     text = path.read_text(encoding="utf-8")
     # The manifest is a template: the deployment hostname is injected at runtime.
     text = text.replace("{BASE_URL}", base_url)

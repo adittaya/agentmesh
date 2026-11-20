@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Any
 
+from fastapi import HTTPException, Request
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import settings
+from app.project_context import DEFAULT_PROJECT_ID, set_project_id
 
 
 class Base(DeclarativeBase):
@@ -43,9 +45,45 @@ if settings.database_url.startswith("sqlite"):
         cursor.close()
 
 
-async def get_db() -> AsyncIterator[AsyncSession]:
+async def _resolve_request_project(request: Request, session: AsyncSession) -> str:
+    """Resolve the project for one request: URL, session selection, then default."""
+
+    from app.models import Project
+
+    raw_id = request.path_params.get("project_id")
+    if raw_id:
+        project = await session.get(Project, str(raw_id))
+        if project is None:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        request.state.project = project
+        return set_project_id(session, project.id)
+
+    path = request.url.path
+    # Human dashboard pages follow the project selected in the website session.
+    # Machine-facing URLs stay stable: unprefixed MCP/API/agent routes always
+    # resolve the default project, even if the browser has another selected.
+    machine_route = (
+        path.endswith("/MCP")
+        or path.endswith("/agent.md")
+        or "/api/" in path
+        or path.startswith("/agent.md")
+    )
+    selected = DEFAULT_PROJECT_ID if machine_route else (
+        getattr(request, "session", {}).get("project_id") or DEFAULT_PROJECT_ID
+    )
+    project = await session.get(Project, str(selected))
+    if project is None and selected != DEFAULT_PROJECT_ID:
+        project = await session.get(Project, DEFAULT_PROJECT_ID)
+    if project is not None:
+        request.state.project = project
+        return set_project_id(session, project.id)
+    return set_project_id(session, str(selected))
+
+
+async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
     async with AsyncSessionLocal() as session:
         try:
+            await _resolve_request_project(request, session)
             yield session
         except Exception:
             await session.rollback()
@@ -54,14 +92,31 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 async def _ensure_schema_compat(connection) -> None:
     """Best-effort additive schema updates for deployments without migrations."""
+
     statements = [
         "ALTER TABLE api_keys ADD COLUMN scopes VARCHAR(500) NOT NULL DEFAULT '*'",
+        "ALTER TABLE api_keys ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE sandbox_profiles ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE task_runs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE agent_files ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE oauth_client_configs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE provider_connections ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE tool_permissions ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE integrations ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        "ALTER TABLE package_plans ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+        # Supabase/Postgres: key used to be globally unique. Project-scoped
+        # integrations need one record per key per project.
+        "ALTER TABLE integrations DROP CONSTRAINT IF EXISTS integrations_key_key",
+        "DROP INDEX IF EXISTS ix_tool_permissions_key_tool",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
     ]
     for stmt in statements:
         try:
             await connection.exec_driver_sql(stmt)
         except Exception:
-            # Column/table may already exist or backend may differ; ignore.
+            # Column/table/constraint may already exist or backend may differ.
             pass
 
 
@@ -79,3 +134,19 @@ async def init_db() -> None:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
         await _ensure_schema_compat(connection)
+        from app.models import Project, utcnow
+
+        try:
+            await connection.execute(
+                Project.__table__.insert().values(
+                    id=DEFAULT_PROJECT_ID,
+                    name="Default",
+                    description="The original AgentMesh workspace.",
+                    is_default=True,
+                    created_at=utcnow(),
+                    updated_at=utcnow(),
+                )
+            )
+        except Exception:
+            # Default project already exists.
+            pass

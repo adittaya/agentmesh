@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.models import SandboxProfile, utcnow
+from app.project_context import get_project_id
 from app.schemas import (
     FsReadRequest,
     FsReadResponse,
@@ -49,7 +50,13 @@ async def list_sandboxes(db: DbDep) -> SandboxListResponse:
     """Discover profile IDs that can be targeted by the other endpoints."""
 
     profiles = list(
-        (await db.scalars(select(SandboxProfile).order_by(SandboxProfile.name))).all()
+        (
+            await db.scalars(
+                select(SandboxProfile)
+                .where(SandboxProfile.project_id == get_project_id(db))
+                .order_by(SandboxProfile.name)
+            )
+        ).all()
     )
     items: list[SandboxPublic] = []
     for profile in profiles:
@@ -92,6 +99,7 @@ async def create_sandbox_profile(
         )
 
     profile = SandboxProfile(
+        project_id=get_project_id(db),
         name=body.name,
         csb_api_key=encrypt_secret(body.csb_api_key),
         csb_sandbox_id=sandbox_id,

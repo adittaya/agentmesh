@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.models import OAuthClientConfig, ProviderConnection, User
+from app.project_context import DEFAULT_PROJECT_ID
 from app.security import decrypt_secret, encrypt_secret
 from app.services.integrations import set_integration_enabled
 from app.services.mcp_gateway import load_config as integration_load_config
@@ -167,7 +168,11 @@ def test_google_oauth_config_callback_stores_encrypted_tokens(
 
     async def _read() -> dict[str, Any]:
         async with AsyncSessionLocal() as db:
-            oauth = await db.get(OAuthClientConfig, "default")
+            oauth = await db.scalar(
+                select(OAuthClientConfig).where(
+                    OAuthClientConfig.project_id == DEFAULT_PROJECT_ID
+                )
+            )
             assert oauth is not None
             assert oauth.client_id == "client-123.apps.googleusercontent.com"
             assert oauth.client_secret_encrypted
