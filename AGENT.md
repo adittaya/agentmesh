@@ -591,7 +591,7 @@ AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh b
 Supported methods on all paths: `initialize`, `tools/list`, `tools/call`. A `GET` on any path returns a usage document.
 
 ```bash
-BASE="https://sandbox-commander.pages.dev"
+BASE="https://agentmesh-aoq.pages.dev"
 
 # Discover available tools for an integration
 curl -s -X POST "$BASE/Sandbox/MCP" -H 'Content-Type: application/json' \

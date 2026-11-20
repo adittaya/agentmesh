@@ -12,7 +12,7 @@
 
 - API namespace and core endpoints: `/api/v1/*`, `/healthz`, `/docs`, `/agent.md`, sandbox/file/orchestration/dashboard flows.
 - Render: Docker-based app/bridge runtime shape kept; `render.yaml` service name and `PUBLIC_BASE_URL` references retained for compatibility where required.
-- Cloudflare: proxy/worker routing behavior preserved; `cloudflare/wrangler.toml`/Pages worker and legacy/public origin references kept (e.g. `https://sandbox-commander.pages.dev`, legacy origins) to avoid breaking live routing.
+- Cloudflare: proxy/worker routing behavior preserved; `cloudflare/wrangler.toml`/Pages worker and legacy/public origin references kept (e.g. `https://agentmesh-aoq.pages.dev`, legacy origins) to avoid breaking live routing.
 - DB default path/URL retained for compatibility: `sqlite+aiosqlite:///./data/sandbox_commander.db`.
 - CodeSandbox control-plane behavior and upstream dependency semantics preserved (not simulated).
 
@@ -93,11 +93,11 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 
 - New router `app/routers/mcp_public.py` (wired in `app/main.py`) exposes JSON-RPC 2.0 `tools/call`, `tools/list` and `initialize` at dedicated paths `/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/GitHub/MCP`, `/UniversalAPI/MCP`, plus an all-in-one `/MCP` (alias `/UniversalMCP`). No AgentMesh bearer token is required; each tool is gated by its integration's `enabled` flag and, for external providers, `config_encrypted`. `tools/list` on `/MCP` only returns tools from enabled integrations, and `GET /MCP` reports `enabled`/`configured` and dedicated paths.
 - Tool execution reuses the existing authenticated service functions (`app.routers.api/orchestrate/universal_api`, `call_colab_mcp`, `call_github_mcp`, package `service`), so task tracking, approval tokens and error handling stay identical. Errors are JSON-RPC: -32001 disabled, -32002 unconfigured, -32601 unknown tool/method, -32602 invalid params, -32000 application error (with `data.code`).
-- Cloudflare `_worker.js` is a transparent proxy with no auth layer, so the public paths work through `https://sandbox-commander.pages.dev/...` unchanged.
+- Cloudflare `_worker.js` is a transparent proxy with no auth layer, so the public paths work through `https://agentmesh-aoq.pages.dev/...` unchanged.
 - Docs: `AGENT.md` §3.14 (dedicated + universal, curl examples, error codes), endpoint table, tool map, prompt rules; `app/agent_prompt.py` §15; `README.md` feature/layout and test counts.
 - New `tests/test_public_mcp.py` (17 tests) covers registration, no-token access with `CONTROL_API_TOKEN` set, tools/list/initialize, toggle gating, alias, all tool families via mocks, error translation, and toggle-state discovery. Test count now 77.
 - Final validation: `pytest -q` **77 passed**, `make lint` clean, `make e2e` 20/20, `make demo` OK, compileall/node --check/bash -n clean. Commit `fc5f19a` pushed; Render deploy live.
-- Deployment fix: Cloudflare Pages project `sandbox-commander` still proxied to the suspended legacy Render service. Updated its production `BACKEND_ORIGIN` secret to `https://agentmesh-y4mf.onrender.com` (preserved `LEGACY_ORIGINS`) via the Cloudflare API, then re-deployed the Pages worker with `wrangler pages deploy`. Verified `https://sandbox-commander.pages.dev/MCP`, `/Sandbox/MCP` (tools/list and tools/call), `/Collab/MCP` toggle error (`-32001`) and `/healthz` all return 200.
+- Deployment/domain fix: the old Cloudflare Pages project proxied to the suspended legacy Render service. Its production `BACKEND_ORIGIN` was corrected to `https://agentmesh-y4mf.onrender.com`, then the user requested a hostname rename with no alias. Exact `agentmesh.pages.dev` is reserved by an existing Cloudflare Access app (`8000015`), so a new Pages project named `agentmesh` was created and Cloudflare assigned `agentmesh-aoq.pages.dev`. The Worker was deployed there, verified (`/MCP`, `/Sandbox/MCP`, `/Collab/MCP` toggle error, `/healthz` all 200), the old `sandbox-commander.pages.dev` project was deleted (old URL now 530), Render `PUBLIC_BASE_URL` was updated, and all docs/config now use `https://agentmesh-aoq.pages.dev`.
 
 ## Repository Notes
 - Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.

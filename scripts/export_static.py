@@ -28,7 +28,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 BRIDGE_PORT = 8798
-PROJECT_URL = "https://sandbox-commander.pages.dev"
+PROJECT_URL = "https://agentmesh-aoq.pages.dev"
 
 # Demo credentials are visible in the published static files on purpose. They
 # are not valid against a production API; they only make the tokenized MCP preview

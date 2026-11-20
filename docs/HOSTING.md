@@ -28,7 +28,7 @@ table below reflects the providers checked for this project.
 ## Recommended architecture: Cloudflare in front of Render
 
 ```
-https://sandbox-commander.pages.dev
+https://agentmesh-aoq.pages.dev
             │  Cloudflare Pages (public, same-origin proxy)
             ▼
 https://<service>.onrender.com  (private origin)
@@ -60,7 +60,7 @@ rewrites generated absolute URLs and `Location` headers to the public host, and
 strips `rndr-*` / `x-render-*` response headers. The Render hostname stays in the
 Worker secret, not in the UI.
 
-- Public URL: **https://sandbox-commander.pages.dev** (the older workers.dev URL remains available as a fallback)
+- Public URL: **https://agentmesh-aoq.pages.dev**. The exact `agentmesh.pages.dev` hostname is reserved by an existing Cloudflare Access app, so Cloudflare assigned the suffixed Pages domain.
 - Free plan: 100,000 dynamic requests/day, 100 MB request body, no card.
 - Verified through the Worker: dashboard auth and CSRF, key create/revoke, MCP
   manifest token, and a 50 MB upload/download with matching SHA-256.
@@ -73,14 +73,15 @@ Deploy:
 ```bash
 export CLOUDFLARE_API_TOKEN='...'
 export CLOUDFLARE_ACCOUNT_ID='...'
-npx wrangler deploy --config cloudflare/wrangler.toml
-printf '%s' 'https://<service>.onrender.com' | \
-  npx wrangler secret put BACKEND_ORIGIN --config cloudflare/wrangler.toml
+# Public Pages project is `agentmesh`; its assigned host is agentmesh-aoq.pages.dev.
+npx wrangler pages deploy <directory-with-pages-worker> --project-name=agentmesh --branch=main
 ```
 
-Keep `PUBLIC_BASE_URL` on Render pointed at the Cloudflare URL when possible. The
+Set the Pages project's production `BACKEND_ORIGIN` (`secret_text`) to the Render
+service URL and keep `LEGACY_ORIGINS` for older worker/Firebase aliases. The
 Worker also rewrites old Render and Firebase URLs in HTML, JSON, text, and
-redirects as a safety net.
+redirects as a safety net. Keep `PUBLIC_BASE_URL` on Render pointed at
+`https://agentmesh-aoq.pages.dev`.
 
 ### Free-tier limits to expect
 

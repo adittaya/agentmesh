@@ -20,7 +20,7 @@ The CodeSandbox API key is encrypted with Fernet (derived from `SECRET_KEY`) and
 
 ## Live app
 
-**https://sandbox-commander.pages.dev**
+**https://agentmesh-aoq.pages.dev**
 
 A Cloudflare Pages project is the public front door. It proxies every request to the
 private Render origin, so the dashboard, API, MCP manifests, uploads, and
@@ -81,7 +81,7 @@ encrypted in the database and never stored in the repository or the blueprint.
 5. Open the Cloudflare URL above, add a sandbox account, and use the API.
 
 ```bash
-export SC_BASE='https://sandbox-commander.pages.dev'
+export SC_BASE='https://agentmesh-aoq.pages.dev'
 export SC_TOKEN='the Render-generated API token'
 
 curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"

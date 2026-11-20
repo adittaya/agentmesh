@@ -32,7 +32,7 @@ services:
       # If a trusted proxy address is known, set TRUSTED_PROXY_HOSTS explicitly.
       # Public origin. Render stays private behind the Cloudflare Worker.
       - key: PUBLIC_BASE_URL
-        value: https://sandbox-commander.pages.dev
+        value: https://agentmesh-aoq.pages.dev
       # Persistent profiles/task history. Use the Supabase "session pooler"
       # host (IPv4) on port 5432, not the IPv6-only db.* host.
       - key: DATABASE_URL
