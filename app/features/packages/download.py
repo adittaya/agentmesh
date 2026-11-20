@@ -83,6 +83,7 @@ async def call_download_service(
         arguments,
         default_endpoint=endpoint,
         timeout=timeout,
+        endpoint_override=endpoint,
     )
 
 

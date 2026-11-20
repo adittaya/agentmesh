@@ -531,7 +531,7 @@ Configuration on the `package_downloader` integration (MCP Connections dashboard
 
 | Config key | Purpose |
 | --- | --- |
-| `service_endpoint` | HTTPS URL of the internet-connected MCP download service (JSON-RPC `tools/call`). |
+| `service_endpoint` | HTTPS URL of the internet-connected MCP download service (JSON-RPC `tools/call`). This value wins over any other configured endpoint for download-service calls. |
 | `download_tool` | Service tool for artifact retrieval (default `download_package`). |
 | `access_token` / `api_key` | Server-side credential for the download service. |
 | `allowed_tools` / `denied_tools` | Tool allow/deny lists, enforced by the shared MCP gateway. |

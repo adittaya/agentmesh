@@ -171,6 +171,7 @@ async def call_mcp_http(
     auth_header: str = "Authorization",
     token_prefix: str = "Bearer ",
     token_keys: tuple[str, ...] = ("access_token", "bearer_token", "token", "api_key"),
+    endpoint_override: str | None = None,
 ) -> dict[str, Any]:
     config = load_config(integration)
     if not _is_tool_allowed(integration, tool_name):
@@ -180,7 +181,12 @@ async def call_mcp_http(
             code="tool_not_permitted",
         )
     endpoint = await assert_safe_upstream_url(
-        str(config.get("endpoint") or integration.endpoint or default_endpoint).strip()
+        str(
+            endpoint_override
+            or config.get("endpoint")
+            or integration.endpoint
+            or default_endpoint
+        ).strip()
     )
     token = ""
     for key in token_keys:

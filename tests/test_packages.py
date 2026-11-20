@@ -22,6 +22,7 @@ from app.features.packages.detect import (
     parse_os_release,
     select_manager,
 )
+from app.features.packages.download import call_download_service
 from app.features.packages.errors import PackageManagerMismatch
 from app.services.api_keys import create_api_key
 from app.services.integrations import get_integration, update_integration_config
@@ -150,6 +151,77 @@ def test_assemble_command_verifies_checksum() -> None:
     assert "a" * 64 in command
     with pytest.raises(ValueError):
         assemble_bundle_command("/tmp/plan", "not-a-checksum")
+
+
+def test_download_service_endpoint_overrides_integration_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`service_endpoint` must win over the integration's local REST endpoint."""
+
+    config = {
+        "service_endpoint": "https://download.example.test/mcp",
+        "access_token": "svc-token",
+    }
+    captured: dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            return {"jsonrpc": "2.0", "id": "agentmesh-package_downloader", "result": {}}
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> FakeResponse:
+            captured["url"] = url
+            captured["headers"] = kwargs["headers"]
+            captured["payload"] = kwargs["json"]
+            return FakeResponse()
+
+    async def _safe_url(url: str) -> str:
+        return url
+
+    async def _run() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            await update_integration_config(db, "package_downloader", config)
+            integration = await get_integration(db, "package_downloader")
+        assert integration is not None
+        assert integration.endpoint == "/api/v1/packages"
+        assert "endpoint" not in config
+        return await call_download_service(
+            integration,
+            config,
+            "download_package",
+            {"packages": [{"name": "curl"}]},
+        )
+
+    async def _reset() -> None:
+        async with AsyncSessionLocal() as db:
+            record = await get_integration(db, "package_downloader")
+            assert record is not None
+            record.config_encrypted = None
+            await db.commit()
+
+    monkeypatch.setattr("app.services.mcp_gateway.assert_safe_upstream_url", _safe_url)
+    monkeypatch.setattr("app.services.mcp_gateway.httpx.AsyncClient", FakeClient)
+
+    try:
+        result = client.portal.call(_run)
+        assert result["endpoint"] == "https://download.example.test/mcp"
+        assert captured["url"] == "https://download.example.test/mcp"
+        assert captured["headers"]["Authorization"] == "Bearer svc-token"
+        assert captured["payload"]["params"]["name"] == "download_package"
+    finally:
+        client.portal.call(_reset)
 
 
 # --- API workflow -----------------------------------------------------------
