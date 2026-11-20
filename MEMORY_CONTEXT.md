@@ -112,6 +112,17 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Committed as `911560a` ("Add website-managed accounts, provider connections, and tool access controls") and pushed to `origin/main`; subsequent auth UI polish is committed on top. The push needed explicit auth because the environment's default `GITHUB_TOKEN` belongs to a different account; the GitHub PAT used for the push was pasted in chat and must be rotated.
 - Pending: Render/Cloudflare live verification of `/signup`, `/login`, `/connections`, `/MCP`, `/Collab/MCP`, `/GitHub/MCP`; static demo redeploy if Cloudflare Pages does not auto-rebuild.
 
+### Supabase schema & deployment fix (2026-11-20)
+
+- Live site initially returned 500 on every human page (`/`, `/signup`, `/login`, `/connections`, `/account`, `/MCP`) because the four new website tables did not exist in Supabase. `create_all` had created only the original tables — the deployed Render image was running code from before the new models were added.
+- Confirmed via Supabase Management API (`GET /v1/projects/{ref}/database/query/read-only`) that only `integrations`, `api_keys`, `agent_files`, `sandbox_profiles`, `task_runs`, `render_keepalive` existed.
+- Created `supabase/migrations/20261120000000_agentmesh_owner_and_connections.sql` with `CREATE TABLE IF NOT EXISTS` for `agentmesh_users` (namespaced to avoid Supabase's common `public.users` collision), `oauth_client_configs`, `provider_connections`, `tool_permissions`; applied it via the Management API write endpoint (`POST /v1/projects/{ref}/database/query`).
+- First migration used `integer` for boolean fields, which broke `/MCP` on PostgreSQL with `argument of IS TRUE must be type boolean, not type integer` (`active_connection` uses `.is_(True)`). Fixed by changing `User.is_owner`, `ProviderConnection.is_active/is_enabled`, and `ToolPermission.enabled` to SQLAlchemy `Boolean` in `app/models.py` and `boolean` in the migration; altered the live Supabase columns (drop default → cast `USING col <> 0` → set new boolean default).
+- Verified after fix: `/`, `/signup`, `/connections`, `/MCP`, `/UniversalMCP`, `/GitHub/MCP`, `/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/healthz` all 200; `/login` and `/account` correctly 303 → `/signup` while setup is open.
+- Validation after fix: `git diff --check`, `make lint`, `pytest -q` 84 passed, `compileall` clean. Committed as `6ebe507` ("Fix Supabase boolean columns for website account schema") and pushed; Render auto-deploy triggered.
+- Docs: `docs/HOSTING.md` now links the migration file and explains the namespaced owner table + explicit Supabase apply path.
+- Stitch design project created and linked: `AgentMesh Design System`, id `14389163257652180573`, bound in `.stitch.json` (committed in `deb6412` together with the 18 installed skill files). Capture from the live deployed site is the next step (all routes selected by the user).
+
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
 - `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
