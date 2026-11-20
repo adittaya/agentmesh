@@ -5,7 +5,6 @@
 
 {% block content %}
 <div class="page-head">
-  <p class="eyebrow">Access</p>
   <h1>API keys</h1>
   <p class="sub">Mint website-managed access keys, choose how long they live, and copy tokenized MCP connection URLs without exposing provider credentials to MCP clients.</p>
 </div>
@@ -17,7 +16,7 @@
       <h2>Key created</h2>
       <p>{{ new_key.record.name }}</p>
     </div>
-    <span class="badge badge-active">copy now</span>
+    
   </div>
   <div class="card-body">
     <p class="hint">This is the only time the raw key is shown separately. The MCP URL below also embeds it, so store both somewhere safe.</p>
