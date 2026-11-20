@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.security import require_api_scope, require_dashboard_auth, validate_csrf
+from app.security import require_api_scope, require_site_auth, validate_csrf
 from app.services.api_keys import EXPIRY_OPTIONS, key_rows, list_api_keys
 from app.services.integrations import (
     get_integration,
@@ -25,7 +25,7 @@ from app.templating import flash, get_base_url, render
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 api_router = APIRouter(prefix="/api/v1/integrations", tags=["Integrations"], dependencies=[Depends(require_api_scope("integrations"))])
-dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_dashboard_auth)])
+dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_site_auth)])
 
 
 def _csrf_guard(request: Request, token: str) -> None:

@@ -574,7 +574,7 @@ Errors are stable: `incompatible_package_manager` (422), `download_service_not_c
 
 ### 3.14 Friendly MCP endpoints (no bearer token)
 
-AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh bearer token — access is controlled entirely by the integration on/off switch and server-side credentials in the website (MCP Connections). Turning an integration off there immediately returns a JSON-RPC `-32001` error. Human dashboard login is unaffected.
+AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh bearer token — access is controlled by the integration on/off switch, the active provider connection, and per-tool toggles in the website (Connections). Turning an integration off there immediately returns a JSON-RPC `-32001` error; disabling one tool returns `-32003`. Human dashboard login is unaffected.
 
 **Dedicated endpoints** expose one integration each:
 
@@ -632,7 +632,21 @@ Successful `tools/call` responses use MCP content blocks and also include `struc
 {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{...}"}],"structuredContent":{...}}}
 ```
 
-JSON-RPC error codes: `-32600` invalid request, `-32601` method/tool not found, `-32602` invalid params, `-32603` internal error, `-32000` application error (details in `error.data.code`), `-32001` integration disabled, `-32002` integration enabled but not authorized.
+JSON-RPC error codes: `-32600` invalid request, `-32601` method/tool not found, `-32602` invalid params, `-32603` internal error, `-32000` application error (details in `error.data.code`), `-32001` integration disabled, `-32002` integration enabled but not authorized, `-32003` tool disabled in website tool-access controls.
+
+### 3.15 Website owner accounts and provider connections
+
+AgentMesh is a personal, single-owner website. The first visit to `/signup` creates the owner account; sign-up then closes and `/login` handles later sessions. Legacy `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` HTTP Basic still works as a fallback, but is no longer required in production.
+
+All provider credentials are managed in the website, not in `.env`:
+
+1. Open **Connections** (`/connections`) and add a Google **Web application** OAuth client ID, secret, and redirect URI. The secret is Fernet-encrypted in the database. Leave the secret field blank on later saves to keep the stored value.
+2. Enable the Colab API in Google Cloud and add the displayed redirect URI to the OAuth client. Click **Connect Google Colab account** once per Google account. Google authorization-code responses are verified with a short-lived session `state`; access and refresh tokens are encrypted at rest and refreshed automatically.
+3. Add one or more GitHub personal access tokens in the same page. Their `/user` identity is looked up when possible; the token is encrypted at rest.
+4. Use **Make active** to choose which Colab or GitHub account the friendly MCP endpoints use. Only one connection per provider is active; inactive connections remain available as standby accounts.
+5. Use **MCP tool access** to enable or disable every registered tool. Toggles apply to both the dedicated and all-in-one MCP paths and to the authenticated `/api/v1/*` tool routes. A disabled tool returns JSON-RPC `-32003` (or HTTP 403 on REST routes).
+
+Legacy integration-config credentials still work as a fallback when no active website connection exists, so existing deployments keep working after the upgrade.
 
 ---
 
@@ -1151,8 +1165,9 @@ Begin by discovering sandboxes/integrations, then use the smallest set of tools 
 ### Security
 
 - `CONTROL_API_TOKEN` protects every agent endpoint. Set it in production. Dashboard-generated keys also work and can be expired or revoked per integration.
-- `DASHBOARD_USERNAME`/`DASHBOARD_PASSWORD` protect the credential dashboard with HTTP Basic.
-- CodeSandbox API keys are encrypted with Fernet, derived from `SECRET_KEY`. Rotating `SECRET_KEY` invalidates saved keys; re-enter them.
+- The first `/signup` creates the single owner account; sign-up then closes. Password hashes use PBKDF2-HMAC-SHA256 with a random salt.
+- `DASHBOARD_USERNAME`/`DASHBOARD_PASSWORD` optionally protect the credential dashboard with legacy HTTP Basic. They are no longer required in production and no longer hold provider credentials.
+- Google OAuth client secrets, Colab access/refresh tokens, GitHub tokens, and CodeSandbox API keys are encrypted with Fernet, derived from `SECRET_KEY`. Rotating `SECRET_KEY` invalidates saved secrets; re-enter them in the website.
 - The Node bridge binds to `127.0.0.1` by default and requires `X-Bridge-Secret`.
 - The public download token is a capability URL. Treat it like a password; anyone with the link can download the file until it expires.
 - Put the service behind HTTPS. Set `PUBLIC_BASE_URL` and `COOKIE_SECURE=true`.
@@ -1187,7 +1202,9 @@ Begin by discovering sandboxes/integrations, then use the smallest set of tools 
 | `credential_error` | `SECRET_KEY` changed; re-enter the token. |
 | `sandbox_suspended` | Call `POST .../resume`, then retry. |
 | Upload `413` | Raise `MAX_UPLOAD_BYTES` or split the artifact. |
-| Dashboard login loop | Check `DASHBOARD_USERNAME`/`PASSWORD`; behind HTTPS set `COOKIE_SECURE=true`. |
+| Dashboard login loop | Sign in with the owner account created at `/signup`; if using legacy Basic, check `DASHBOARD_USERNAME`/`PASSWORD`. Behind HTTPS set `COOKIE_SECURE=true`. |
+| MCP says integration unauthorized | Open **Connections**, add/activate a provider account, and confirm the integration master toggle is on in **Registry**. |
+| MCP says tool disabled | Enable the tool in **Connections → MCP tool access**. |
 
 ---
 

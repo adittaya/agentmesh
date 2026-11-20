@@ -244,6 +244,12 @@ def rewrite_links(document: str) -> str:
         ('src="/static/', 'src="static/'),
         ('href="/agent-guide#', 'href="agent-guide.html#'),
         ('href="/agent-guide"', 'href="agent-guide.html"'),
+        ('href="/connections"', 'href="connections.html"'),
+        ('href="/auth/google/start"', 'href="connections.html"'),
+        ('href="/account/password"', 'href="account.html"'),
+        ('href="/account"', 'href="account.html"'),
+        ('href="/signup"', 'href="account.html"'),
+        ('href="/login"', 'href="account.html"'),
         ('href="/integrations"', 'href="integrations.html"'),
         ('href="/colab"', 'href="colab.html"'),
         ('href="/developer"', 'href="developer.html"'),
@@ -456,6 +462,8 @@ def main() -> None:
             client.portal.call(seed)
             pages = {
                 "index.html": ("/", "dashboard"),
+                "connections.html": ("/connections", "connections"),
+                "account.html": ("/signup", "account"),
                 "integrations.html": ("/integrations", "integrations"),
                 "colab.html": ("/colab", "colab"),
                 "developer.html": ("/developer", "developer"),

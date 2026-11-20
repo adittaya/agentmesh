@@ -6,9 +6,10 @@ These routes accept JSON-RPC 2.0 ``tools/call`` (and ``tools/list`` /
     POST https://<domain>/Collab/MCP
 
 They intentionally do **not** require an AgentMesh bearer token. Access is
-controlled by the website's integration on/off switch and server-side provider
-credentials: disabling an integration in MCP Connections immediately disables
-its public MCP endpoint. The human dashboard keeps its own HTTP Basic login.
+controlled by the website's integration on/off switch, the active provider
+connection, and per-tool toggles: disabling an integration or tool in
+Connections immediately disables its public MCP endpoint. The human dashboard
+uses its own owner session login (with optional legacy Basic fallback).
 
 All tool execution is delegated to the same service functions used by the
 authenticated ``/api/v1/*`` endpoints, so behaviour, task tracking, approval
@@ -17,6 +18,7 @@ rules and error handling stay identical.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from dataclasses import dataclass
@@ -41,6 +43,11 @@ from app.routers import api as api_router
 from app.routers import orchestrate as orchestrate_router
 from app.routers import universal_api as universal_router
 from app.schemas import FsReadRequest, FsWriteRequest, ParallelRequest, RunCommandRequest
+from app.services.accounts import (
+    active_connection,
+    is_tool_enabled,
+    resolve_active_token,
+)
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.colab import call_colab_mcp
 from app.services.github_mcp import call_github_mcp
@@ -66,6 +73,7 @@ INTERNAL_ERROR = -32603
 APP_ERROR = -32000
 INTEGRATION_DISABLED = -32001
 INTEGRATION_NOT_CONFIGURED = -32002
+TOOL_NOT_PERMITTED = -32003
 
 SERVER_INFO = {
     "name": "AgentMesh Public MCP",
@@ -318,6 +326,33 @@ ENDPOINTS: dict[str, _Endpoint] = {
     "/UniversalAPI/MCP": _Endpoint("universal_api", True, UNIVERSAL_TOOL_NAMES),
 }
 
+# Public tool aliases map back to the canonical names used by the website's
+# per-tool permission controls. Unknown names fall through to the website
+# default (enabled) so legacy GitHub fallback calls keep working.
+TOOL_ALIASES: dict[str, dict[str, str]] = {
+    "codesandbox_compute": {
+        "list_sandboxes": "sandbox_list",
+        "run_command": "sandbox_run",
+        "fs_read": "sandbox_fs_read",
+        "fs_write": "sandbox_fs_write",
+        "specs": "sandbox_specs",
+        "status": "sandbox_status",
+        "resume": "sandbox_resume",
+        "hibernate": "sandbox_hibernate",
+        "parallel": "orchestrate_parallel",
+    },
+    "universal_api": {
+        "universal_api_call": "api_call",
+        "list_endpoints": "api_list_endpoints",
+        "health_check": "api_health_check",
+    },
+}
+
+
+def _canonical_tool_name(integration_key: str, name: str) -> str:
+    return TOOL_ALIASES.get(integration_key, {}).get(name, name)
+
+
 # Flat tool registry for the all-in-one endpoint. Dedicated endpoints keep their
 # own (possibly aliased) names; the universal endpoint uses canonical names.
 UNIVERSAL_TOOLS: dict[str, tuple[_Endpoint, ToolHandler]] = {}
@@ -346,8 +381,29 @@ def _mcp_content(result: Any) -> dict[str, Any]:
     return content
 
 
+async def _effective_integration(
+    integration: Integration, db: AsyncSession
+) -> Integration:
+    """Use the website-managed active connection when one exists.
+
+    Colab and GitHub can be connected multiple times from the website. The
+    active connection overrides the legacy integration config so old deployments
+    keep working while new credentials are managed entirely in the database.
+    """
+
+    provider = {"colab_gpu": "colab", "github_mcp": "github"}.get(integration.key)
+    if not provider:
+        return integration
+    token, connection = await resolve_active_token(db, provider)
+    if not token or connection is None:
+        return integration
+    effective = copy.copy(integration)
+    effective.config_encrypted = connection.credential_encrypted
+    return effective
+
+
 async def _gate(endpoint: _Endpoint, db: AsyncSession) -> Integration:
-    """Enforce the website integration toggle before any tool executes."""
+    """Enforce website toggles and resolve the active provider connection."""
 
     integration = await get_integration(db, endpoint.integration_key)
     if integration is None or not integration.enabled:
@@ -356,11 +412,13 @@ async def _gate(endpoint: _Endpoint, db: AsyncSession) -> Integration:
             "This MCP integration is disabled. Enable it in MCP Connections.",
             {"integration": endpoint.integration_key},
         )
+    integration = await _effective_integration(integration, db)
     if endpoint.require_configured and not integration.config_encrypted:
         raise _RpcError(
             INTEGRATION_NOT_CONFIGURED,
             "This MCP integration is enabled but not authorized. "
-            "Configure its server-side credentials in MCP Connections.",
+            "Connect a provider account in Connections, or configure its "
+            "server-side credentials in the integration registry.",
             {"integration": endpoint.integration_key},
         )
     return integration
@@ -380,6 +438,15 @@ async def _execute_tool(
     handler = endpoint.handlers.get(name) or endpoint.fallback
     if handler is None:
         return _error_response(rpc_id, METHOD_NOT_FOUND, f"Unknown tool: {name}")
+
+    canonical_name = _canonical_tool_name(endpoint.integration_key, name)
+    if not await is_tool_enabled(db, endpoint.integration_key, canonical_name):
+        return _error_response(
+            rpc_id,
+            TOOL_NOT_PERMITTED,
+            f"Tool '{canonical_name}' is disabled in MCP Connections.",
+            {"integration": endpoint.integration_key, "tool": canonical_name},
+        )
 
     try:
         result = await handler(name, arguments, db, bridge, integration)
@@ -419,15 +486,20 @@ async def _dispatch(
         integration = await _gate(endpoint, db)
 
         if body.method == "tools/list":
-            tools = [
-                {
-                    "name": item.get("name"),
-                    "description": item.get("description", ""),
-                    "inputSchema": {"type": "object", "additionalProperties": True},
-                }
-                for item in integration_tools(integration)
-                if item.get("name")
-            ]
+            tools: list[dict[str, Any]] = []
+            for item in integration_tools(integration):
+                tool_name = item.get("name")
+                if not tool_name or not await is_tool_enabled(
+                    db, endpoint.integration_key, str(tool_name)
+                ):
+                    continue
+                tools.append(
+                    {
+                        "name": tool_name,
+                        "description": item.get("description", ""),
+                        "inputSchema": {"type": "object", "additionalProperties": True},
+                    }
+                )
             return _result_response(rpc_id, {"tools": tools})
 
         if body.method != "tools/call":
@@ -479,7 +551,11 @@ async def _dispatch_universal(
                     continue
                 for item in integration_tools(integration):
                     name = item.get("name")
-                    if not name or name in seen:
+                    if (
+                        not name
+                        or name in seen
+                        or not await is_tool_enabled(db, endpoint.integration_key, str(name))
+                    ):
                         continue
                     seen.add(name)
                     tools.append(
@@ -524,12 +600,16 @@ async def _universal_info(db: AsyncSession) -> dict[str, Any]:
     integrations: list[dict[str, Any]] = []
     for path, endpoint in ENDPOINTS.items():
         record = await get_integration(db, endpoint.integration_key)
+        provider = {"colab_gpu": "colab", "github_mcp": "github"}.get(endpoint.integration_key)
+        configured = bool(record and record.config_encrypted)
+        if provider and await active_connection(db, provider) is not None:
+            configured = True
         integrations.append(
             {
                 "integration": endpoint.integration_key,
                 "dedicated_path": path,
                 "enabled": bool(record and record.enabled),
-                "configured": bool(record and record.config_encrypted),
+                "configured": configured,
             }
         )
     return {
@@ -544,7 +624,7 @@ async def _universal_info(db: AsyncSession) -> dict[str, Any]:
             "params": {"name": "<tool_name>", "arguments": {}},
             "id": 1,
         },
-        "note": "No bearer token required. Each tool is gated by its integration toggle in MCP Connections.",
+        "note": "No bearer token required. Tools use the website's active provider connection and are gated by integration and per-tool toggles in Connections.",
     }
 
 
@@ -560,7 +640,7 @@ def _info(integration_key: str, path: str) -> dict[str, Any]:
             "params": {"name": "<tool_name>", "arguments": {}},
             "id": 1,
         },
-        "note": "No bearer token required. Enable and authorize this integration in MCP Connections.",
+        "note": "No bearer token required. Enable the integration and choose its active provider account in Connections.",
     }
 
 

@@ -113,10 +113,11 @@ signed Storage URLs, so artifact bytes do not pass through the Render container.
 3. Add a Supabase `DATABASE_URL`, `SUPABASE_URL` and
    `SUPABASE_SERVICE_ROLE_KEY`. Do **not** put CodeSandbox credentials in the
    blueprint: each account is added through the website/API after deploy.
-4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the service's
-   Environment tab.
-5. Open the Cloudflare URL above, sign in, and add one sandbox profile per
-   CodeSandbox account from the dashboard.
+4. Copy `CONTROL_API_TOKEN` from the service's Environment tab. Provider
+   credentials are added in the website, not in environment variables.
+5. Open the Cloudflare URL above, create the owner account at `/signup`, then
+   add Colab/GitHub connections in **Connections** and sandbox profiles from the
+   dashboard.
 6. Call the same Cloudflare URL with curl.
 
 Cloudflare is only the public proxy; Render still runs both processes. There is

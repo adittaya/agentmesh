@@ -16,10 +16,6 @@ services:
         generateValue: true
       - key: BRIDGE_SHARED_SECRET
         generateValue: true
-      - key: DASHBOARD_USERNAME
-        value: commander
-      - key: DASHBOARD_PASSWORD
-        generateValue: true
       - key: MOCK_CODESANDBOX
         value: "false"
       - key: CLEANUP_ENABLED

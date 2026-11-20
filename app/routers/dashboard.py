@@ -23,7 +23,7 @@ from app.security import (
     decrypt_secret,
     encrypt_secret,
     find_valid_api_key,
-    require_dashboard_auth,
+    require_site_auth,
     validate_csrf,
 )
 from app.services.api_keys import (
@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(
     include_in_schema=False,
-    dependencies=[Depends(require_dashboard_auth)],
+    dependencies=[Depends(require_site_auth)],
 )
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 BridgeDep = Annotated[BridgeClient, Depends(get_bridge_client)]

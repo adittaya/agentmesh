@@ -1,0 +1,298 @@
+"""Tests for website owner accounts, provider connections and tool access."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.database import AsyncSessionLocal
+from app.models import OAuthClientConfig, ProviderConnection
+from app.security import decrypt_secret
+from app.services.integrations import set_integration_enabled
+from app.services.mcp_gateway import load_config as integration_load_config
+
+
+def _csrf(client: TestClient, path: str) -> str:
+    page = client.get(path)
+    assert page.status_code == 200, page.text
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert match, f"CSRF token not rendered on {path}"
+    return match.group(1)
+
+
+def _rpc(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments or {}},
+        "id": 1,
+    }
+
+
+class _FakeResponse:
+    status_code = 200
+
+    def json(self) -> dict[str, Any]:
+        return {"login": "octocat"}
+
+
+class _FakeAsyncClient:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def __aenter__(self) -> "_FakeAsyncClient":
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    async def get(self, *args: Any, **kwargs: Any) -> _FakeResponse:
+        return _FakeResponse()
+
+
+def test_owner_signup_login_logout_and_password_change(client: TestClient) -> None:
+    client.cookies.clear()
+
+    token = _csrf(client, "/signup")
+    created = client.post(
+        "/signup",
+        data={
+            "csrf_token": token,
+            "email": "Owner@Example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    assert created.headers["location"] == "/connections"
+
+    closed = client.get("/signup", follow_redirects=False)
+    assert closed.status_code == 303
+    assert closed.headers["location"] == "/login"
+
+    account = client.get("/account")
+    assert account.status_code == 200
+    assert "owner@example.com" in account.text
+
+    token = _csrf(client, "/account")
+    changed = client.post(
+        "/account/password",
+        data={
+            "csrf_token": token,
+            "new_password": "another-strong-password",
+            "confirm_password": "another-strong-password",
+        },
+        follow_redirects=False,
+    )
+    assert changed.status_code == 303
+
+    token = _csrf(client, "/account")
+    logged_out = client.post(
+        "/logout", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert logged_out.status_code == 303
+    assert logged_out.headers["location"] == "/login"
+    assert client.get("/account").status_code == 401
+
+    token = _csrf(client, "/login")
+    logged_in = client.post(
+        "/login",
+        data={
+            "csrf_token": token,
+            "email": "owner@example.com",
+            "password": "another-strong-password",
+        },
+        follow_redirects=False,
+    )
+    assert logged_in.status_code == 303
+    assert logged_in.headers["location"] == "/account"
+
+
+def test_google_oauth_config_callback_stores_encrypted_tokens(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.cookies.clear()
+
+    token = _csrf(client, "/connections")
+    saved = client.post(
+        "/dashboard/oauth/config",
+        data={
+            "csrf_token": token,
+            "client_id": "client-123.apps.googleusercontent.com",
+            "client_secret": "secret-abc",
+            "redirect_uri": "https://agentmesh-aoq.pages.dev/auth/google/callback",
+            "scopes": "openid https://www.googleapis.com/auth/colaboratory",
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+
+    async def _fake_exchange(db: Any, code: str, redirect_uri: str) -> dict[str, Any]:
+        return {
+            "access_token": "google-access-token",
+            "refresh_token": "google-refresh-token",
+            "expires_in": 3600,
+            "scope": "openid https://www.googleapis.com/auth/colaboratory",
+        }
+
+    async def _fake_profile(access_token: str) -> str:
+        return "owner@gmail.com"
+
+    monkeypatch.setattr("app.routers.connections.exchange_google_code", _fake_exchange)
+    monkeypatch.setattr("app.services.accounts.fetch_google_profile", _fake_profile)
+
+    start = client.get("/auth/google/start", follow_redirects=False)
+    assert start.status_code == 303
+    assert start.headers["location"].startswith("https://accounts.google.com/")
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+
+    callback = client.get(
+        "/auth/google/callback",
+        params={"code": "auth-code", "state": state},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 303
+    assert callback.headers["location"] == "/connections"
+
+    async def _read() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            oauth = await db.get(OAuthClientConfig, "default")
+            assert oauth is not None
+            assert oauth.client_id == "client-123.apps.googleusercontent.com"
+            assert oauth.client_secret_encrypted
+            assert "secret-abc" not in oauth.client_secret_encrypted
+            assert decrypt_secret(oauth.client_secret_encrypted) == "secret-abc"
+
+            connection = (
+                await db.execute(select(ProviderConnection).where(ProviderConnection.provider == "colab"))
+            ).scalar_one()
+            assert connection.account == "owner@gmail.com"
+            assert "google-access-token" not in connection.credential_encrypted
+            stored = json.loads(decrypt_secret(connection.credential_encrypted))
+            assert stored["access_token"] == "google-access-token"
+            assert stored["refresh_token"] == "google-refresh-token"
+            return {"active": bool(connection.is_active)}
+
+    assert client.portal.call(_read)["active"] is True
+    assert "owner@gmail.com" in client.get("/connections").text
+
+
+def test_github_connection_form_encrypts_token_and_selects_active(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.cookies.clear()
+    monkeypatch.setattr("app.services.accounts.httpx.AsyncClient", _FakeAsyncClient)
+
+    token = _csrf(client, "/connections")
+    response = client.post(
+        "/dashboard/connections/github",
+        data={
+            "csrf_token": token,
+            "label": "My PAT",
+            "token": "ghp_super_secret",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    async def _read() -> str:
+        async with AsyncSessionLocal() as db:
+            connection = (
+                await db.execute(select(ProviderConnection).where(ProviderConnection.provider == "github"))
+            ).scalar_one()
+            assert connection.account == "octocat"
+            assert "ghp_super_secret" not in connection.credential_encrypted
+            stored = json.loads(decrypt_secret(connection.credential_encrypted))
+            return str(stored["access_token"])
+
+    assert client.portal.call(_read) == "ghp_super_secret"
+    assert "octocat" in client.get("/connections").text
+
+
+async def _github_connection(token: str, label: str) -> str:
+    from app.security import encrypt_secret
+
+    async with AsyncSessionLocal() as db:
+        connection = ProviderConnection(
+            provider="github",
+            label=label,
+            account=label,
+            credential_encrypted=encrypt_secret(json.dumps({"access_token": token})),
+            is_active=False,
+            is_enabled=True,
+            status="connected",
+        )
+        db.add(connection)
+        await db.commit()
+        await db.refresh(connection)
+        return str(connection.id)
+
+
+def test_active_github_connection_overrides_legacy_config_and_tool_toggle_blocks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.accounts import set_connection_active, set_tool_permission
+
+    async def _enable_github() -> None:
+        async with AsyncSessionLocal() as db:
+            await set_integration_enabled(db, "github_mcp", True)
+
+    async def _activate(connection_id: str) -> None:
+        async with AsyncSessionLocal() as db:
+            await set_connection_active(db, connection_id)
+
+    client.portal.call(_enable_github)
+    first_id = client.portal.call(_github_connection, "first-token", "first")
+    second_id = client.portal.call(_github_connection, "second-token", "second")
+    client.portal.call(_activate, first_id)
+    client.portal.call(_activate, second_id)
+
+    seen: list[str] = []
+
+    async def _fake_call(integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        config = integration_load_config(integration)
+        seen.append(str(config.get("access_token")))
+        return {"tool": tool_name, "token": config.get("access_token")}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_github_mcp", _fake_call)
+
+    response = client.post("/GitHub/MCP", json=_rpc("github_repo_read"))
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["structuredContent"]["token"] == "second-token"
+    assert seen == ["second-token"]
+
+    async def _deny() -> None:
+        async with AsyncSessionLocal() as db:
+            await set_tool_permission(db, "github_mcp", "github_repo_read", False)
+
+    client.portal.call(_deny)
+
+    listed = client.post(
+        "/GitHub/MCP", json={"jsonrpc": "2.0", "method": "tools/list", "id": 2}
+    ).json()["result"]["tools"]
+    assert "github_repo_read" not in {item["name"] for item in listed}
+
+    denied = client.post("/GitHub/MCP", json=_rpc("github_repo_read")).json()
+    assert denied["error"]["code"] == -32003
+    assert denied["error"]["data"]["tool"] == "github_repo_read"
+
+
+def test_alias_uses_canonical_tool_permission(client: TestClient) -> None:
+    from app.services.accounts import set_tool_permission
+
+    async def _deny() -> None:
+        async with AsyncSessionLocal() as db:
+            await set_tool_permission(db, "codesandbox_compute", "sandbox_list", False)
+
+    client.portal.call(_deny)
+
+    denied = client.post("/Sandbox/MCP", json=_rpc("list_sandboxes")).json()
+    assert denied["error"]["code"] == -32003
+    assert denied["error"]["data"]["tool"] == "sandbox_list"

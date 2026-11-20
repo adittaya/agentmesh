@@ -20,9 +20,9 @@
 <section class="card">
   <div class="card-head"><div><h2>Runtime &amp; session controls</h2><p>Backed by https://colaboratory.googleapis.com/mcp</p></div></div>
   <div class="card-body">
-    <p class="hint">This console is wired to the AgentMesh Colab integration registry. Configure Google/Colab authorization in <a href="/integrations">MCP Connections</a> so the backend can call the official Colab MCP API securely. Once configured and authorized, agents can start/list/get runtimes, inspect GPUs, manage sessions, execute code, install packages, transfer files, and stop runtimes through AgentMesh tool calls.</p>
+    <p class="hint">This console is wired to the AgentMesh Colab integration registry. Add your Google OAuth client and connect one or more Google accounts in <a href="/connections">Connections</a> so the backend can call the official Colab MCP API securely. The active connection is used by <code>/Collab/MCP</code> and <code>/MCP</code>. Once authorized, agents can start/list/get runtimes, inspect GPUs, manage sessions, execute code, install packages, transfer files, and stop runtimes through AgentMesh tool calls.</p>
     <div class="list-actions mt-2">
-      <a class="btn btn-sm" href="/integrations">Configure integration</a>
+      <a class="btn btn-sm" href="/connections">Connect Google account</a>
       <a class="btn btn-sm btn-ghost" href="/developer">Developer console</a>
     </div>
     <div class="mt-2">

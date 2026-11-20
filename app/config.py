@@ -177,10 +177,9 @@ class Settings(BaseSettings):
                 raise ValueError("Set a strong, unique SECRET_KEY before running in production.")
             if not self.control_api_token:
                 raise ValueError("CONTROL_API_TOKEN is required in production.")
-            if not self.dashboard_auth_enabled:
-                raise ValueError(
-                    "DASHBOARD_USERNAME and DASHBOARD_PASSWORD are required in production."
-                )
+            # Dashboard credentials are optional: the website owner account is
+            # created from /signup and provider credentials are stored in the
+            # database. Basic credentials remain supported as a fallback.
             if (
                 len(self.bridge_shared_secret) < 24
                 or self.bridge_shared_secret == "dev-bridge-secret"
@@ -235,7 +234,8 @@ class Settings(BaseSettings):
             )
         if not self.dashboard_auth_enabled:
             logger.warning(
-                "DASHBOARD_USERNAME/PASSWORD are not set — the credential dashboard is public."
+                "DASHBOARD_USERNAME/PASSWORD are not set — use /signup to create the owner account; "
+                "the legacy Basic dashboard fallback is disabled."
             )
         if self.bridge_shared_secret == "dev-bridge-secret" or _is_placeholder(
             self.bridge_shared_secret

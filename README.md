@@ -67,18 +67,22 @@ Render runs the real backend on a stable `https://<service>.onrender.com` origin
 not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
 Node bridge in one free container; `render.yaml` is a one-click blueprint.
 
-The production origin is private behind the Cloudflare Worker above. Sign in at
-the Cloudflare URL with `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD`, then add one
-profile per CodeSandbox account from the dashboard. CodeSandbox API keys are
-encrypted in the database and never stored in the repository or the blueprint.
+The production origin is private behind the Cloudflare Worker above. Open the
+Cloudflare URL and create the owner account at `/signup` (sign-up closes after
+the first account). Then use **Connections** to add Google Colab accounts and
+GitHub tokens, and **MCP Connections** to add one profile per CodeSandbox
+account. All provider secrets are encrypted in the database and never stored in
+the repository or the blueprint.
 
 1. Create a free Render account with GitHub (no payment details).
 2. Click the button above, or **New → Blueprint** and connect this repository.
 3. Set `DATABASE_URL` (Supabase/Neon session pooler) and the `SUPABASE_*`
    storage variables when prompted. Without them the service falls back to
    ephemeral SQLite and local files.
-4. Copy `CONTROL_API_TOKEN` and `DASHBOARD_PASSWORD` from the Render Environment tab.
-5. Open the Cloudflare URL above, add a sandbox account, and use the API.
+4. Copy `CONTROL_API_TOKEN` from the Render Environment tab. Provider credentials
+   do not belong in environment variables.
+5. Open the Cloudflare URL above, create the owner account, add connections, and
+   use the API.
 
 ```bash
 export SC_BASE='https://agentmesh-aoq.pages.dev'
@@ -149,9 +153,9 @@ any VPS; the app itself is unchanged.
 - **Parallel orchestration** — round-robin or least-loaded scheduling across active sandboxes with `asyncio.gather` and bounded concurrency.
 - **Auto-wake** — bridge reconnects hibernated sessions and retries once; FastAPI adds a second resume/retry layer.
 - **File dropzone** — dashboard upload with 1-day, 1-week, 1-month, or never expiry; public link plus a copy-ready `curl` command; streamed uploads with a hard size cap, SHA-256, atomic move, hourly cleanup, and lazy expiry checks.
-- **Security** — encrypted credentials, hashed API keys, optional bearer auth, optional dashboard Basic auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, bridge shared secret.
+- **Website-managed authorization** — single-owner sign-up/login, multiple encrypted Colab and GitHub provider connections with an active selection, per-tool access toggles, hashed API keys, optional bearer auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, and bridge shared secret.
 - **Universal Package Downloader** — a modular plugin with `download_package`, `install_package`, `resolve_dependencies` and `get_package_status`. Detects APT/RPM/APK/pip/uv/npm/pnpm/Cargo targets, resolves dependencies, builds SHA-256-verified offline bundles, transfers them through the bridge in chunks, and requires explicit approval before privileged installation.
-- **Public friendly MCP URLs** — no bearer token required. Dedicated endpoints (`/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/GitHub/MCP`, `/UniversalAPI/MCP`) plus an all-in-one `/MCP` (alias `/UniversalMCP`) that routes every tool to its owning integration. Each call is gated by the website integration on/off switch; `tools/list` only shows tools whose integration is enabled.
+- **Public friendly MCP URLs** — no bearer token required. Dedicated endpoints (`/Collab/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/GitHub/MCP`, `/UniversalAPI/MCP`) plus an all-in-one `/MCP` (alias `/UniversalMCP`) that routes every tool to its owning integration. Each call uses the website's active provider connection and is gated by integration and per-tool toggles; `tools/list` only shows enabled tools.
 - **MCP-style guide** — `/agent.md` can be fetched with a generated token, and `/agent-guide` provides copy-paste prompts, tool schemas, and endpoint examples.
 
 ## Requirements
@@ -204,8 +208,8 @@ make dev
 ## Production setup
 
 1. Copy `.env.example` to `.env`.
-2. Set a strong `SECRET_KEY`, `CONTROL_API_TOKEN`, `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`, and `BRIDGE_SHARED_SECRET`.
-3. Set `ENVIRONMENT=production`. The app refuses to start in production with weak/default secrets or missing auth.
+2. Set a strong `SECRET_KEY`, `CONTROL_API_TOKEN`, and `BRIDGE_SHARED_SECRET`. Dashboard credentials are optional legacy fallback only.
+3. Set `ENVIRONMENT=production`. The app refuses to start in production with weak/default secrets or a missing API token.
 4. Set `PUBLIC_BASE_URL` to the external HTTPS URL and `COOKIE_SECURE=true`.
 5. Set `MOCK_CODESANDBOX=false` and `BRIDGE_SHARED_SECRET` to the same value used by FastAPI.
 6. Start the bridge and API behind a reverse proxy.
@@ -236,7 +240,7 @@ returns `sandbox_not_found` from CodeSandbox.
 | --- | --- | --- |
 | `SECRET_KEY` | dev value | Session signing, CSRF, Fernet key derivation |
 | `CONTROL_API_TOKEN` | blank | Agent API bearer token; required in production |
-| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | blank | Optional dashboard HTTP Basic auth |
+| `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` | blank | Optional legacy dashboard HTTP Basic fallback; provider credentials are managed in the website |
 | `PUBLIC_BASE_URL` | blank | External URL used in generated links |
 | `COOKIE_SECURE` | `false` | Secure session cookie |
 | `TRUST_PROXY_HEADERS` | `true` | Honor `X-Forwarded-*` from trusted peers |

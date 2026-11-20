@@ -33,6 +33,74 @@ def new_uuid() -> str:
     return str(uuid.uuid4())
 
 
+class User(Base):
+    """The single website owner account (self sign-up on first run)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    is_owner: Mapped[bool] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class OAuthClientConfig(Base):
+    """Website-managed Google OAuth application settings (no .env required)."""
+
+    __tablename__ = "oauth_client_configs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default="default")
+    client_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    redirect_uri: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    scopes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class ProviderConnection(Base):
+    """A website-managed provider credential (Google/Colab or GitHub)."""
+
+    __tablename__ = "provider_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    provider: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    account: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    credential_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Integer, nullable=False, default=0)
+    is_enabled: Mapped[bool] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="connected", index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class ToolPermission(Base):
+    """Website-managed per-tool enable flag for every MCP tool."""
+
+    __tablename__ = "tool_permissions"
+    __table_args__ = (Index("ix_tool_permissions_key_tool", "integration_key", "tool_name", unique=True),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    integration_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class SandboxProfile(Base):
     __tablename__ = "sandbox_profiles"
 

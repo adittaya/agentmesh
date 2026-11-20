@@ -118,7 +118,7 @@ GET {base_url}/api/v1/integrations
 GET {base_url}/api/v1/integrations/tools
 Headers: {{ {get_headers} }}
 - Use this to discover enabled integrations, status/health (masked config), and available tool operations.
-- Downstream provider credentials are managed server-side by AgentMesh and are never returned to clients.
+- Downstream provider credentials are managed in the AgentMesh website, encrypted server-side, and never returned to clients. The active connection and per-tool toggles decide what these endpoints may run.
 
 ### 11) Google Colab GPU MCP (authorized integration)
 POST {base_url}/api/v1/integrations/colab/tools/{{tool_name}}

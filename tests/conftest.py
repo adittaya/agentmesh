@@ -38,9 +38,13 @@ from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
     AgentFile,
     ApiKey,
+    OAuthClientConfig,
     PackagePlan,
+    ProviderConnection,
     SandboxProfile,
     TaskRun,
+    ToolPermission,
+    User,
     utcnow,
 )
 
@@ -137,6 +141,10 @@ async def _truncate() -> None:
         await db.execute(delete(AgentFile))
         await db.execute(delete(ApiKey))
         await db.execute(delete(SandboxProfile))
+        await db.execute(delete(ToolPermission))
+        await db.execute(delete(ProviderConnection))
+        await db.execute(delete(OAuthClientConfig))
+        await db.execute(delete(User))
         await db.commit()
 
 

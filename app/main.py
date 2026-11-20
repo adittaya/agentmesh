@@ -22,9 +22,11 @@ from app.exceptions import AppError
 from app.features.packages.router import router as package_router
 from app.middleware import SimpleRateLimitMiddleware, TrustedProxyHeadersMiddleware
 from app.routers import (
+    accounts,
     agent_files,
     api,
     colab,
+    connections,
     dashboard,
     github_mcp,
     integrations,
@@ -32,6 +34,7 @@ from app.routers import (
     orchestrate,
     universal_api,
 )
+from app.services.accounts import ensure_tool_permissions
 from app.services.bridge import BridgeClient
 from app.services.files import (
     cleanup_worker,
@@ -64,6 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async with AsyncSessionLocal() as _db:
             await ensure_builtin_integrations(_db)
+            await ensure_tool_permissions(_db)
     except Exception:
         logger.exception("Failed to seed built-in integrations; continuing startup.")
     stale = await mark_stale_tasks_interrupted()
@@ -127,6 +131,10 @@ app.include_router(universal_api.router)
 app.include_router(github_mcp.router)
 app.include_router(package_router)
 app.include_router(mcp_public.router)
+app.include_router(accounts.public_router)
+app.include_router(connections.public_router)
+app.include_router(accounts.dashboard_router)
+app.include_router(connections.dashboard_router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)

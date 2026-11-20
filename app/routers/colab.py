@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.security import require_api_scope
+from app.services.accounts import is_tool_enabled
 from app.services.colab import call_colab_mcp
 from app.services.integrations import get_integration
 
@@ -47,6 +48,8 @@ async def _run_tool(db: AsyncSession, tool_name: str, arguments: dict[str, Any])
     integration = await get_integration(db, "colab_gpu")
     if integration is None:
         raise HTTPException(status_code=404, detail="Colab integration not found.")
+    if not await is_tool_enabled(db, "colab_gpu", tool_name):
+        raise HTTPException(status_code=403, detail=f"Colab tool '{tool_name}' is disabled in MCP Connections.")
     try:
         result = await call_colab_mcp(integration, tool_name, arguments)
     except Exception as exc:

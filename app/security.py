@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.exceptions import AppError
-from app.models import ApiKey, as_utc, utcnow
+from app.models import ApiKey, User, as_utc, utcnow
 
 # Capability scopes for website-managed AgentMesh access tokens.
 ALL_SCOPES = "*"
@@ -234,6 +234,53 @@ async def require_dashboard_auth(
     if not (username_ok and password_ok):
         raise unauthorized
     return credentials.username
+
+
+async def require_site_auth(
+    request: Request,
+    credentials: HTTPBasicCredentials | None = Depends(basic_auth),
+    db: AsyncSession = Depends(get_db),
+) -> str:
+    """Authenticate a human on the owner website.
+
+    Accepts either the new session login or the legacy Basic dashboard login so
+    existing deployments keep working. Provider credentials themselves are
+    always stored in the database, never in environment variables.
+    """
+
+    user_id = request.session.get("site_user_id")
+    if user_id:
+        user = await db.get(User, user_id)
+        if user is not None:
+            return user.email
+
+    if credentials is not None and settings.dashboard_auth_enabled:
+        username_ok = hmac.compare_digest(
+            credentials.username.encode("utf-8"),
+            settings.dashboard_username.encode("utf-8"),
+        )
+        password_ok = hmac.compare_digest(
+            credentials.password.encode("utf-8"),
+            settings.dashboard_password.encode("utf-8"),
+        )
+        if username_ok and password_ok:
+            return credentials.username
+
+    # Once an owner exists, dashboard routes are never anonymous. Before first
+    # sign-up (and in legacy no-login deployments) keep the old behaviour so
+    # existing fixtures and installs can bootstrap.
+    if await db.scalar(select(User).limit(1)) is not None:
+        headers = (
+            {"WWW-Authenticate": 'Basic realm="AgentMesh"'}
+            if settings.dashboard_auth_enabled
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Website authentication required.",
+            headers=headers,
+        )
+    return "anonymous"
 
 
 def get_csrf_token(request: Request) -> str:

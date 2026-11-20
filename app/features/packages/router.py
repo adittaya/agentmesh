@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -25,6 +25,7 @@ from app.features.packages.schemas import (
     ResolveDependenciesRequest,
 )
 from app.security import require_api_scope
+from app.services.accounts import is_tool_enabled
 from app.services.bridge import BridgeClient, get_bridge_client
 
 router = APIRouter(
@@ -37,6 +38,14 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
 BridgeDep = Annotated[BridgeClient, Depends(get_bridge_client)]
 
 
+async def _require_tool(db: AsyncSession, tool_name: str) -> None:
+    if not await is_tool_enabled(db, "package_downloader", tool_name):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Package tool '{tool_name}' is disabled in MCP Connections.",
+        )
+
+
 @router.post("/resolve-dependencies")
 async def resolve_dependencies(
     body: ResolveDependenciesRequest,
@@ -45,6 +54,7 @@ async def resolve_dependencies(
 ) -> dict[str, Any]:
     """Dry-run dependency resolution for APT/RPM/APK/pip/npm/Cargo targets."""
 
+    await _require_tool(db, "resolve_dependencies")
     return await service.resolve_dependencies(db, bridge, body)
 
 
@@ -56,6 +66,7 @@ async def download_package(
 ) -> dict[str, Any]:
     """Fetch packages + dependencies into a checksum-verified offline bundle."""
 
+    await _require_tool(db, "download_package")
     return await service.download_package(db, bridge, body)
 
 
@@ -67,6 +78,7 @@ async def install_package(
 ) -> dict[str, Any]:
     """Install a prepared bundle after explicit approval-token confirmation."""
 
+    await _require_tool(db, "install_package")
     return await service.install_package(db, bridge, body)
 
 
@@ -78,6 +90,7 @@ async def get_package_status(
 ) -> dict[str, Any]:
     """Inspect installed package state and an optional tracked plan status."""
 
+    await _require_tool(db, "get_package_status")
     return await service.get_package_status(db, bridge, body)
 
 

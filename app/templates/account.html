@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}{% if mode == 'signup' %}Create owner account{% elif mode == 'login' %}Sign in{% else %}Account{% endif %} · AgentMesh{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">Website account</p>
+  <h1>{% if mode == 'signup' %}Create your owner account{% elif mode == 'login' %}Welcome back{% else %}Account management{% endif %}</h1>
+  <p class="sub">Your provider connections are managed from this website and stored encrypted in the database. No provider credentials are required in <code>.env</code>.</p>
+</div>
+
+<section class="card" style="max-width:640px;">
+  <div class="card-head">
+    <h2>{% if mode == 'signup' %}First-time setup{% elif mode == 'login' %}Sign in{% else %}{{ account_user.email }}{% endif %}</h2>
+  </div>
+  <div class="card-body">
+    {% if mode == 'account' %}
+      <p class="hint">Signed in as <strong>{{ account_user.email }}</strong>. Last login: {{ account_user.last_login_at or 'this session' }}.</p>
+      <p class="hint mt-1"><a href="/connections">Manage provider connections and tool permissions →</a></p>
+      <form method="post" action="/account/password" class="form mt-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="new_password">New password</label>
+          <input id="new_password" name="new_password" type="password" class="input" minlength="8" required>
+        </div>
+        <div class="field">
+          <label for="confirm_password">Confirm password</label>
+          <input id="confirm_password" name="confirm_password" type="password" class="input" minlength="8" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Update password</button>
+      </form>
+      <form method="post" action="/logout" class="form mt-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-ghost">Sign out</button>
+      </form>
+    {% elif mode == 'signup' %}
+      <p class="hint">Only one owner account is created. After setup, sign-up closes automatically.</p>
+      <form method="post" action="/signup" class="form mt-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" class="input" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" class="input" minlength="8" autocomplete="new-password" required>
+        </div>
+        <div class="field">
+          <label for="confirm_password">Confirm password</label>
+          <input id="confirm_password" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Create owner account</button>
+      </form>
+    {% else %}
+      <form method="post" action="/login" class="form mt-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" class="input" autocomplete="username" required>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" class="input" autocomplete="current-password" required>
+        </div>
+        <button type="submit" class="btn btn-primary">Sign in</button>
+      </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block title %}Provider connections · AgentMesh{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <p class="eyebrow">MCP connections</p>
+  <h1>Provider accounts &amp; tool access</h1>
+  <p class="sub">Connect multiple Google Colab and GitHub accounts here. Credentials are encrypted in the database and the active connection is used by the public MCP endpoints. No provider secrets belong in <code>.env</code>.</p>
+</div>
+
+<section class="card">
+  <div class="card-head"><div><h2>Google OAuth application</h2><p>Used for every “Connect Google Colab” account</p></div></div>
+  <div class="card-body">
+    <p class="hint">Create a <strong>Web application</strong> OAuth client in Google Cloud, enable the Colab API, and add this exact redirect URI to the client:</p>
+    <p class="mono hint mt-1">{{ oauth_config.redirect_uri }}</p>
+    <form method="post" action="/dashboard/oauth/config" class="form mt-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="client_id">Client ID</label>
+          <input id="client_id" name="client_id" class="input mono" value="{{ oauth_config.client_id }}" required>
+        </div>
+        <div class="field">
+          <label for="client_secret">Client secret</label>
+          <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}">
+        </div>
+        <div class="field">
+          <label for="redirect_uri">Redirect URI</label>
+          <input id="redirect_uri" name="redirect_uri" class="input mono" value="{{ oauth_config.redirect_uri }}" required>
+        </div>
+        <div class="field">
+          <label for="scopes">Scopes</label>
+          <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
+        </div>
+      </div>
+      <p class="hint mt-1">Leave the client secret blank to keep the existing encrypted secret only if your browser retains it; otherwise paste the current secret again.</p>
+      <button type="submit" class="btn btn-primary mt-2">Save Google OAuth settings</button>
+    </form>
+    <p class="mt-3"><a href="/auth/google/start" class="btn">Connect Google Colab account</a></p>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Google Colab connections</h2><p>{{ google_connections|length }} configured</p></div></div>
+  <div class="list">
+    {% for item in google_connections %}
+    <article class="list-item">
+      <div class="list-main">
+        <strong>{{ item.label or item.account or 'Google account' }}</strong>
+        <code>{{ item.account or 'pending profile' }}</code>
+        <div class="list-meta">
+          <span>{{ 'active' if item.is_active else 'standby' }}</span>
+          <span>{{ item.status }}</span>
+          {% if item.expires_at %}<span>expires {{ item.expires_at }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="list-actions">
+        {% if not item.is_active %}
+        <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm">Make active</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
+          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Disable' if item.is_enabled else 'Enable' }}</button>
+        </form>
+        <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
+        </form>
+      </div>
+    </article>
+    {% else %}
+    <p class="hint card-body">No Google accounts connected yet.</p>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>GitHub token connections</h2><p>{{ github_connections|length }} configured</p></div></div>
+  <div class="card-body">
+    <p class="hint">Add a token with the GitHub MCP permissions you want AgentMesh to use. Each token is encrypted and can be made active independently.</p>
+    <form method="post" action="/dashboard/connections/github" class="form mt-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div class="field"><label for="gh_label">Label</label><input id="gh_label" name="label" class="input" placeholder="Personal GitHub"></div>
+        <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required></div>
+      </div>
+      <button type="submit" class="btn btn-primary mt-2">Add GitHub connection</button>
+    </form>
+  </div>
+  <div class="list">
+    {% for item in github_connections %}
+    <article class="list-item">
+      <div class="list-main">
+        <strong>{{ item.label }}</strong>
+        <code>{{ item.account or 'token not verified' }}</code>
+        <div class="list-meta"><span>{{ 'active' if item.is_active else 'standby' }}</span><span>{{ item.status }}</span></div>
+      </div>
+      <div class="list-actions">
+        {% if not item.is_active %}
+        <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm">Make active</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
+          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Disable' if item.is_enabled else 'Enable' }}</button>
+        </form>
+        <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
+        </form>
+      </div>
+    </article>
+    {% else %}
+    <p class="hint card-body">No GitHub connections configured yet.</p>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>MCP tool access</h2><p>Every available tool is enabled by default</p></div></div>
+  <form method="post" action="/dashboard/tools/permissions" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% for integration in integrations %}
+    <details class="panel" {% if loop.first %}open{% endif %}>
+      <summary>{{ integration.name }} <span class="hint">({{ integration.key }})</span></summary>
+      <div class="details-body">
+        {% for tool in integration.tools %}
+        <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin:6px 0;">
+          <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
+          <span><code>{{ tool.name }}</code> — {{ tool.description }}</span>
+        </label>
+        {% else %}
+        <p class="hint">No tools registered for this integration.</p>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+    <button type="submit" class="btn btn-primary mt-3">Save tool access</button>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>Integration master switches</h2><p>Provider connections work only while the integration is enabled</p></div></div>
+  <div class="card-body"><p class="hint"><a href="/integrations">Open MCP Connections →</a> to enable or disable each integration globally.</p></div>
+</section>
+{% endblock %}
