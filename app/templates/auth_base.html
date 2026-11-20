@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="AgentMesh owner sign in and first-time setup.">
+  <title>{% block title %}AgentMesh{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script src="/static/js/app.js" defer></script>
+</head>
+<body class="auth-body">
+  <a class="skip-link" href="#auth-main">Skip to content</a>
+
+  <header class="auth-header">
+    <a class="brand" href="/login" aria-label="AgentMesh sign in">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7"/><path d="M8.3 13l7.4 4"/><path d="M18 8.5v7"/></svg>
+      </span>
+      <span class="brand-copy">
+        <strong>AgentMesh</strong>
+        <small>Connect Agents. Unlock Everything.</small>
+      </span>
+    </a>
+  </header>
+
+  <main id="auth-main" class="auth-main">
+    {% if flashes %}
+    <div class="auth-alerts" role="status" aria-live="polite">
+      {% for item in flashes %}
+      <div class="auth-alert auth-alert-{{ item.category }}"{% if item.category != 'info' %} role="alert"{% endif %}>{{ item.message }}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% block auth_content %}{% endblock %}
+  </main>
+
+  <footer class="auth-footer">
+    <span>© {{ current_year }} AgentMesh</span>
+    <span><a href="/docs" target="_blank" rel="noreferrer">API docs</a> · <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a></span>
+  </footer>
+
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

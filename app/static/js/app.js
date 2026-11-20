@@ -62,6 +62,18 @@
     copyText(target.dataset.copy || "", target);
   });
 
+  document.addEventListener("click", (event) => {
+    const toggle = event.target.closest("[data-password-toggle]");
+    if (!toggle) return;
+    const input = toggle.parentElement && toggle.parentElement.querySelector("input");
+    if (!input) return;
+    const showing = input.type === "password";
+    input.type = showing ? "text" : "password";
+    toggle.setAttribute("aria-pressed", showing ? "true" : "false");
+    toggle.setAttribute("aria-label", showing ? "Hide password" : "Show password");
+    input.focus();
+  });
+
   document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;

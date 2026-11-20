@@ -40,7 +40,7 @@ async def signup_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is not None:
         flash(request, "The owner account already exists. Sign in instead.", "info")
         return RedirectResponse("/login", status_code=303)
-    return render(request, "account.html", mode="signup", current_page="account")
+    return render(request, "auth.html", mode="signup", current_page="account")
 
 
 @public_router.post("/signup")
@@ -76,7 +76,7 @@ async def login_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is None:
         flash(request, "Create the owner account first.", "info")
         return RedirectResponse("/signup", status_code=303)
-    return render(request, "account.html", mode="login", current_page="account")
+    return render(request, "auth.html", mode="login", current_page="account")
 
 
 @public_router.post("/login")

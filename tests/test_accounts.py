@@ -296,3 +296,39 @@ def test_alias_uses_canonical_tool_permission(client: TestClient) -> None:
     denied = client.post("/Sandbox/MCP", json=_rpc("list_sandboxes")).json()
     assert denied["error"]["code"] == -32003
     assert denied["error"]["data"]["tool"] == "sandbox_list"
+
+
+def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:
+    client.cookies.clear()
+
+    signup = client.get("/signup")
+    assert signup.status_code == 200
+    assert 'class="auth-main"' in signup.text
+    assert "data-password-toggle" in signup.text
+    assert 'class="desktop-nav"' not in signup.text
+    assert 'class="bottom-nav"' not in signup.text
+    assert "Create your owner account" in signup.text
+
+    token = _csrf(client, "/signup")
+    created = client.post(
+        "/signup",
+        data={
+            "csrf_token": token,
+            "email": "owner@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+
+    token = _csrf(client, "/account")
+    client.post("/logout", data={"csrf_token": token}, follow_redirects=False)
+
+    login = client.get("/login")
+    assert login.status_code == 200
+    assert 'class="auth-main"' in login.text
+    assert "data-password-toggle" in login.text
+    assert 'class="desktop-nav"' not in login.text
+    assert 'class="bottom-nav"' not in login.text
+    assert "Welcome back" in login.text

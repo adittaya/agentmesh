@@ -296,11 +296,12 @@ def demo_notice() -> str:
 
 
 def inject_demo(document: str, *, page: str) -> str:
-    document = document.replace(
-        '<main id="main" class="page">',
-        '<main id="main" class="page">' + demo_notice(),
-        1,
-    )
+    dashboard_marker = '<main id="main" class="page">'
+    auth_marker = '<main id="auth-main" class="auth-main">'
+    if dashboard_marker in document:
+        document = document.replace(dashboard_marker, dashboard_marker + demo_notice(), 1)
+    elif auth_marker in document:
+        document = document.replace(auth_marker, auth_marker + demo_notice(), 1)
     return document.replace(
         "</body>",
         "<script>window.SC_DEMO = true; window.SC_PAGE = %s;</script>"

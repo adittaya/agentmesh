@@ -57,12 +57,12 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 ### Passed locally (2026-11-20, final state)
 - `python3 -m compileall -q app scripts tests`; `node --check` on bridge/static JS; `bash -n scripts/*.sh`
 - `make lint` (Ruff) — clean
-- `pytest -q` — **77 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py` + 11 package-downloader tests in `tests/test_packages.py` + 17 public-MCP tests in `tests/test_public_mcp.py`)
+- `pytest -q` — **83 passed** (40 original + 9 regression/hardening tests in `tests/test_hardening.py` + 11 package-downloader tests in `tests/test_packages.py` + 17 public-MCP tests in `tests/test_public_mcp.py` + 6 account/connection/tool-access tests in `tests/test_accounts.py`)
 - `make e2e` — **20/20** checks against the real Node bridge in mock mode
-- `make demo` — static export renders all 9 pages with no broken internal links
+- `make demo` — static export renders all 11 app pages plus `docs.html`/`status.html`, with no broken internal links
 
 ### Not validated in this environment
-- No live Colab/Google/GitHub credentials and no production Render/Cloudflare deploy access: real upstream integration behavior (Colab runtime/GPU/session execution, GitHub MCP tool calls, Universal API against live targets), scoped end-to-end flows in production, reconnect, and deploy verification are **unvalidated**.
+- No live Colab/Google/GitHub credentials and no production Render/Cloudflare deploy access: real upstream integration behavior (Colab runtime/GPU/session execution, GitHub MCP tool calls, Universal API against live targets), scoped end-to-end flows in production, reconnect, and deploy verification are **unvalidated**. The new owner signup/login flow and website-stored provider credentials have likewise only been exercised with test doubles, not against the deployed origin.
 - Rate limiting is in-process/best-effort (not distributed/global); MCP upstream `initialize`/SSE negotiation is not yet implemented.
 
 ## Known Gaps / Next Verification Steps
@@ -99,9 +99,22 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Final validation: `pytest -q` **77 passed**, `make lint` clean, `make e2e` 20/20, `make demo` OK, compileall/node --check/bash -n clean. Commit `fc5f19a` pushed; Render deploy live.
 - Deployment/domain fix: the old Cloudflare Pages project proxied to the suspended legacy Render service. Its production `BACKEND_ORIGIN` was corrected to `https://agentmesh-y4mf.onrender.com`, then the user requested a hostname rename with no alias. Exact `agentmesh.pages.dev` is reserved by an existing Cloudflare Access app (`8000015`), so a new Pages project named `agentmesh` was created and Cloudflare assigned `agentmesh-aoq.pages.dev`. The Worker was deployed there, verified (`/MCP`, `/Sandbox/MCP`, `/Collab/MCP` toggle error, `/healthz` all 200), the old `sandbox-commander.pages.dev` project was deleted (old URL now 530), Render `PUBLIC_BASE_URL` was updated, and all docs/config now use `https://agentmesh-aoq.pages.dev`.
 
+### Website-managed authorization pass (2026-11-20, latest session)
+
+- Single-owner website accounts: new `User`, `OAuthClientConfig`, `ProviderConnection`, `ToolPermission` models; `app/services/accounts.py` implements PBKDF2 password hashes, owner create/authenticate/change-password, encrypted Google OAuth client config, Google authorize URL + state verification + code exchange/refresh, GitHub PAT identity lookup, connection CRUD/activation, and tool-permission helpers.
+- New `app/routers/accounts.py` (`/signup`, `/login`, `/logout`, `/account`, `/account/password`) and `app/routers/connections.py` (`/connections`, Google OAuth config/start/callback, GitHub PAT form, activate/enable/delete, tool toggles), with CSRF checks and session rotation; templates `account.html`/`connections.html` and navigation links added.
+- `require_site_auth` is session-first with legacy Basic fallback; once an owner exists there is no anonymous dashboard access. Production no longer requires `DASHBOARD_USERNAME`/`DASHBOARD_PASSWORD` (`app/config.py`, `render.yaml`); provider secrets are entered in the website, never in `.env`.
+- Friendly MCP endpoints resolve the active website connection first (`colab`, `github`) while keeping legacy `Integration.config_encrypted` as fallback. `tools/list` hides disabled tools and `tools/call` returns JSON-RPC `-32003`; aliases (e.g. `list_sandboxes` → `sandbox_list`) use canonical permissions. Internal Colab/GitHub/Universal API/package routes enforce the same tool toggles.
+- Docs/static demo updated: `AGENT.md` §3.15 plus error/security/troubleshooting tables, `README.md`, `docs/HOSTING.md`, `app/agent_prompt.py`, `.env.example`, and `scripts/export_static.py` (new `connections.html`/`account.html` pages plus link rewrites).
+- `tests/test_accounts.py` adds 6 tests (owner lifecycle/CSRF, owner-only signup, encrypted Google OAuth config/callback tokens, encrypted GitHub PAT with active selection, active-connection override + tool-toggle/alias enforcement, focused auth layout); `tests/conftest.py` truncates the new tables. Total test count: **83**.
+- Focused auth UI follow-up: `/signup` and `/login` now use dedicated `app/templates/auth_base.html` + `auth.html` layouts instead of the authenticated dashboard shell — centered card, no primary/bottom nav or dashboard footer, inline flash alerts, accessible show/hide password toggles, autofocused email, validation hints, and cross-links. `account.html` is now account-management-only; `app/static/js/app.js` handles password toggles.
+- Validation after the auth UI pass: `git diff --check`, `make lint`, `pytest -q` 83 passed, `compileall`, `node --check cloudflare/pages/_worker.js`, `bash -n scripts/*.sh`, `make e2e` 20/20, `make demo` all clean.
+- Committed as `911560a` ("Add website-managed accounts, provider connections, and tool access controls") and pushed to `origin/main`; subsequent auth UI polish is committed on top. The push needed explicit auth because the environment's default `GITHUB_TOKEN` belongs to a different account; the GitHub PAT used for the push was pasted in chat and must be rotated.
+- Pending: Render/Cloudflare live verification of `/signup`, `/login`, `/connections`, `/MCP`, `/Collab/MCP`, `/GitHub/MCP`; static demo redeploy if Cloudflare Pages does not auto-rebuild.
+
 ## Repository Notes
-- Working tree contains modified core files and new integration/router/service/template additions (see `git status` at time of update); this snapshot is intended to be committed and pushed to `origin/main` on `adittaya/agentmesh`.
-- `.env.example` and deploy-facing docs/config were updated in this pass but deploy-critical service names/origins/DB defaults were preserved for compatibility; review environment/secrets before production rollout.
+- Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
+- `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
 
 ## Historical Notes (pre-AgentMesh platform pass)
 - Earlier snapshots (2026-11-10 and prior in git history) document the original sandbox-commander Render/Supabase/Cloudflare/Firebase state, prior test counts, and earlier feature milestones. Refer to git history and previous revisions of this file for that baseline.
