@@ -135,7 +135,7 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 ## GitHub full-control expansion (2026-11-20)
 
 - Research reference added at `docs/GITHUB_CONTROL_REFERENCE.md`: credential/scope matrix, all official MCP toolsets and tools, REST calls for releases/assets, Actions artifacts and GitHub Packages, plus AgentMesh gap analysis and sources.
-- `app/services/github_catalog.py` declares 4 legacy aliases, 95 official MCP tools and 14 AgentMesh REST tools (113 controls total). `/connections` lists every tool in grouped `<details>`; `/integrations` has structured GitHub toolset/header controls.
+- `app/services/github_catalog.py` declares 4 legacy aliases, 99 official MCP tools and 14 AgentMesh REST tools (117 controls total). `/connections` lists every tool in grouped `<details>`; `/integrations` has structured GitHub toolset/header controls.
 - `app/services/github_rest.py` executes release, artifact, archive and package operations with the active website PAT, streams binaries into AgentMesh file storage and returns tokenized download URLs. Packages require a classic PAT with `read:packages`.
 - Active connection credentials now merge with legacy integration config instead of replacing it, so website-managed `X-MCP-*` headers and endpoints survive token rotation. Both `/GitHub/MCP` and `/api/v1/integrations/github-mcp/*` use the active connection with legacy fallback.
 - Verified locally: Ruff clean, compileall clean, `pytest -q` 89 passed (new tests cover catalog, header merge, REST release call, controls form and UI visibility).

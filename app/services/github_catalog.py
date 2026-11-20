@@ -132,6 +132,7 @@ GITHUB_TOOLSETS: tuple[dict[str, Any], ...] = (
         "list_branches": "List branches",
         "list_commits": "List commits",
         "list_releases": "List releases",
+        "list_repository_collaborators": "List repository collaborators",
         "list_tags": "List tags",
         "push_files": "Push files to repository",
         "search_code": "Search code",
