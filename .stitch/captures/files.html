@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1280, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="AgentMesh — a unified MCP bridge platform for AI agents, integrations, cloud compute, and automation.">
+  <title>Files · AgentMesh</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  
+  
+<style data-stitch-frozen="true">:root{color-scheme:dark;--bg:#060b14;--surface:#0b1220;--surface-2:#111827;--surface-3:#182235;--line:#22304a;--line-soft:rgba(147,197,253,0.12);--text:#f8fafc;--muted:#a8b3cf;--faint:#7b8aa8;--accent:#3b82f6;--accent-strong:#60a5fa;--accent-ink:#eff6ff;--danger:#fb7185;--warning:#fbbf24;--radius:18px;--shadow:0 28px 80px -42px rgba(2,6,23,0.98);--nav-height:70px}*{box-sizing:border-box}html{text-size-adjust:100%;scroll-behavior:smooth}body{margin:0px;min-height:100dvh;padding-bottom:calc(var(--nav-height) + 18px + env(safe-area-inset-bottom));background:radial-gradient(circle at 12% -5%,rgba(59,130,246,0.18),transparent 34rem),radial-gradient(circle at 88% 8%,rgba(37,99,235,0.12),transparent 30rem),linear-gradient(180deg,#08111f 0%,var(--bg) 100%);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}a{color:inherit;text-decoration:none}button,input,select,textarea{font:inherit}button{cursor:pointer}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}[hidden]{display:none!important}.icon{width:20px;height:20px;flex:0 0 auto}.icon-sm{width:16px;height:16px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono",monospace}.sr-only{position:absolute;width:1px;height:1px;padding:0px;margin:-1px;overflow:hidden;clip:rect(0px,0px,0px,0px);white-space:nowrap;border:0px}.copy-helper{position:fixed;top:-1000px;left:-1000px;opacity:0}.skip-link{position:fixed;top:-80px;left:12px;z-index:100;padding:10px 14px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-weight:700;transition:top 0.18s}.skip-link:focus{top:12px}.topbar{position:sticky;top:0px;z-index:40;display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line-soft);background:rgba(9,9,11,0.88);backdrop-filter:blur(18px)}.brand{display:inline-flex;align-items:center;gap:10px;min-width:0px}.brand-mark{display:grid;width:36px;height:36px;place-items:center;border:1px solid rgba(59,130,246,0.4);border-radius:11px;background:rgba(59,130,246,0.12);color:var(--accent)}.brand-copy{display:grid;min-width:0px;line-height:1.15}.brand-copy strong{overflow:hidden;font-size:0.9rem;letter-spacing:-0.02em;text-overflow:ellipsis;white-space:nowrap}.brand-copy small{color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.58rem;letter-spacing:0.18em;text-transform:uppercase}.desktop-nav{display:none;align-items:center;gap:2px;margin-left:auto}.desktop-nav a{padding:8px 11px;border-radius:9px;color:var(--muted);font-size:0.82rem;font-weight:600}.desktop-nav a:hover{background:var(--surface-2);color:var(--text)}.desktop-nav a.active{background:rgba(59,130,246,0.14);color:var(--accent)}.env-badge{margin-left:auto;padding:4px 8px;border:1px solid var(--line);border-radius:999px;color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.58rem;letter-spacing:0.12em;text-transform:uppercase}.page{width:100%;max-width:1040px;margin:0px auto;padding:20px 16px 30px}.page-head{margin-bottom:18px}.eyebrow{margin:0px;color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.62rem;font-weight:700;letter-spacing:0.2em;text-transform:uppercase}h1{margin:4px 0px;font-size:clamp(1.65rem,6vw,2.35rem);letter-spacing:-0.045em;line-height:1.08}h2{margin:0px;font-size:1rem;letter-spacing:-0.015em}h3{margin:0px;font-size:0.9rem}.sub{max-width:64ch;margin:0px;color:var(--muted);font-size:0.88rem}.muted{color:var(--muted)}.faint{color:var(--faint)}.text-danger{color:var(--danger)}.divider{height:1px;background:var(--line-soft);border:0px;margin:14px 0px}.stat-grid{display:grid;grid-template-columns:repeat(2,minmax(0px,1fr));gap:10px}.stat{display:flex;flex-direction:column;gap:1px;min-width:0px;padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow)}.stat span{color:var(--faint);font-size:0.68rem;font-weight:700;letter-spacing:0.12em;text-transform:uppercase}.stat strong{font-size:1.55rem;letter-spacing:-0.04em;line-height:1.15}.stat small{overflow:hidden;color:var(--muted);font-size:0.72rem;text-overflow:ellipsis;white-space:nowrap}.quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0px,1fr));gap:10px;margin-top:10px}.quick{display:flex;align-items:center;gap:10px;min-height:76px;padding:12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--accent);transition:transform 0.15s,border-color 0.15s,background 0.15s}.quick:hover{border-color:rgba(59,130,246,0.4);background:var(--surface-2);transform:translateY(-1px)}.quick span{display:grid;min-width:0px;line-height:1.3}.quick strong{color:var(--text);font-size:0.82rem}.quick small{color:var(--faint);font-size:0.69rem}.card{margin-top:14px;overflow:hidden;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow)}.card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line-soft)}.card-head p{margin:2px 0px 0px;color:var(--faint);font-size:0.75rem}.card-body{padding:14px 16px}.card-body>:first-child{margin-top:0px}.card-body>:last-child{margin-bottom:0px}.list{display:flex;flex-direction:column}.list-item{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border-top:1px solid var(--line-soft)}.list-item:first-child{border-top:0px}.list-main{display:flex;align-items:flex-start;gap:10px;min-width:0px}.list-main>div{min-width:0px}.list-main strong{display:block;overflow:hidden;font-size:0.92rem;text-overflow:ellipsis;white-space:nowrap}.list-main code{display:block;overflow-wrap:anywhere;color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.72rem}.list-meta{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px;color:var(--faint);font-size:0.72rem}.list-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:9px 13px;border:1px solid var(--line);border-radius:11px;background:var(--surface-2);color:var(--text);font-size:0.82rem;font-weight:650;line-height:1.2;transition:background 0.15s,border-color 0.15s,transform 0.12s}.btn:hover{border-color:var(--surface-3);background:var(--surface-3)}.btn:active{transform:translateY(1px)}.btn-primary{border-color:var(--accent);background:var(--accent);color:var(--accent-ink)}.btn-primary:hover{border-color:var(--accent-strong);background:var(--accent-strong)}.btn-danger{border-color:rgba(251,113,133,0.35);background:rgba(251,113,133,0.08);color:var(--danger)}.btn-danger:hover{border-color:rgba(251,113,133,0.55);background:rgba(251,113,133,0.14)}.btn-ghost{border-color:transparent;background:none;color:var(--muted)}.btn-ghost:hover{border-color:var(--line);background:var(--surface-2);color:var(--text)}.btn-sm{min-height:36px;padding:6px 10px;border-radius:9px;font-size:0.76rem}.icon-btn{display:inline-grid;width:40px;height:40px;place-items:center;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);color:var(--muted);transition:background 0.15s,color 0.15s,border-color 0.15s}.icon-btn:hover{border-color:var(--surface-3);background:var(--surface-3);color:var(--text)}.icon-btn.danger:hover{border-color:rgba(251,113,133,0.45);color:var(--danger)}.form{display:grid;gap:12px}.form-row{display:grid;gap:10px}.field{display:grid;gap:5px;min-width:0px}.field>label,.field-label{color:var(--muted);font-size:0.7rem;font-weight:700;letter-spacing:0.09em;text-transform:uppercase}.input,.select{width:100%;min-height:46px;padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:rgb(11,11,13);color:var(--text);outline:none;transition:border-color 0.15s,box-shadow 0.15s}.input::placeholder{color:rgb(82,82,91)}.input:focus,.select:focus{border-color:var(--accent);box-shadow:rgba(45,212,191,0.13) 0px 0px 0px 3px}.hint{margin:0px;color:var(--faint);font-size:0.74rem;line-height:1.45;overflow-wrap:anywhere}.copy-field{display:flex;align-items:stretch;gap:6px;padding:5px;border:1px solid var(--line);border-radius:12px;background:rgb(11,11,13)}.copy-field code{display:flex;flex:1 1 0%;align-items:center;min-width:0px;padding:7px 8px;overflow-wrap:anywhere;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.74rem;line-height:1.5}.copy-field .btn,.copy-field .icon-btn{flex:0 0 auto;min-height:40px}.code-block{display:block;margin:0px;padding:12px;overflow:auto;border:1px solid var(--line);border-radius:12px;background:rgb(11,11,13);color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:0.74rem;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap}.code-block.large{max-height:34rem;font-size:0.7rem}.badge{display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:3px 8px;border:1px solid var(--line);border-radius:999px;color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.62rem;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap}.badge-active{border-color:rgba(45,212,191,0.3);background:rgba(59,130,246,0.12);color:var(--accent)}.badge-expired,.badge-revoked{border-color:rgba(251,113,133,0.25);background:rgba(251,113,133,0.06);color:var(--danger)}.badge-never{border-color:rgba(251,191,36,0.3);background:rgba(251,191,36,0.07);color:var(--warning)}.status-dot{width:9px;height:9px;flex:0 0 auto;border-radius:999px;background:var(--faint)}.status-active{background:var(--accent);box-shadow:rgba(45,212,191,0.55) 0px 0px 10px}.status-sleeping{background:var(--warning)}.status-error{background:var(--danger)}.status-row{display:flex;align-items:center;gap:10px}.status-row strong{display:block;font-size:0.82rem}.status-row small{display:block;color:var(--faint);font-size:0.7rem}.panel{border:1px solid var(--line);border-radius:13px;background:var(--surface-2)}.panel>summary{display:flex;align-items:center;gap:8px;padding:11px 13px;color:var(--muted);font-size:0.8rem;font-weight:650;list-style:none;cursor:pointer}.panel>summary::-webkit-details-marker{display:none}.panel[open]>summary{border-bottom:1px solid var(--line-soft)}.details-body{padding:13px}.row-menu{min-width:min(100%,18rem)}.row-menu>summary{justify-content:center;border:1px solid var(--line);border-radius:9px;min-height:36px;padding:6px 10px;background:var(--surface-2);font-size:0.76rem}.file-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:126px;padding:18px;border:1.5px dashed var(--line);border-radius:14px;background:rgb(11,11,13);color:var(--muted);text-align:center;cursor:pointer;transition:border-color 0.15s,background 0.15s}.file-drop:hover{border-color:rgba(45,212,191,0.4);background:rgba(45,212,191,0.024)}.file-drop input[type="file"]{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none}.file-drop strong{color:var(--text);font-size:0.86rem}.file-drop small{color:var(--faint);font-size:0.72rem}.file-drop .file-name{max-width:100%;overflow-wrap:anywhere;color:var(--accent);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.72rem}.empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:34px 16px;color:var(--muted);text-align:center}.empty svg{margin-bottom:4px;color:var(--faint)}.empty strong{color:var(--text);font-size:0.88rem}.empty p{max-width:34ch;margin:0px;color:var(--faint);font-size:0.76rem}.task-row{display:flex;align-items:flex-start;gap:10px;padding:11px 0px;border-top:1px solid var(--line-soft)}.task-row:first-child{border-top:0px;padding-top:0px}.task-row:last-child{padding-bottom:0px}.task-row strong{display:block;font-size:0.8rem}.task-row code{display:block;overflow-wrap:anywhere;color:var(--faint);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.7rem}.task-row .task-meta{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:2px;color:var(--faint);font-size:0.66rem}.spinner{width:14px;height:14px;margin-top:3px;border-width:2px;border-style:solid;border-right-color:rgba(45,212,191,0.2);border-bottom-color:rgba(45,212,191,0.2);border-left-color:rgba(45,212,191,0.2);border-image:none;border-top-color:var(--accent);border-radius:999px;animation:0.8s linear 0s infinite normal none running spin}@keyframes spin{100%{transform:rotate(360deg)}}.footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px 14px;padding:8px 16px 22px;color:var(--faint);font-size:0.68rem}.footer a{color:var(--muted);text-decoration:underline;text-underline-offset:3px}.bottom-nav{position:fixed;right:0px;bottom:0px;left:0px;z-index:50;display:grid;grid-template-columns:repeat(5,minmax(0px,1fr));gap:2px;padding:7px 8px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line-soft);background:rgba(9,9,11,0.94);backdrop-filter:blur(20px)}.bottom-nav a{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:54px;padding:6px 4px;border-radius:10px;color:var(--faint);font-size:0.64rem;font-weight:650}.bottom-nav a.active{background:rgba(45,212,191,0.09);color:var(--accent)}.toast-stack{position:fixed;top:70px;right:12px;left:12px;z-index:70;display:flex;flex-direction:column;gap:8px;max-width:420px;margin-left:auto}.flash{padding:10px 13px;border:1px solid var(--line);border-radius:11px;background:rgba(17,17,19,0.97);box-shadow:var(--shadow);color:var(--muted);font-size:0.8rem;animation:0.2s ease-out 0s 1 normal both running slideIn}.flash-success{border-color:rgba(45,212,191,0.3);color:var(--accent)}.flash-error{border-color:rgba(251,113,133,0.35);color:var(--danger)}.flash.is-leaving{opacity:0;transform:translateY(-6px);transition:opacity 0.2s,transform 0.2s}.toast-root{position:fixed;right:12px;bottom:calc(var(--nav-height) + 16px + env(safe-area-inset-bottom));left:12px;z-index:80;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}.toast{max-width:420px;padding:9px 13px;border:1px solid var(--line);border-radius:10px;background:rgb(16,16,18);box-shadow:var(--shadow);color:var(--text);font-size:0.78rem;animation:0.18s ease-out 0s 1 normal both running slideIn}.toast[data-type="error"]{border-color:rgba(251,113,133,0.4);color:var(--danger)}.toast[data-type="success"]{border-color:rgba(59,130,246,0.4);color:var(--accent)}.toast.is-leaving{opacity:0;transform:translateY(6px);transition:opacity 0.2s,transform 0.2s}@keyframes slideIn{0%{opacity:0;transform:translateY(-5px)}100%{opacity:1;transform:translateY(0px)}}.mt-2{margin-top:10px}.mt-3{margin-top:14px}.card-danger{border-color:rgba(251,113,133,0.3)}.is-copied{border-color:rgba(45,212,191,0.5)!important;color:var(--accent)!important}@media (min-width:760px){body{padding-bottom:20px}.page{padding:30px 24px 40px}.desktop-nav{display:flex}.env-badge{margin-left:0px}.bottom-nav{display:none}.stat-grid{grid-template-columns:repeat(4,minmax(0px,1fr))}.quick-grid{grid-template-columns:repeat(4,minmax(0px,1fr))}.list-item{flex-direction:row;align-items:center}.list-main{flex:1 1 0%}.list-actions{margin-left:auto;justify-content:flex-end}.form-row.two{grid-template-columns:1fr 1fr}}@media (max-width:380px){.quick-grid{grid-template-columns:1fr}.stat strong{font-size:1.35rem}.copy-field{flex-wrap:wrap}.copy-field code{flex-basis:100%}.copy-field .btn{width:100%}}@media (prefers-reduced-motion:reduce){*,::before,::after{animation-duration:0.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:0.001ms!important}}body.auth-body{padding-bottom:24px}.auth-header{width:100%;max-width:460px;margin:0px auto;padding:28px 16px 0px}.auth-main{width:100%;max-width:460px;margin:0px auto;padding:24px 16px 20px}.auth-card{overflow:hidden;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow)}.auth-card-head{padding:26px 24px 20px;border-bottom:1px solid var(--line-soft);text-align:center}.auth-icon{display:grid;width:44px;height:44px;margin:0px auto 14px;place-items:center;border:1px solid rgba(59,130,246,0.4);border-radius:13px;background:rgba(59,130,246,0.12);color:var(--accent)}.auth-card-head h1{margin:8px 0px 6px;font-size:1.45rem}.auth-card-head .sub{margin-top:0px;color:var(--muted);font-size:0.8rem}.auth-card-body{padding:22px 24px 24px}.auth-submit{width:100%;margin-top:4px}.auth-switch{margin:18px 0px 0px;color:var(--faint);font-size:0.78rem;text-align:center}.auth-switch a{color:var(--accent-strong);font-weight:650}.auth-note{margin:16px 0px 0px;color:var(--faint);font-size:0.72rem;text-align:center}.auth-note code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.86em}.auth-alerts{display:grid;gap:8px;margin-bottom:14px}.auth-alert{padding:10px 12px;border:1px solid var(--line);border-radius:11px;font-size:0.8rem;line-height:1.4}.auth-alert-info{border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.08);color:var(--accent-strong)}.auth-alert-success{border-color:rgba(52,211,153,0.35);background:rgba(52,211,153,0.08);color:rgb(110,231,183)}.auth-alert-error{border-color:rgba(251,113,133,0.35);background:rgba(251,113,133,0.08);color:var(--danger)}.password-field{position:relative}.password-field .input{padding-right:46px}.password-toggle{position:absolute;top:50%;right:5px;display:grid;width:36px;height:36px;place-items:center;transform:translateY(-50%);border:0px;border-radius:9px;background:none;color:var(--faint)}.password-toggle:hover{background:var(--surface-2);color:var(--text)}.password-toggle .icon{width:17px;height:17px}.auth-footer{display:flex;width:100%;max-width:460px;margin:0px auto;padding:0px 16px 28px;justify-content:space-between;gap:12px;color:var(--faint);font-size:0.7rem}.auth-footer a:hover{color:var(--accent-strong)}@media (max-width:380px){.auth-card-head,.auth-card-body{padding-left:18px;padding-right:18px}.auth-footer{flex-direction:column;gap:4px}}</style><style id="stitch-desktop-normalization">html, body { min-width: 1280px !important; width: 1280px !important; min-height: 800px !important; margin: 0 auto !important; overflow-x: hidden !important; }</style></head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="AgentMesh home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M8.3 11 15.7 7" /><path d="M8.3 13l7.4 4" /><path d="M18 8.5v7" /></svg>
+      </span>
+      <span class="brand-copy">
+        <strong>AgentMesh</strong>
+        <small>Connect Agents. Unlock Everything.</small>
+      </span>
+    </a>
+
+    <nav class="desktop-nav" aria-label="Primary">
+      <a href="/">Overview</a>
+      <a href="/connections">Connections</a>
+      <a href="/integrations">Registry</a>
+      <a href="/colab">Colab</a>
+      <a href="/developer">Developer</a>
+      <a href="/security">Security</a>
+      <a href="/mcp">MCP URL</a>
+      <a href="/keys">Keys</a>
+      <a href="/files" class="active">Files</a>
+      <a href="/account">Account</a>
+    </nav>
+
+    <span class="env-badge">production</span>
+  </header>
+
+  
+
+  <main id="main" class="page">
+    
+<div class="page-head">
+  <p class="eyebrow">Dropzone</p>
+  <h1>Files</h1>
+  <p class="sub">Upload artifacts, choose retention, and share public download links or ready-to-run commands from AgentMesh.</p>
+</div>
+
+
+
+<section class="card" aria-label="Upload a file">
+  <div class="card-head">
+    <div>
+      <h2>Upload a file</h2>
+      <p>Max 52.4 MB per file</p>
+    </div>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/dashboard/files/upload" enctype="multipart/form-data" class="form">
+      <input type="hidden" name="csrf_token" value="Ujr5_FgYTCtYFrRRYNhowXVr1Ik98YpKQbvRSsfnkdU">
+      <label class="file-drop" for="file-input">
+        <input id="file-input" name="file" type="file" required data-file-input="" value="">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2" /><path d="M12 12v9M8 16l4-4 4 4" /></svg>
+        <strong>Tap to choose a file</strong>
+        <span class="file-name">Tap to choose a file</span>
+        <small>Uploads are streamed to storage and capped while copying.</small>
+      </label>
+      <div class="field">
+        <label for="file-expiry">Link expiration</label>
+        <select id="file-expiry" name="expires_in" class="select">
+          
+          <option value="1d">1 day</option>
+          
+          <option value="7d" selected>1 week</option>
+          
+          <option value="30d">1 month</option>
+          
+          <option value="never">Never expires</option>
+          
+        </select>
+      </div>
+      <button type="submit" class="btn btn-primary"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2" /><path d="M12 12v9M8 16l4-4 4 4" /></svg> Upload &amp; get link</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" aria-label="Uploaded files">
+  <div class="card-head">
+    <div>
+      <h2>Active files</h2>
+      <p>1 retained</p>
+    </div>
+    <span class="badge">public links</span>
+  </div>
+
+  
+  <div class="list">
+    
+    <article class="list-item">
+      <div class="list-main">
+        <span class="status-dot status-active"></span>
+        <div>
+          <strong>01_Intro_Code_Morph.zip</strong>
+          <code>997.7 kB · 2 downloads</code>
+          <div class="list-meta">
+            <span>expires 3 days</span>
+            <span>uploaded 4d ago</span>
+          </div>
+        </div>
+      </div>
+      <div class="list-actions">
+        <button type="button" class="btn btn-sm" data-copy="https://agentmesh-aoq.pages.dev/api/v1/agent/download/liqdB4eFR8J3b_PGtDVedVOD0qRFxm5HTW_c1HZ8JXo"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></svg> Link</button>
+        <button type="button" class="btn btn-sm" data-copy="curl -L -o 01_Intro_Code_Morph.zip https://agentmesh-aoq.pages.dev/api/v1/agent/download/liqdB4eFR8J3b_PGtDVedVOD0qRFxm5HTW_c1HZ8JXo"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5" /><path d="M12 17h7" /></svg> curl</button>
+        <a class="btn btn-sm btn-ghost" href="https://agentmesh-aoq.pages.dev/api/v1/agent/download/liqdB4eFR8J3b_PGtDVedVOD0qRFxm5HTW_c1HZ8JXo" target="_blank" rel="noreferrer"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg> Open</a>
+        <form method="post" action="/dashboard/files/liqdB4eFR8J3b_PGtDVedVOD0qRFxm5HTW_c1HZ8JXo/delete" data-confirm="Delete 01_Intro_Code_Morph.zip? The public link will stop working.">
+          <input type="hidden" name="csrf_token" value="Ujr5_FgYTCtYFrRRYNhowXVr1Ik98YpKQbvRSsfnkdU">
+          <input type="hidden" name="next_url" value="/files">
+          <button type="submit" class="icon-btn danger" title="Delete file" aria-label="Delete 01_Intro_Code_Morph.zip"><svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6" /><path d="M10 11v6M14 11v6" /></svg></button>
+        </form>
+      </div>
+    </article>
+    
+  </div>
+  
+</section>
+
+  </main>
+
+  <footer class="footer">
+    <span>AgentMesh</span>
+    <span>7-day default retention</span>
+    <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a>
+    <a href="/docs" target="_blank" rel="noreferrer">API</a>
+  </footer>
+
+  <nav class="bottom-nav" aria-label="Mobile primary">
+    <a href="/">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z" /></svg>
+      <span>Home</span>
+    </a>
+    <a href="/connections">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2" /><circle cx="18" cy="6" r="2" /><circle cx="18" cy="18" r="2" /><path d="M8 11l8-4M8 13l8 4M18 8v8" /></svg>
+      <span>Connect</span>
+    </a>
+    <a href="/colab">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M8 9h8M8 13h5M8 17h3" /></svg>
+      <span>Colab</span>
+    </a>
+    <a href="/developer">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14" /></svg>
+      <span>Dev</span>
+    </a>
+    <a href="/security">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z" /><path d="m9.5 12 1.8 1.8 3.7-4" /></svg>
+      <span>Security</span>
+    </a>
+  </nav>
+
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+  
+
+</body></html>
