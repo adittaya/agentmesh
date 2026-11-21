@@ -1211,6 +1211,7 @@ progress::-moz-progress-bar { border-radius: 999px; background: var(--accent); }
 
 /* ── File drop ─────────────────────────────────────────────────────────── */
 .file-drop {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2295,7 +2296,7 @@ details.disclosure > .disclosure-body {
     letter-spacing: 0.04em;
     text-align: left;
   }
-  .data-table td > * { max-width: 62%; }
+  .data-table td > * { min-width: 0; max-width: 100%; }
 }
 
 /* ── Status labels (never color-only) ────────────────────────────────────── */
@@ -2802,6 +2803,7 @@ button.switch:focus-visible { outline: 3px solid var(--accent); outline-offset: 
 @media (max-width: 480px) {
   .tool-row { flex-wrap: wrap; }
   .tool-controls { width: 100%; justify-content: flex-end; }
+  .list-main--grow { min-width: 0; }
 }
 .workflow-step { padding: 14px 0; border-top: 1px solid var(--line); }
 .workflow-step:first-of-type { border-top: 0; }
@@ -3879,6 +3881,33 @@ body.sheet-open .bottom-nav > .more-sheet > .more-panel {
 
 .form-feedback[data-kind="success"] { color: var(--success); }
 .form-feedback[data-kind="error"] { color: var(--danger); }
+
+/* ── Mobile-first UX alignment: wrapping status, cards and long values ──── */
+.status-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.status-summary .status-label,
+.item-card .status-label {
+  white-space: normal;
+}
+
+.item-card-head {
+  flex-wrap: wrap;
+}
+
+.data-table code,
+.copy-field code,
+.code-block code,
+.inline-note,
+.item-card code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
 /* ── Extra-narrow phones (≤359px) ───────────────────────────────────────── */
 @media (max-width: 359px) {

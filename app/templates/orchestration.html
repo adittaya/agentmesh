@@ -14,6 +14,10 @@
     <p class="eyebrow">Compute</p>
     <h1>Parallel Orchestration</h1>
     <p class="page-subtitle">Run a seven-stage batch across selected sandbox profiles. The scheduler reuses the same bridge, task tracking and approval rules as the API.</p>
+    <p class="status-summary">
+      <span class="status-label status-ok">{{ profiles|length }} profile{{ '' if profiles|length == 1 else 's' }}</span>
+      <span class="status-label">{{ active_counts.values()|sum }} active task{{ '' if active_counts.values()|sum == 1 else 's' }}</span>
+    </p>
   </div>
 </header>
 
@@ -79,25 +83,25 @@
         <div class="field"><label for="spec-tier">Spec tier</label><select class="input" id="spec-tier" name="spec_tier"><option value="">Automatic</option>{% for tier in ['pico','nano','micro','small','medium','large','xlarge'] %}<option value="{{ tier }}">{{ tier|title }}</option>{% endfor %}</select></div>
       </div>
     </details>
+    <details class="disclosure">
+      <summary>Execution flow <span class="tier-label">Basic</span></summary>
+      <div class="disclosure-body">
+        <ol class="flow-steps">
+          {% for num, title, description in [
+            (1, 'Validate', 'Names, commands, paths and limits are checked.'),
+            (2, 'Resolve sandboxes', 'Profiles are selected or chosen from the pool.'),
+            (3, 'Wake', 'Sleeping sandboxes are resumed when required.'),
+            (4, 'Execute', 'Independent actions run in parallel.'),
+            (5, 'Collect', 'Output, exit codes and file results are gathered.'),
+            (6, 'Hibernate', 'Previously sleeping sandboxes return to sleep.'),
+            (7, 'Report', 'Real task records and timings are returned.')
+          ] %}
+          <li><span class="step-num">{{ num }}</span><div><strong>{{ title }}</strong><p>{{ description }}</p></div></li>
+          {% endfor %}
+        </ol>
+      </div>
+    </details>
     <div class="action-row">
-      <details class="disclosure">
-        <summary>Execution flow <span class="tier-label">Basic</span></summary>
-        <div class="disclosure-body">
-          <ol class="flow-steps">
-            {% for num, title, description in [
-              (1, 'Validate', 'Names, commands, paths and limits are checked.'),
-              (2, 'Resolve sandboxes', 'Profiles are selected or chosen from the pool.'),
-              (3, 'Wake', 'Sleeping sandboxes are resumed when required.'),
-              (4, 'Execute', 'Independent actions run in parallel.'),
-              (5, 'Collect', 'Output, exit codes and file results are gathered.'),
-              (6, 'Hibernate', 'Previously sleeping sandboxes return to sleep.'),
-              (7, 'Report', 'Real task records and timings are returned.')
-            ] %}
-            <li><span class="step-num">{{ num }}</span><div><strong>{{ title }}</strong><p>{{ description }}</p></div></li>
-            {% endfor %}
-          </ol>
-        </div>
-      </details>
       <button type="submit" class="btn btn-primary">{{ icon('play') }} Run batch</button>
     </div>
   </form>

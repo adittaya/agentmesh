@@ -39,7 +39,7 @@
   <div class="card-body">
     <form method="post" action="/dashboard/files/upload" enctype="multipart/form-data" class="stack" data-upload-progress>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label class="file-drop" for="file-input" style="position:relative">
+      <label class="file-drop" for="file-input">
         <input id="file-input" name="file" type="file" required data-file-input>
         {{ icon('cloud-upload', 'icon') }}
         <strong>Choose a file</strong>
@@ -70,37 +70,36 @@
     </div>
   </div>
   {% if files %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <caption class="sr-only">Files uploaded to this project</caption>
-      <thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">Status</th><th scope="col">Added</th><th scope="col">Actions</th></tr></thead>
-      <tbody>
-        {% for row in files %}
-        <tr data-search-row data-category="{{ 'expired' if row.expiry_label == 'Expired' else 'active' }}" data-search-text="{{ row.record.original_name }} {{ row.record.content_type }} {{ row.expiry_label }}">
-          <td data-label="File"><strong>{{ row.record.original_name }}</strong><div class="list-meta"><span>{{ row.record.download_count }} download{{ '' if row.record.download_count == 1 else 's' }}</span></div></td>
-          <td data-label="Size">{{ row.record.size_bytes|filesizeformat }}</td>
-          <td data-label="Status"><span class="status-label {% if row.expiry_label == 'Expired' %}status-bad{% else %}status-ok{% endif %}">{{ row.expiry_label }}</span></td>
-          <td data-label="Added">{{ row.record.created_at|timeago }}</td>
-          <td data-label="Actions">
-            <div class="list-actions">
-              <button type="button" class="btn btn-sm" data-copy="{{ row.download_url }}">{{ icon('copy', 'icon icon-sm') }} Link</button>
-              <button type="button" class="btn btn-sm" data-copy="{{ row.command }}">{{ icon('terminal', 'icon icon-sm') }} Command</button>
-              <a class="btn btn-sm btn-ghost" href="{{ row.download_url }}" target="_blank" rel="noreferrer">{{ icon('download', 'icon icon-sm') }} Open</a>
-              <form method="post" action="/dashboard/files/{{ row.record.token }}/delete" data-confirm="Delete {{ row.record.original_name }}? The download link will stop working.">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="next_url" value="/files">
-                <button type="submit" class="icon-btn danger" title="Delete file" aria-label="Delete {{ row.record.original_name }}">{{ icon('trash', 'icon icon-sm') }}</button>
-              </form>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="card-body">
+    <div class="grid-2">
+      {% for row in files %}
+      <article class="item-card" data-search-row data-category="{{ 'expired' if row.expiry_label == 'Expired' else 'active' }}" data-search-text="{{ row.record.original_name }} {{ row.record.content_type }} {{ row.expiry_label }}">
+        <div class="item-card-head">
+          <strong>{{ row.record.original_name }}</strong>
+          <span class="status-label {% if row.expiry_label == 'Expired' %}status-bad{% else %}status-ok{% endif %}">{{ row.expiry_label }}</span>
+        </div>
+        <p class="list-meta">
+          <span>{{ row.record.size_bytes|filesizeformat }}</span>
+          <span>{{ row.record.download_count }} download{{ '' if row.record.download_count == 1 else 's' }}</span>
+          <span>Added {{ row.record.created_at|timeago }}</span>
+        </p>
+        <div class="list-actions">
+          <button type="button" class="btn btn-sm" data-copy="{{ row.download_url }}">{{ icon('copy', 'icon icon-sm') }} Link</button>
+          <button type="button" class="btn btn-sm" data-copy="{{ row.command }}">{{ icon('terminal', 'icon icon-sm') }} Command</button>
+          <a class="btn btn-sm btn-ghost" href="{{ row.download_url }}" target="_blank" rel="noreferrer">{{ icon('download', 'icon icon-sm') }} Open</a>
+          <form method="post" action="/dashboard/files/{{ row.record.token }}/delete" data-confirm="Delete {{ row.record.original_name }}? The download link will stop working.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="next_url" value="/files">
+            <button type="submit" class="icon-btn danger" title="Delete file" aria-label="Delete {{ row.record.original_name }}">{{ icon('trash', 'icon icon-sm') }}</button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
   </div>
   <p class="search-empty" data-search-empty hidden>No files match your search or filter.</p>
   {% else %}
-  <div class="empty" data-search-empty>{{ icon('file', 'icon') }}<strong>No files yet</strong><p>Upload one above to get a link you can share.</p></div>
+  <div class="empty">{{ icon('file', 'icon') }}<strong>No files yet</strong><p>Upload one above to get a link you can share.</p></div>
   {% endif %}
 </section>
 {% endblock %}

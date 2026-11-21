@@ -14,11 +14,12 @@
     <p class="eyebrow">Integrations</p>
     <h1>Colab workspace</h1>
     <p class="page-subtitle">Control Google Colab runtimes and sessions through the server-side Colab bridge. GPU capacity and quota belong to your connected Google account.</p>
+    {% if integration and integration.enabled and integration.configured %}<p class="status-summary"><span class="status-label status-ok">Bridge ready</span></p>{% endif %}
   </div>
   <div class="action-row">
     <a class="btn" href="/connections">{{ icon('users') }} Connected accounts</a>
     <a class="btn" href="/integrations">{{ icon('settings') }} Advanced integration settings</a>
-    {% if integration and integration.enabled and integration.configured %}<span class="status-label status-ok">Bridge ready</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure Colab bridge</a>{% endif %}
+    {% if not (integration and integration.enabled and integration.configured) %}<a class="btn btn-primary" href="/integrations">Configure Colab bridge</a>{% endif %}
   </div>
 </header>
 

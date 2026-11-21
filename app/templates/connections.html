@@ -1,12 +1,16 @@
 {% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
 
 {% block title %}Connected accounts · AgentMesh{% endblock %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Connected accounts</h1>
-  <p class="sub">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are stored securely.</p>
-</div>
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h1>Connected accounts</h1>
+    <p class="page-subtitle">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are stored securely.</p>
+  </div>
+</header>
 
 <section class="card">
   <div class="card-head"><div><h2>Google sign-in</h2><p>Used to connect Google Colab</p></div></div>
@@ -89,7 +93,7 @@
       </div>
     </article>
     {% else %}
-    <div class="empty"><strong>No Google accounts yet</strong><p>Connect one above to use Colab through AgentMesh.</p></div>
+    <div class="empty">{{ icon('users') }}<strong>No Google accounts yet</strong><p>Connect one above to use Colab through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Connect Google</a></div>
     {% endfor %}
   </div>
 </section>
@@ -150,7 +154,7 @@
       </div>
     </article>
     {% else %}
-    <div class="empty"><strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p></div>
+    <div class="empty">{{ icon('branch') }}<strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Add GitHub account</a></div>
     {% endfor %}
   </div>
 </section>

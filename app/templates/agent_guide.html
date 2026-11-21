@@ -3,11 +3,20 @@
 
 {% block title %}Agent setup · AgentMesh{% endblock %}
 
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Agent guide</span>
+</nav>
+{% endblock %}
+
 {% block content %}
-<div class="page-head">
-  <h1>Set up an agent</h1>
-  <p class="sub">Pick one of the two paths below to give your agent access. Public MCP URLs need no Authorization header.</p>
-</div>
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Agent &amp; API</p>
+    <h1>Set up an agent</h1>
+    <p class="page-subtitle">Pick one of the two paths below to give your agent access. Public MCP URLs need no Authorization header.</p>
+  </div>
+</header>
 
 {% if project_prefix is defined %}
 {% set agent_md_path = (project_prefix or '') ~ '/agent.md' %}
@@ -44,7 +53,7 @@
   </div>
   <div class="card-body">
     <pre class="code-block large">{{ agent_prompt }}</pre>
-    <p class="hint mt-2">This text contains a live key, so treat it like a password. You only need this or the connection link above, not both.</p>
+    <p class="hint mt-2">This text contains a live key, so treat it like a password.</p>
   </div>
 </section>
 

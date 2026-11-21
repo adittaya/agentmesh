@@ -157,3 +157,15 @@ The add-profile form is a progressive-enhancement contract built on the existing
 - Destructive operations keep the shared confirmation dialog, and tokens are encrypted at rest and never displayed after creation.
 
 The same token toggle is available on the "Replace API key" field in profile settings.
+
+## 12. Prototype alignment across secondary pages
+
+The static HTML prototype was used as a layout reference only. Its real patterns were ported; its sample counts, generated keys and demo data were not. Every existing route, form action, field name, `data-*` hook and JS behavior is preserved.
+
+- **Page head contract** — every secondary page now uses an eyebrow, one `h1`, one factual subtitle and an action row containing only actions. Live status chips live in a `.status-summary` under the subtitle rather than mixed into buttons.
+- **Navigation completeness** — Projects is a first-class destination in the More directory, so every page is reachable on a phone. Section counts in the More directory are derived from the link lists and cannot drift.
+- **Dense records as cards** — wide task, file, endpoint and plan tables become `.item-card` rows on small screens. Each card keeps a strong title, a compact metadata line and full-width error text; long IDs and URLs are copyable and wrap instead of forcing horizontal scrolling.
+- **Progressive disclosure** — advanced configuration stays collapsed, search/filter toolbars stay above the records, and empty states carry an icon plus a CTA to a real existing route.
+- **Narrow-screen guards** — action rows wrap, growable list content can shrink below 480px, and code values wrap anywhere. The six-tab bar, `108px + safe-area` content padding and aligned dark tokens remain unchanged.
+
+Where the prototype had no real backing data (counts, keys, sessions), the app continues to render only values supplied by its routers.

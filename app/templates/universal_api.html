@@ -14,9 +14,10 @@
     <p class="eyebrow">Integrations</p>
     <h1>Universal API</h1>
     <p class="page-subtitle">Call named HTTP endpoints through the server-side bridge. Authentication headers and provider credentials stay in the encrypted integration config.</p>
+    {% if integration and integration.enabled %}<p class="status-summary"><span class="status-label status-ok">{{ integration.status|title }}</span></p>{% endif %}
   </div>
   <div class="action-row">
-    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure integration</a>{% endif %}
+    {% if not (integration and integration.enabled) %}<a class="btn btn-primary" href="/integrations">Configure integration</a>{% endif %}
     <a class="btn" href="/mcp">{{ icon('activity') }} MCP endpoints</a>
   </div>
 </header>
@@ -31,21 +32,25 @@
     </label>
   </div>
   {% if endpoints %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <caption class="sr-only">Configured named endpoints</caption>
-      <thead><tr><th scope="col">Name</th><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Description</th></tr></thead>
-      <tbody>
-        {% for endpoint in endpoints %}
-        <tr data-search-row data-search-text="{{ endpoint.name }} {{ endpoint.path }} {{ endpoint.description }}">
-          <td data-label="Name"><code>{{ endpoint.name }}</code></td>
-          <td data-label="Method">{{ endpoint.method or 'GET' }}</td>
-          <td data-label="Path"><code>{{ endpoint.path or '—' }}</code></td>
-          <td data-label="Description">{{ endpoint.description or '—' }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="card-body">
+    <div class="grid-2">
+      {% for endpoint in endpoints %}
+      <article class="item-card" data-search-row data-search-text="{{ endpoint.name }} {{ endpoint.path }} {{ endpoint.description }}">
+        <div class="item-card-head">
+          <strong><code>{{ endpoint.name }}</code></strong>
+          <span class="tier-label">{{ endpoint.method or 'GET' }}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">Path</span>
+          <div class="copy-field">
+            <code>{{ endpoint.path or '—' }}</code>
+            <button type="button" class="btn btn-sm" data-copy="{{ endpoint.path or '' }}">{{ icon('copy', 'icon icon-sm') }} Copy</button>
+          </div>
+        </div>
+        <p>{{ endpoint.description or '—' }}</p>
+      </article>
+      {% endfor %}
+    </div>
   </div>
   <p class="search-empty" data-search-empty hidden>No endpoints match your search.</p>
   {% else %}

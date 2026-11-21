@@ -8,37 +8,54 @@
 </a>
 {%- endmacro %}
 
+{% set workspace_links = [
+  ('/projects', 'Projects', 'Create and switch projects', 'projects', 'folder'),
+  ('/connections', 'Connected accounts', 'Google and GitHub sign-ins', 'connections', 'users'),
+  ('/sandboxes', 'Sandboxes', 'Environments where agents run', 'sandboxes', 'server'),
+  ('/orchestration', 'Orchestration', 'Tasks, batches and workflows', 'orchestration', 'activity'),
+  ('/integrations', 'Integrations', 'Services and connection status', 'integrations', 'link'),
+  ('/developer', 'Developer tools', 'Addresses, tools and diagnostics', 'developer', 'code'),
+  ('/colab', 'Colab', 'Notebook GPU sessions', 'colab', 'sparkles')
+] %}
+{% set agent_links = [
+  ('/agent-guide', 'Agent guide', 'Set up your first agent', 'guide', 'rocket'),
+  ('/github', 'GitHub controls', 'Search and run 117 tools', 'github', 'branch'),
+  ('/universal-api', 'Universal API', 'One API for every tool', 'universal-api', 'terminal'),
+  ('/packages', 'Packages', 'Approve and install packages', 'packages', 'package'),
+  ('/mcp', 'MCP connections', 'Agent links and tools', 'mcp', 'link'),
+  ('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key')
+] %}
+{% set settings_links = [
+  ('/security', 'Security', 'Revoke and review access', 'security', 'shield'),
+  ('/account', 'Account', 'Profile and password', 'account', 'settings')
+] %}
+
 <section class="more-section">
   <div class="more-section-head">
     <h3>Workspace</h3>
-    <span class="more-section-note">6 destinations</span>
+    <span class="more-section-note">{{ workspace_links|length }} destinations</span>
   </div>
-  {{ nav_item('/connections', 'Connected accounts', 'Google and GitHub sign-ins', 'connections', 'users') }}
-  {{ nav_item('/sandboxes', 'Sandboxes', 'Environments where agents run', 'sandboxes', 'server') }}
-  {{ nav_item('/orchestration', 'Orchestration', 'Tasks, batches and workflows', 'orchestration', 'activity') }}
-  {{ nav_item('/integrations', 'Integrations', 'Services and connection status', 'integrations', 'link') }}
-  {{ nav_item('/developer', 'Developer tools', 'Addresses, tools and diagnostics', 'developer', 'code') }}
-  {{ nav_item('/colab', 'Colab', 'Notebook GPU sessions', 'colab', 'sparkles') }}
+  {% for item in workspace_links %}
+  {{ nav_item(*item) }}
+  {% endfor %}
 </section>
 
 <section class="more-section">
   <div class="more-section-head">
     <h3>Agent &amp; API</h3>
-    <span class="more-section-note">6 destinations</span>
+    <span class="more-section-note">{{ agent_links|length }} destinations</span>
   </div>
-  {{ nav_item('/agent-guide', 'Agent guide', 'Set up your first agent', 'guide', 'rocket') }}
-  {{ nav_item('/github', 'GitHub controls', 'Search and run 117 tools', 'github', 'branch') }}
-  {{ nav_item('/universal-api', 'Universal API', 'One API for every tool', 'universal-api', 'terminal') }}
-  {{ nav_item('/packages', 'Packages', 'Approve and install packages', 'packages', 'package') }}
-  {{ nav_item('/mcp', 'MCP connections', 'Agent links and tools', 'mcp', 'link') }}
-  {{ nav_item('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key') }}
+  {% for item in agent_links %}
+  {{ nav_item(*item) }}
+  {% endfor %}
 </section>
 
 <section class="more-section">
   <div class="more-section-head">
     <h3>Settings</h3>
-    <span class="more-section-note">2 destinations</span>
+    <span class="more-section-note">{{ settings_links|length }} destinations</span>
   </div>
-  {{ nav_item('/security', 'Security', 'Revoke and review access', 'security', 'shield') }}
-  {{ nav_item('/account', 'Account', 'Profile and password', 'account', 'settings') }}
+  {% for item in settings_links %}
+  {{ nav_item(*item) }}
+  {% endfor %}
 </section>

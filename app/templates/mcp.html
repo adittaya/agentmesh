@@ -156,22 +156,31 @@
 
 <section class="card" aria-labelledby="mcp-endpoints-title">
   <div class="card-head"><div><h2 id="mcp-endpoints-title">MCP endpoints</h2><p class="muted">All addresses are scoped to {{ current_project.name if current_project else 'this project' }} and require a valid key. Check the <a href="/">live system status</a> on the Overview page for availability.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
-  <div class="table-wrap">
-    <table class="data-table">
-      <caption class="sr-only">MCP endpoints available to this project</caption>
-      <thead><tr><th scope="col">Endpoint</th><th scope="col">Integration</th><th scope="col">State</th><th scope="col">Address</th></tr></thead>
-      <tbody>
-        <tr><td data-label="Endpoint">Universal MCP</td><td data-label="Integration">All enabled tools</td><td data-label="State"><a href="/">Live status</a></td><td data-label="Address"><code>{{ universal_url }}</code></td></tr>
-        {% for endpoint in endpoints %}
-        <tr>
-          <td data-label="Endpoint">{{ endpoint.path }}</td>
-          <td data-label="Integration">{{ endpoint.name }}</td>
-          <td data-label="State"><span class="status-label {% if endpoint.enabled and endpoint.configured %}status-ok{% else %}status-warn{% endif %}">{{ 'Ready' if endpoint.enabled and endpoint.configured else 'Not ready' }}</span></td>
-          <td data-label="Address"><code>{{ endpoint.url }}</code></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  <div class="card-body">
+    <div class="grid-2">
+      <article class="item-card">
+        <div class="item-card-head">
+          <div><strong>Universal MCP</strong><p>All enabled tools</p></div>
+          <a href="/">Live status</a>
+        </div>
+        <div class="copy-field">
+          <code>{{ universal_url }}</code>
+          <button type="button" class="btn btn-sm" data-copy="{{ universal_url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+        </div>
+      </article>
+      {% for endpoint in endpoints %}
+      <article class="item-card">
+        <div class="item-card-head">
+          <div><strong>{{ endpoint.path }}</strong><p>{{ endpoint.name }}</p></div>
+          <span class="status-label {% if endpoint.enabled and endpoint.configured %}status-ok{% else %}status-warn{% endif %}">{{ 'Ready' if endpoint.enabled and endpoint.configured else 'Not ready' }}</span>
+        </div>
+        <div class="copy-field">
+          <code>{{ endpoint.url }}</code>
+          <button type="button" class="btn btn-sm" data-copy="{{ endpoint.url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
   </div>
 </section>
 

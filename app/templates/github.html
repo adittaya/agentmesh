@@ -14,11 +14,12 @@
     <p class="eyebrow">Integrations</p>
     <h1>GitHub controls</h1>
     <p class="page-subtitle">Search and manage all {{ tool_count }} real GitHub controls. Permissions here are the same gates used by agents, MCP and the public API.</p>
+    {% if integration and integration.enabled %}<p class="status-summary"><span class="status-label status-ok">{{ integration.status|title }}</span></p>{% endif %}
   </div>
   <div class="action-row">
     <a class="btn" href="/connections">{{ icon('users') }} Accounts</a>
     <a class="btn" href="/integrations">{{ icon('settings') }} Advanced integration settings</a>
-    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/connections">Configure GitHub</a>{% endif %}
+    {% if not (integration and integration.enabled) %}<a class="btn btn-primary" href="/connections">Configure GitHub</a>{% endif %}
   </div>
 </header>
 

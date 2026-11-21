@@ -1,43 +1,53 @@
 {% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
 
 {% block title %}Account · AgentMesh{% endblock %}
 
 {% block content %}
-<div class="page-head">
-  <h1>Account</h1>
-  <p class="sub">Change your password or sign out.</p>
-</div>
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Settings</p>
+    <h1>Account</h1>
+    <p class="page-subtitle">Change your password or sign out of this device.</p>
+  </div>
+</header>
 
 <section class="card card--narrow">
-  <div class="card-head"><h2>{{ account_user.email }}</h2></div>
+  <div class="card-head"><div><h2>{{ account_user.email }}</h2><p>Signed-in account</p></div></div>
   <div class="card-body">
-    <form method="post" action="/account/password" class="form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="field">
-        <label for="new_password">New password</label>
-        <div class="password-field">
-          <input id="new_password" name="new_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
-          <button type="button" class="password-toggle" data-password-toggle aria-label="Show password" aria-pressed="false">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 12s3.5-6 9.8-6 9.8 6 9.8 6-3.5 6-9.8 6-9.8-6-9.8-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
-          </button>
+    <div class="field">
+      <span class="field-label">Change password</span>
+      <form method="post" action="/account/password" class="form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="new_password">New password</label>
+          <div class="password-field">
+            <input id="new_password" name="new_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
+            <button type="button" class="password-toggle" data-password-toggle aria-label="Show password" aria-pressed="false">
+              {{ icon('eye') }}
+            </button>
+          </div>
         </div>
-      </div>
-      <div class="field">
-        <label for="confirm_password">Confirm password</label>
-        <div class="password-field">
-          <input id="confirm_password" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
-          <button type="button" class="password-toggle" data-password-toggle aria-label="Show password" aria-pressed="false">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 12s3.5-6 9.8-6 9.8 6 9.8 6-3.5 6-9.8 6-9.8-6-9.8-6Z"/><circle cx="12" cy="12" r="2.6"/></svg>
-          </button>
+        <div class="field">
+          <label for="confirm_password">Confirm password</label>
+          <div class="password-field">
+            <input id="confirm_password" name="confirm_password" type="password" class="input" minlength="8" autocomplete="new-password" required>
+            <button type="button" class="password-toggle" data-password-toggle aria-label="Show password" aria-pressed="false">
+              {{ icon('eye-off') }}
+            </button>
+          </div>
         </div>
-      </div>
-      <button type="submit" class="btn btn-primary">Change password</button>
-    </form>
+        <button type="submit" class="btn btn-primary">Change password</button>
+      </form>
+    </div>
     <hr class="divider">
-    <form method="post" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn btn-ghost">Sign out</button>
-    </form>
+    <div class="field">
+      <span class="field-label">Session</span>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-ghost">Sign out</button>
+      </form>
+    </div>
   </div>
 </section>
 {% endblock %}

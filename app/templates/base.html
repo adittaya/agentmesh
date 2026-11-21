@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f5f9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#0b0f16" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentMesh">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -21,7 +21,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" aria-hidden="true">
   <a class="skip-link" href="#main">Skip to content</a>
 
-  {% set secondary = current_page in ['guide', 'mcp', 'keys', 'developer', 'security', 'account', 'connections', 'colab', 'sandboxes', 'orchestration', 'github', 'universal-api', 'packages'] %}
+  {% set secondary = current_page in ['guide', 'mcp', 'keys', 'developer', 'security', 'account', 'connections', 'colab', 'sandboxes', 'orchestration', 'github', 'universal-api', 'packages', 'projects'] %}
 
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgentMesh home">
@@ -126,7 +126,7 @@
           <div class="sheet-heading">
             <p class="sheet-eyebrow">Navigation</p>
             <h2 id="more-title">More</h2>
-            <p>Everything in your workspace.</p>
+            <p>Everything in {{ current_project.name if current_project else 'your workspace' }}.</p>
           </div>
           <button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close navigation">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>

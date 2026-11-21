@@ -14,9 +14,10 @@
     <p class="eyebrow">Compute</p>
     <h1>Universal packages</h1>
     <p class="page-subtitle">An eight-step, approval-gated workflow for resolving, downloading, verifying and installing packages in a sandbox. Every action delegates to the existing package service.</p>
+    {% if integration and integration.enabled %}<p class="status-summary"><span class="status-label status-ok">{{ integration.status|title }}</span></p>{% endif %}
   </div>
   <div class="action-row">
-    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure package downloader</a>{% endif %}
+    {% if not (integration and integration.enabled) %}<a class="btn btn-primary" href="/integrations">Configure package downloader</a>{% endif %}
     <a class="btn" href="/mcp">MCP tools</a>
   </div>
 </header>
@@ -113,14 +114,30 @@
     </form>
     <div id="plan-result" data-action-result aria-live="polite"></div>
     {% if plans %}
-    <div class="table-wrap mt-2">
-      <table class="data-table">
-        <caption class="sr-only">Existing package plans</caption>
-        <thead><tr><th scope="col">Plan</th><th scope="col">Sandbox</th><th scope="col">Packages</th><th scope="col">Status</th></tr></thead>
-        <tbody>
-          {% for plan in plans %}<tr><td data-label="Plan"><code>{{ plan.plan_id or plan.id }}</code></td><td data-label="Sandbox">{{ plan.sandbox_id }}</td><td data-label="Packages">{{ plan.packages|length if plan.packages is iterable else '—' }}</td><td data-label="Status">{{ plan.status or 'ready' }}</td></tr>{% endfor %}
-        </tbody>
-      </table>
+    <div class="grid-2 mt-2">
+      {% for plan in plans %}
+      <article class="item-card">
+        <div class="item-card-head">
+          <strong><code>{{ plan.plan_id or plan.id }}</code></strong>
+          <span class="status-label">{{ plan.status or 'ready' }}</span>
+        </div>
+        <div class="field">
+          <span class="field-label">Plan</span>
+          <div class="copy-field">
+            <code>{{ plan.plan_id or plan.id }}</code>
+            <button type="button" class="btn btn-sm" data-copy="{{ plan.plan_id or plan.id }}">{{ icon('copy', 'icon icon-sm') }} Copy</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">Sandbox</span>
+          <div class="copy-field">
+            <code>{{ plan.sandbox_id }}</code>
+            <button type="button" class="btn btn-sm" data-copy="{{ plan.sandbox_id }}">{{ icon('copy', 'icon icon-sm') }} Copy</button>
+          </div>
+        </div>
+        <p>{{ plan.packages|length if plan.packages is iterable else '—' }} packages</p>
+      </article>
+      {% endfor %}
     </div>
     {% endif %}
   </div>
