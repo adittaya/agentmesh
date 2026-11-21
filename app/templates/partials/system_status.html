@@ -2,21 +2,21 @@
   <div class="health-row" role="listitem">
     <span class="status-dot {% if overall_ok|default(false) %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span>
     <div>
-      <strong>Overall: {{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</strong>
+      <strong class="{% if overall_ok|default(false) %}is-ok{% else %}is-bad{% endif %}">Overall: {{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</strong>
       <small>Combined live state of the database and bridge.</small>
     </div>
   </div>
   <div class="health-row" role="listitem">
     <span class="status-dot {% if database_ok|default(false) %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span>
     <div>
-      <strong>Database: {{ 'OK' if database_ok|default(false) else 'Unavailable' }}</strong>
+      <strong class="{% if database_ok|default(false) %}is-ok{% else %}is-error{% endif %}">Database: {{ 'OK' if database_ok|default(false) else 'Unavailable' }}</strong>
       <small>Project-scoped records are reachable.</small>
     </div>
   </div>
   <div class="health-row" role="listitem">
     <span class="status-dot {% if bridge_online %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span>
     <div>
-      <strong>Bridge: {{ 'Online' if bridge_online else 'Offline' }}{% if bridge_online and bridge_mock %} (test mode){% endif %}</strong>
+      <strong class="{% if bridge_online %}is-ok{% else %}is-error{% endif %}">Bridge: {{ 'Online' if bridge_online else 'Offline' }}{% if bridge_online and bridge_mock %} (test mode){% endif %}</strong>
       <small>{% if bridge_online %}Node service answered a live health check.{% else %}Check the Node bridge process.{% endif %}</small>
     </div>
   </div>

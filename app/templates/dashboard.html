@@ -17,7 +17,7 @@
     <div class="context-meta">
       <span class="context-live"><span class="status-dot status-active" aria-hidden="true"></span> Live</span>
       <span class="context-divider" aria-hidden="true"></span>
-      <span>Workspace health <strong>{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</strong></span>
+      <span>Workspace health <strong class="{% if overall_ok|default(false) %}is-ok{% else %}is-bad{% endif %}">{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</strong></span>
     </div>
   </div>
   <div class="action-row cta-row">

@@ -5,8 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f2f5f9" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0b0f16" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f6f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#090e12" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentMesh">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -21,7 +21,8 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" aria-hidden="true">
   <a class="skip-link" href="#main">Skip to content</a>
 
-  {% set secondary = current_page in ['guide', 'mcp', 'keys', 'developer', 'security', 'account', 'connections', 'colab', 'sandboxes', 'orchestration', 'github', 'universal-api', 'packages', 'projects'] %}
+  {# Only pages with no primary tab light up More; otherwise two tabs appear active at once. #}
+  {% set secondary = current_page not in ['dashboard', 'sandboxes', 'guide', 'orchestration', 'integrations', 'connections', 'mcp', 'files'] %}
 
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgentMesh home">
