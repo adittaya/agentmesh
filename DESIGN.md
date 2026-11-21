@@ -1,90 +1,110 @@
-# Design System: AgentMesh
+# Design System: AgentMesh — "Iris & Graphite"
 
-`DESIGN.md` is the single source of truth for the AgentMesh control plane UI. The live app (`app/static/css/app.css`), the Jinja templates, the static demo shell and the linked Stitch Canvas project all follow this system.
+`DESIGN.md` is the single source of truth for the AgentMesh control plane UI. The live app (`app/static/css/app.css`), the Jinja templates and the linked Stitch Canvas project all follow this system.
 
-Inspiration: **Material 3** (Google), **Fluent 2** (Microsoft) and the **IBM HMC Mobile** pattern of *Status → Details → Actions* for management tasks — familiar, calm, adaptive product surfaces. The interface is a **tool**, not a marketing page: information first, decoration last. It supports a light theme by default and a dark theme from the OS preference or the in-app toggle.
+**Direction:** an Apple-style management surface — the calm precision of iOS Settings applied to operator tooling. Translucent chrome, grouped rows, weight-driven type, and motion that behaves physically. It is a **tool**, not a marketing page: information first, decoration last. Light by default, dark from the OS or the in-app toggle.
 
-Management screens follow an attention-first order: **what needs action → health/status with freshness → live work with failure reasons → next-step guidance → shortcuts → reference data**. Every card that shows a problem must offer the next action where it is seen, and no operator should have to transcribe an ID or token between pages.
+The management information order stays attention-first: **what needs action → health/status with freshness → live work with failure reasons → next-step guidance → shortcuts → reference data**. Every problem card offers its next action where it is seen; no operator transcribes an ID or token between pages.
 
 ## 1. Visual Theme & Atmosphere
 
-A **light-first, elevation-based workspace**: a soft neutral canvas, white content surfaces, one restrained blue accent, and clear typographic hierarchy. Depth comes from one hairline border plus a soft layered shadow — never from heavy shadows, glows or gradients. The mood is **precise, friendly, dependable**: the same feeling as a modern Google Workspace or Microsoft 365 app.
+A **layered, translucent workspace**: a cool graphite canvas, white grouped surfaces, one saturated iris accent, and type that carries hierarchy through weight and tracking rather than decoration. Depth comes from material layers — translucency, hairline highlights and soft contact shadows — never from gradients or glows. The mood is **precise, calm, tactile, dependable**.
 
-Dark mode keeps the same structure and hierarchy: near-black neutral surfaces, lighter raised planes, and a lighter blue for AA contrast. Both themes use identical tokens and components; only token values change.
+Apple's eight principles govern decisions: purpose, agency, responsibility, familiarity, flexibility, simplicity (not minimalism), craft, delight. Delight is the by-product of the other seven, never confetti added on top.
 
-Auth screens (`/signup`, `/login`) keep the material language but drop dashboard navigation for a centered card.
+Dark mode keeps the same structure: near-black graphite planes, lighter raised surfaces, a lighter iris for AA contrast. Only token values change.
 
 ## 2. Color Palette & Roles
 
+Ramps were generated in OKLCH (constant hue per ramp, finer steps at the light end) and converted to hex. Contrast was measured on the rendered pairs, not guessed.
+
 ### Light theme (default)
-- **Canvas (`--bg`) `#f4f6fa`**: page background, quiet neutral blue-gray.
-- **Surface (`--surface`) `#ffffff`**: cards, panels, top bar, inputs.
-- **Surface 2 (`--surface-2`) `#f2f5f9`**: hover, nested rows, raised controls.
-- **Surface 3 (`--surface-3`) `#e8edf5`**: highest interactive plane.
-- **Line (`--line`) `#d8e0ea`**: structural 1px borders.
-- **Whisper line (`--line-soft`) `rgba(17,34,61,0.08)`**: internal dividers.
-- **Text (`--text`) `#101828`**, **Quiet (`--muted`) `#4e5d72`**, **Faint (`--faint`) `#627186`**.
-- **Accent (`--accent`) `#2563eb`**, hover `#1d4ed8`, text on accent `#ffffff`, soft fill `#eaf1ff`, accent border `#bfd3ff`.
-- **Focus ring (`--focus-ring`) `rgba(37,99,235,0.18)`**.
-- Semantic (used only for state): success `#137333`, warning `#91620a`, danger `#c5221f`, with matching soft fills and borders.
+
+| Role | Token | Value | Measured contrast |
+|---|---|---|---|
+| Canvas | `--bg` | `#f2f5f9` | text on canvas **15.50:1** |
+| Surface | `--surface` | `#ffffff` | text on surface **16.95:1** |
+| Surface 2 | `--surface-2` | `#f0f4f9` | muted on surface 2 **5.20:1** |
+| Surface 3 | `--surface-3` | `#e3e8f0` | — |
+| Line | `--line` | `#cfd7e0` | structural hairline |
+| Whisper line | `--line-soft` | `rgba(22,29,39,0.08)` | internal divider |
+| Text | `--text` | `#161d27` | — |
+| Quiet | `--muted` | `#5c6776` | on surface **5.74:1** |
+| Faint | `--faint` | `#6d7784` | on surface **4.54:1** |
+| Accent (iris) | `--accent` | `#5153dd` | white on accent **5.78:1** |
+| Accent hover | `--accent-strong` | `#4141ba` | — |
+| Accent ink | `--accent-ink` | `#ffffff` | — |
+| Accent soft | `--accent-soft` | `#edf1ff` | — |
+| Accent border | `--accent-border` | `#c6cfff` | — |
+| Success | `--success` | `#1a7928` | on soft **5.01:1** |
+| Warning | `--warning` | `#9f6000` | on soft **4.62:1** |
+| Danger | `--danger` | `#c9292f` | on soft **4.87:1** |
+
+Soft fills/borders: success `#eaf8e9` / `#c1e4c1`, warning `#fff3e1` / `#fad8af`, danger `#ffeeec` / `#ffcbc5`. Focus ring: `rgba(81,83,221,0.22)`.
 
 ### Dark theme
-- **Canvas `#0d1117`**, Surface `#171b23`, Surface 2 `#202632`, Surface 3 `#2b3341`, Line `#343d4b`.
-- **Text `#f2f5fa`**, Quiet `#b3bdcc`, Faint `#8e9aad`.
-- **Accent `#8ab4ff`** (hover `#a8c7ff`), ink `#0b1220`, soft `rgba(138,180,255,0.14)`.
-- Semantic states are lightened for contrast: success `#7bd6a1`, warning `#f0c674`, danger `#ff9b95`.
 
-**Rules:** accent blue marks the single primary action per view, active navigation, focus and links. Status colors carry meaning only (green = healthy, amber = idle, red = error). No gradients, no colored glows, no decorative hues.
+Canvas `#0b0f14`, surface `#151a20`, surface 2 `#1e232b`, surface 3 `#293038`, line `#373f49`, whisper line `rgba(255,255,255,0.09)`. Text `#edf0f6` (on surface **15.32:1**), quiet `#a3adba` (**7.70:1**), faint `#8692a1` (**5.53:1**). Accent `#8b9aff` (on surface **6.80:1**), hover `#a2b2ff`, ink `#0b0d12` (on accent **7.56:1**), soft `#1f2343`, border `#434a81`. Success `#74c878`, warning `#efb05c`, danger `#f46f68`, each on matching soft fills at **7.73:1 / 8.24:1 / 5.60:1**.
+
+**Rules:** iris marks the single primary action, active navigation, focus and links. Status colors carry meaning only (green healthy, amber idle, red error) and always pair with a label or icon. One accent hue only; anything within 15° reads as the same color. Never use a token outside its role. Text on alpha surfaces must be measured on the rendered result.
 
 ## 3. Typography
 
-- **UI Sans**: `ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif`. Base `15px/1.55`, antialiased.
-  - `h1`: `clamp(1.65rem, 6vw, 2.35rem)`, `700`, `-0.04em` tracking, `1.1` line-height.
-  - `h2`: `1rem`, `700`; `h3`: `0.9rem`, `700`.
-  - Body copy `0.88rem`, max `64ch`; hints/captions `0.72–0.78rem`.
-  - Field labels `0.7rem`, `700`, `0.09em` tracking, uppercase, Quiet.
-  - Management pages may use **one** small section eyebrow above an `h1` to establish context; never stack decorative labels or use them as fake telemetry.
-  - Text inputs are at least `16px` on coarse-pointer devices to prevent iOS Safari auto-zoom.
-  - Numerals in stat cards use `tabular-nums`.
-- **Telemetry Mono**: `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` for endpoints, keys, hashes and tool names (`0.72–0.74rem`).
+- **UI Sans**: `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif`. Base `15px/1.5`, antialiased, `font-optical-sizing: auto`.
+  - `h1`: `clamp(1.7rem, 5vw, 2.3rem)`, `700`, `-0.025em` tracking, `1.1` leading.
+  - `h2`: `1.05rem`, `700`, `-0.01em`; `h3`: `0.92rem`, `700`, `0`.
+  - Body `0.88rem`, measured to `≤64ch`; hints/captions `0.78rem`.
+  - Field labels `0.7rem`, `700`, `0.04em`, quiet — **sentence case**, not all-caps.
+  - Tracking is size-specific: large text tightens, small text opens slightly. Never one fixed value.
+  - Leading is inverse to size: tight on headings, comfortable in body.
+  - Text inputs are at least `16px` on coarse pointers (no iOS zoom). Numerals are `tabular-nums`.
+- **Telemetry Mono**: `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` for endpoints, keys, hashes and tool names (`0.74rem`).
 
-## 4. Components
+## 4. Motion & Materials (Apple foundations)
 
-- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): minimum `44px` control height; primary buttons and fields use `48px` for comfortable touch. `9px 13px` padding, `10–11px` radius, hairline border. Primary = accent fill with white ink; secondary = surface fill; ghost = transparent. Pressed translates `1px` down. Danger uses a red outline and soft red fill.
-- **Cards** (`.card`): white surface, `14px` radius, 1px Line border, shadow `0 1px 2px rgba(...), 0 8px 24px -14px rgba(...)`. Head `14px 16px` with whisper divider; body `14px 16px`; soft dividers between list rows.
-- **Top bar**: sticky `64px`, translucent surface with `blur(18px)`, soft bottom border. Brand mark uses accent soft fill and accent border. The **project switcher** is a pill with a single chevron that opens a viewport-anchored menu; each option is a real form POST (progressive enhancement) so switching works with or without JavaScript, and the active project is always named.
-- **Navigation**: five primary links on desktop plus a **More** dropdown; mobile uses a five-slot bottom navigation bar (Overview, Projects, Integrations, Files, More) with a single `Primary` / `Mobile primary` landmark each. The active mobile tab is an accent-soft pill. More opens a full-screen bottom sheet with every page reachable; the close control stays visible, the tab bar remains reachable, and it closes on swipe-down, outside tap or Escape. A theme toggle sits in the top bar on all viewports.
-- **Inputs** (`.input`, `.select`, `textarea.input`): `48px` height, `11px` radius, Surface background, Line border; focus swaps to accent border plus a `3px` focus ring. Placeholder uses Faint. Selects use an achromatic chevron. Checkbox rows are `44px` full-width touch targets with a `18px` accent-colored box. Text is `16px` on touch devices.
-- **Badges & status**: `999px` pills, uppercase mono `0.62rem`; active = accent soft, error = danger soft, idle = warning soft. `9px` status dots (green active, amber idle, red error) with a soft accent ring, no glow.
-- **Auth card**: `460px` max width, `18px` radius, generous padding, full-width primary button, inline alerts with semantic colors and accessible show/hide password toggles.
-- **Quick tiles / stats**: `76px` min-height tiles, `16px` radius, icon + two-line label; hover lifts `1px` and tints the border accent. Stats use quiet uppercase labels and large tabular numerals.
-- **Toasts**: one system only. Surface card with semantic left border and shadow; `role="alert"` for errors, `role="status"` otherwise. Toasts never intercept taps (`pointer-events:none`), respect safe-area insets, and server flashes are promoted into the same toast stack on load.
-- **Live regions**: polling preserves focus, shows “Updated HH:MM:SS”, marks itself `aria-busy` while fetching, and backs off on failure. Failed tasks show the reason inline; no live card silently replaces the content under a finger.
-- **Approval gates**: risky operations use an explicit gate card with a copyable token — never ask an operator to transcribe a token from raw JSON. Irreversible actions use a named confirmation dialog with a focus trap and safe-area padding.
+- **Response on press**: `:active` feedback on pointer-down, not click — `transform: scale(0.97)`, ≤100 ms. Continuous 1:1 tracking during drags.
+- **Interruptibility**: every gesture-driven animation starts from the current on-screen value, inherits velocity, and can be reversed mid-flight. Never lock input during a transition.
+- **Springs for touch**: critically damped by default (`response ≈ 0.35s`, no overshoot). Under-damped only when the gesture carried momentum. CSS uses `cubic-bezier(0.32, 0.72, 0, 1)` for sheets and `cubic-bezier(0.2, 0.8, 0.2, 1)` for UI; JS sheets use velocity handoff and momentum projection.
+- **Spatial consistency**: a sheet enters from the bottom and dismisses to the bottom; menus scale from their trigger with `transform-origin` at the source.
+- **Velocity handoff**: release velocity continues into the spring (`project(v) = (v/1000)·0.998/(1−0.998)`) so there is no seam between drag and settle.
+- **Rubber-banding** at scroll/drag boundaries; progressively resist rather than hard-stop.
+- **Materials**: top bar, tab bar and sheets are translucent (`backdrop-filter: blur(20px) saturate(180%)`) with a bright top hairline; content scrolls beneath. Never stack one light translucent surface on another. Bigger surfaces get stronger blur + deeper shadow. Over material, use heavier, higher-contrast text with slight letter-spacing.
+- **Scroll edge effects**, not hard dividers: fades where floating chrome overlaps content.
+- **Reduced motion / transparency / contrast**: `@media (prefers-reduced-motion: reduce)` swaps slides for short cross-fades and drops overshoot; `prefers-reduced-transparency: reduce` frost surfaces solid; `prefers-contrast: more` adds defined contrasting borders.
 
-## 5. Layout & Responsive
+## 5. Components (visual contract)
 
-- Desktop content capped at `1040px`, centered, `30px 24px 40px` padding; `1280px` outer canvas.
-- Two-column stat/quick grids at every phone width (including 360px), four on desktop; form grids two-up only at `>=760px`. Tables become labelled cards below `700px`.
-- Spacing: `4px/8px` baseline; `12–20px` between cards, `16–20px` card padding, `20px` page-head margin, `12px` form gap. Whitespace is the default.
-- Navigation switches at `760px`, tables at `700px`; these are the only two structural breakpoints. Every nav item, button, input, select, details summary, project chip and checkbox row is at least `44px` tall; footer and inline help links at least `44px`. Safe-area insets are respected on every fixed or modal surface.
-- Long tool names wrap. **No horizontal page scroll at any width** — the project menu is viewport-anchored, not parent-anchored.
-- Depth = border + surface + shadow, identical in both themes.
+- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius, `9px 14px` padding. Primary = iris fill + white ink; secondary = surface + line; ghost = transparent. Danger = red outline/soft fill. Press scale `0.97`.
+- **Cards** (`.card`): grouped-list surface, `18px` radius, hairline border, contact shadow `0 1px 2px rgba(22,29,39,0.06), 0 12px 32px -20px rgba(22,29,39,0.35)`. Head `14px 18px`; body `16px 18px`; rows separated by inset whisper dividers.
+- **Top bar**: sticky `64px` glass material, scroll-edge shadow, brand mark in an iris-tinted squircle. Project switcher is a pill with one chevron opening a viewport-anchored menu; each option is a real POST form (works with or without JS).
+- **Navigation**: desktop links plus More; phone tab bar is a **floating segmented glass bar** (Overview, Projects, Integrations, Files, More) with an accent-tinted active segment. More opens a material sheet with grabber, sticky close, swipe-to-dismiss and safe-area padding; the tab bar stays reachable.
+- **Inputs** (`.input`, `.select`, `textarea.input`): `48px`, `12px` radius, surface fill, line border; focus swaps to iris border + `3px` focus ring. Placeholder faint. Checkbox rows `44px` with `18px` iris box.
+- **Badges & status**: `999px` pills, sentence case; active = accent soft, error = danger soft, idle = warning soft. `9px` dots with an accent ring, no glow.
+- **Auth card**: `460px` max, `22px` radius, generous padding, full-width primary button, inline semantic alerts, accessible password toggles.
+- **Quick tiles / stats**: `76px` min-height, `16px` radius, icon + two-line label; hover tints border and lifts `1px`. Stats use quiet labels + large tabular numerals.
+- **Toasts**: one system. Material card with semantic leading edge, `role="alert"` for errors, `role="status"` otherwise, `pointer-events:none`, safe-area offset; flashes are promoted into it.
+- **Live regions**: polling preserves focus, shows "Updated HH:MM:SS", marks `aria-busy`, backs off on failure; failed tasks show the reason inline.
+- **Approval gates**: explicit gate card with a copyable token; never transcribe tokens from raw JSON. Irreversible actions use a named dialog with a focus trap and safe-area padding.
 
-## 6. Content & Anti-clutter
+## 6. Layout & Responsive
 
-- No useless metadata, fake telemetry, environment badges or decorative instruction labels. Tier chips describe disclosure depth, not pricing — label them plainly or omit them.
-- One accent used sparingly: a **single visually dominant** primary action per view; secondary actions stay quiet, and advanced commands live in overflow menus.
-- Progressive disclosure: advanced settings, JSON config, long tool lists and access levels live in `<details>` panels — but the primary job of a page (run a command, approve a plan) is visible without expanding anything.
-- Meaningful empty states tell the user what to do next. A day-one checklist on Overview turns setup into five visible, checkable steps.
-- Canonical surfaces: one place to create access keys, one place to manage tool permissions, one place to configure provider credentials. Other pages link there instead of duplicating controls.
-- Plain language: "Connected accounts" not "Provider connections"; "Access keys" not "capability tokens" or "API keys"; "Sandbox profile" when meaning compute, "Project" when meaning the isolation boundary; "Turn off" not "disable".
-- One job per page: Overview = status + shortcuts; Accounts = sign-ins and tool access; Integrations = on/off and settings; Keys = keys; Agent connections = links; Developer = addresses and tools; Security = revoke and review.
-- No placeholder sections that only say data will appear later.
+- Desktop content capped at `1040px`, centered, `30px 24px 40px`; canvas extends to `1280px`.
+- Two-column stat/quick grids at every phone width (including 360px), four on desktop; form grids two-up at `≥760px`. Tables become labelled cards below `700px`.
+- Spacing: `4px/8px` baseline; `12–20px` between cards, `16–20px` card padding, `20px` page-head margin, `12px` form gap.
+- Structural breakpoints: `760px` (nav), `700px` (tables) only. Every interactive control ≥`44px`; safe-area insets on every fixed or modal surface.
+- Long tool names wrap. **No horizontal page scroll at any width**; the project menu is viewport-anchored.
 
-## 7. Implementation Notes
+## 7. Content & Anti-clutter
 
-- All visual values are CSS custom properties in `:root`; dark values are applied via `:root[data-theme="dark"]` or `@media (prefers-color-scheme: dark)` when no explicit choice is stored.
-- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` (`light` / `dark`) and sets `data-theme` on `<html>`; clearing the preference returns to the OS setting.
-- Never introduce raw hex/rgba color literals in templates or component CSS — add a token instead.
+- No fake telemetry, decoration labels or all-caps eyebrows. One visually dominant action per view; advanced commands in overflow.
+- Progressive disclosure without hiding the page's primary job. Meaningful empty states tell the user what to do next; the Overview checklist turns setup into five checkable steps.
+- Canonical surfaces: one place to create access keys, one to manage tool permissions, one to configure provider credentials.
+- Plain language: "Connected accounts", "Access keys", "Sandbox profile", "Project"; sentence case everywhere.
+- One job per page: Overview = status + shortcuts; Accounts = sign-ins and tool access; Integrations = settings; Keys = keys; Agent connections = links; Developer = addresses and tools; Security = revoke and review.
+
+## 8. Implementation Notes
+
+- All visual values are CSS custom properties in `:root`; dark values apply via `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark)` when no explicit choice is stored.
+- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; clearing it returns to OS preference.
+- Never introduce raw hex/rgba literals in templates or component CSS — add a role token instead. Palette was generated in OKLCH and emitted as hex for browser compatibility; keep the established hex notation.
 - Keep `DESIGN.md` in sync with the app and upload updates to the linked Stitch design system.

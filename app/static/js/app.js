@@ -5,6 +5,32 @@
 
   const toastRoot = document.getElementById("toast-root");
 
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  function reduceMotion() {
+    return reducedMotionQuery.matches;
+  }
+
+  // One-shot material entrance for transient surfaces (dialogs and toasts).
+  function animateEntrance(node, duration) {
+    if (reduceMotion() || typeof node.animate !== "function") return;
+    node.animate(
+      [
+        { opacity: 0, transform: "scale(0.96) translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: duration, easing: "cubic-bezier(0.32, 0.72, 0, 1)" }
+    );
+  }
+
+  // The top bar's glass gains a deeper scroll edge once content moves beneath it.
+  const topbar = document.querySelector(".topbar");
+  function syncScrollEdge() {
+    if (topbar) topbar.classList.toggle("is-scrolled", window.scrollY > 4);
+  }
+  window.addEventListener("scroll", syncScrollEdge, { passive: true });
+  syncScrollEdge();
+
   // Theme: follow the OS until the user makes an explicit choice.
   const themeButtons = document.querySelectorAll("[data-theme-toggle]");
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -74,6 +100,7 @@
     close.addEventListener("click", () => node.remove());
     node.append(label, close);
     toastRoot.appendChild(node);
+    animateEntrance(node, 260);
     window.setTimeout(() => {
       node.classList.add("is-leaving");
       window.setTimeout(() => node.remove(), 220);
@@ -195,6 +222,7 @@
       dialog.append(heading, body, actions);
       backdrop.appendChild(dialog);
       document.body.appendChild(backdrop);
+      animateEntrance(dialog, 280);
       document.body.style.overflow = "hidden";
 
       // Hide the rest of the app from assistive tech and keyboard users.
@@ -330,35 +358,176 @@
     });
   });
 
-  // Drag the sheet handle down to dismiss it.
+  // Sheets track the pointer 1:1 and hand its velocity to the dismiss spring.
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function rubberband(overshoot, dimension, constant = 0.55) {
+    return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
+  }
+
+  function projectRest(velocity) {
+    return (velocity / 1000) * 0.998 / (1 - 0.998);
+  }
+
+  function translateYOf(node) {
+    const transform = window.getComputedStyle(node).transform;
+    const match = transform && /matrix(3d)?\(([^)]+)\)/.exec(transform);
+    if (!match) return 0;
+    const parts = match[2].split(",").map(Number);
+    const index = match[1] ? 13 : 5;
+    return Number.isFinite(parts[index]) ? parts[index] : 0;
+  }
+
+  function pointerVelocity(samples, now) {
+    const recent = samples.filter((sample) => now - sample.t <= 120);
+    const points = recent.length > 1 ? recent : samples.slice(-2);
+    if (points.length < 2) return 0;
+    const first = points[0];
+    const last = points[points.length - 1];
+    const elapsed = last.t - first.t;
+    if (elapsed <= 0) return 0;
+    return ((last.y - first.y) / elapsed) * 1000;
+  }
+
   document.querySelectorAll(".more-sheet .sheet-handle").forEach((handle) => {
     const sheet = handle.closest(".more-sheet");
     const panel = handle.closest(".more-panel");
     if (!sheet || !panel) return;
-    let startY = null;
-    handle.addEventListener("pointerdown", (event) => {
-      if (!sheet.open) return;
-      startY = event.clientY;
-      if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
-    });
-    handle.addEventListener("pointermove", (event) => {
-      if (startY === null) return;
-      const delta = Math.max(0, event.clientY - startY);
-      panel.style.transform = delta ? "translateY(" + delta + "px)" : "";
-    });
-    const endDrag = (event) => {
-      if (startY === null) return;
-      const delta = Math.max(0, event.clientY - startY);
-      startY = null;
+    let drag = null;
+    let flight = null;
+
+    function stopTracking() {
+      if (!drag) return;
+      const id = drag.id;
+      drag = null;
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onEnd);
+      handle.removeEventListener("pointercancel", onEnd);
+      handle.removeEventListener("lostpointercapture", onEnd);
+      if (handle.hasPointerCapture && handle.hasPointerCapture(id)) {
+        handle.releasePointerCapture(id);
+      }
+    }
+
+    function finish(close) {
+      if (flight) {
+        flight.cancel();
+        flight = null;
+      }
+      panel.style.transition = "";
       panel.style.transform = "";
-      if (delta > 60) {
+      if (close && sheet.open) {
         sheet.open = false;
         const summary = sheet.querySelector("summary");
         if (summary) summary.focus();
       }
-    };
-    handle.addEventListener("pointerup", endDrag);
-    handle.addEventListener("pointercancel", endDrag);
+    }
+
+    function settle(from, velocity) {
+      const height = panel.getBoundingClientRect().height ||
+        sheet.getBoundingClientRect().height || window.innerHeight;
+      const close = from + projectRest(velocity) > height * 0.45 || velocity > 500;
+      const to = close ? height : 0;
+      const duration = clamp(
+        (Math.abs(from - to) / Math.max(Math.abs(velocity), 600)) * 1000,
+        160,
+        420
+      );
+      panel.style.transform = "translateY(" + from + "px)";
+      if (typeof panel.animate !== "function") {
+        panel.style.transform = "translateY(" + to + "px)";
+        finish(close);
+        return;
+      }
+      const anim = panel.animate(
+        [
+          { transform: "translateY(" + from + "px)" },
+          { transform: "translateY(" + to + "px)" },
+        ],
+        { duration: duration, easing: "cubic-bezier(0.32, 0.72, 0, 1)" }
+      );
+      flight = anim;
+      anim.onfinish = () => {
+        if (flight === anim) flight = null;
+        finish(close);
+      };
+      anim.oncancel = () => { if (flight === anim) flight = null; };
+    }
+
+    function onMove(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      const samples = drag.samples;
+      samples.push({ y: event.clientY, t: event.timeStamp });
+      if (samples.length > 6) samples.shift();
+      let delta = event.clientY - drag.startY;
+      if (!drag.engaged) {
+        if (Math.abs(delta) < 10) return;
+        drag.engaged = true;
+        // Absorb the threshold so tracking begins without a visible jump.
+        drag.startY = event.clientY - Math.sign(delta) * 10;
+        delta = event.clientY - drag.startY;
+      }
+      let y = drag.baseY + delta;
+      if (y < 0) {
+        const dimension = panel.getBoundingClientRect().height || window.innerHeight;
+        y = -rubberband(-y, dimension);
+      }
+      drag.y = y;
+      panel.style.transform = "translateY(" + y + "px)";
+    }
+
+    function onEnd(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      const gesture = drag;
+      const interrupted = event.type === "pointercancel" || event.type === "lostpointercapture";
+      stopTracking();
+      if (interrupted || !gesture.engaged) {
+        settle(translateYOf(panel), 0);
+        return;
+      }
+      settle(translateYOf(panel), pointerVelocity(gesture.samples, event.timeStamp));
+    }
+
+    function onDown(event) {
+      if (reduceMotion() || drag || !sheet.open) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      // Re-grabbing mid-flight resumes from the current on-screen position.
+      const from = translateYOf(panel);
+      if (flight) {
+        flight.cancel();
+        flight = null;
+      }
+      panel.style.transition = "none";
+      panel.style.transform = "translateY(" + from + "px)";
+      drag = {
+        id: event.pointerId,
+        startY: event.clientY,
+        baseY: from,
+        y: from,
+        engaged: false,
+        samples: [{ y: event.clientY, t: event.timeStamp }],
+      };
+      if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onEnd);
+      handle.addEventListener("pointercancel", onEnd);
+      handle.addEventListener("lostpointercapture", onEnd);
+    }
+
+    handle.addEventListener("pointerdown", onDown);
+    sheet.addEventListener("toggle", () => {
+      if (sheet.open) return;
+      // Escape and outside clicks can close the sheet mid-gesture.
+      stopTracking();
+      if (flight) {
+        flight.cancel();
+        flight = null;
+      }
+      panel.style.transition = "";
+      panel.style.transform = "";
+    });
   });
 
   // Project selector: switch the active workspace, keeping the user's page.

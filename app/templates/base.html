@@ -5,8 +5,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f2f5f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="AgentMesh">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="description" content="AgentMesh — manage accounts, integrations and agent connections in one place.">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}AgentMesh{% endblock %}</title>
@@ -23,7 +26,7 @@
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgentMesh home">
       <span class="brand-mark" aria-hidden="true">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7"/><path d="M8.3 13l7.4 4"/><path d="M18 8.5v7"/></svg>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7"/><path d="M8.3 13l7.4 4"/><path d="M18 8.5v7"/></svg>
       </span>
       <span class="brand-copy"><strong>AgentMesh</strong></span>
     </a>
@@ -116,7 +119,9 @@
       <div class="more-panel" role="dialog" aria-label="More pages">
         <div class="sheet-top">
           <div class="sheet-handle" aria-hidden="true"></div>
-          <button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close more pages">✕</button>
+          <button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close more pages">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
         </div>
         <div class="sheet-scroll">
           {% include "partials/more_links.html" %}
