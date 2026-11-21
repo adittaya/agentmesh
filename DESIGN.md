@@ -126,4 +126,34 @@ Problems use one compact **attention card**: `Action required`, issue count, a s
 
 Summary tiles are **metric cards**, not number containers: each is a link with an icon, label, large tabular value, one line of real context and an explicit destination. All four share one height and the same internal rhythm.
 
-Spacing follows an 8px rhythm with 14–16px card padding, 44–48px touch targets, 14px page gutters and `108px + safe-area` bottom padding so the floating tab bar never covers content. Headers collapse to a 56px glass bar on phones (brand wordmark hidden, project chip retained). Secondary text uses measured AA contrast. The same components and IA are available on desktop; only the density changes.
+Spacing follows an 8px rhythm with 14–16px card padding, 44–48px touch targets, 14px page gutters and `108px + safe-area` bottom padding so the floating tab bar never covers content. Headers collapse to a 56px glass bar on phones (brand wordmark hidden, project chip retained). Secondary text uses measured AA contrast. The same components and IA are available on desktop; only the density changes. Anchor offsets include `env(safe-area-inset-top)` so deep links never land under the notched header.
+
+## 10. Dark palette contract
+
+The dark theme is the primary developer-dashboard identity. Its role tokens are aligned to the product palette so every surface is predictable:
+
+| Role | Token | Dark value |
+|---|---|---|
+| Canvas | `--bg` | `#0b0f16` |
+| Card surface | `--surface` | `#141a23` |
+| Elevated surface | `--surface-2` | `#1c2430` |
+| Border | `--line` | `#303a48` |
+| Primary / hover | `--accent` / `--accent-strong` | `#8998ff` / `#7184f5` |
+| Text primary / secondary | `--text` / `--muted` | `#f1f3fa` / `#a0aaba` |
+| Success / warning / danger | `--success` / `--warning` / `--danger` | `#43b581` / `#e6b45d` / `#ef7373` |
+
+Soft variants stay as low-chroma tints of those hues so status colour accents content without flooding it. In dark mode the attention card uses the neutral `--surface`, with danger reserved for the icon, eyebrow, count, tag and action. Light mode keeps the Iris & Graphite palette and its independently measured contrast pairs.
+
+Type uses a single `--font-sans` stack beginning with Inter and falling back to the Apple system stack; no webfont is fetched. `--fs-*` tokens define the mobile-first scale (28/21/17/15/13/13px) with desktop overrides (32/24/18/16/14/14px). `.metric-value` keeps its own large tabular scale.
+
+## 11. Sandbox profile form
+
+The add-profile form is a progressive-enhancement contract built on the existing server-rendered POST to `/dashboard/sandbox`. Its field names, CSRF token, redirect and flash feedback are unchanged; JavaScript only improves the experience:
+
+- **Required** group: profile name, machine size and CodeSandbox API token. A 44px **Show / Hide** toggle reveals the token without persisting it anywhere; the server never re-renders the value.
+- **Advanced settings** (`<details>`): existing sandbox ID, optional. Nothing is removed from the backend contract.
+- **Validation**: required fields are checked on blur and on submit using the shared `.field-error` / `aria-invalid` pattern. The submit button is disabled until all required fields are filled, and shows a spinner plus `Creating profile…` while the request is in flight.
+- **Feedback**: inline `role="status"` text for progress, with the existing flash-toast channel for server success/error results.
+- Destructive operations keep the shared confirmation dialog, and tokens are encrypted at rest and never displayed after creation.
+
+The same token toggle is available on the "Replace API key" field in profile settings.

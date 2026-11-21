@@ -139,7 +139,16 @@
                 <input type="hidden" name="next_url" value="/sandboxes">
                 <div class="field"><label for="ename-{{ profile.id }}">Name</label><input class="input" id="ename-{{ profile.id }}" name="name" value="{{ profile.name }}" required></div>
                 <div class="field"><label for="esid-{{ profile.id }}">Sandbox ID</label><input class="input mono" id="esid-{{ profile.id }}" name="csb_sandbox_id" value="{{ profile.csb_sandbox_id }}"></div>
-                <fieldset class="field"><legend>Replace API key (optional)</legend><input class="input" type="password" name="csb_api_key" autocomplete="new-password"></fieldset>
+                <fieldset class="field">
+                  <legend>Replace API key <span class="muted">(optional)</span></legend>
+                  <div class="input-with-action">
+                    <input class="input" type="password" name="csb_api_key" autocomplete="new-password" placeholder="Leave blank to keep current key">
+                    <button type="button" class="token-toggle" data-token-toggle aria-label="Show API token" aria-pressed="false">
+                      <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
+                    </button>
+                  </div>
+                  <p class="hint">Leave blank to keep the existing encrypted credential.</p>
+                </fieldset>
                 <button type="submit" class="btn">Save profile</button>
               </form>
               <form action="/dashboard/sandbox/{{ profile.id }}/delete" method="post" data-confirm="Delete this sandbox profile? The CodeSandbox itself is not destroyed, but AgentMesh will forget its encrypted credential. This cannot be undone.">
@@ -161,15 +170,57 @@
 </section>
 
 <section class="card" id="add-sandbox" aria-labelledby="add-sandbox-title">
-  <div class="card-head"><div><h2 id="add-sandbox-title">Add a sandbox profile</h2><p class="muted">Your API token is encrypted at rest and never shown again in the dashboard.</p></div><span class="tier-label">Basic</span></div>
-  <form class="form-grid two" action="/dashboard/sandbox" method="post">
+  <form class="sandbox-form" data-sandbox-form action="/dashboard/sandbox" method="post" novalidate>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="next_url" value="/sandboxes">
-    <div class="field"><label for="new-name">Profile name</label><input class="input" id="new-name" name="name" required maxlength="120" placeholder="Build worker"></div>
-    <div class="field"><label for="new-tier">Machine size</label><select class="input" id="new-tier" name="vm_tier"><option>Micro</option><option>Pico</option><option>Nano</option><option>Small</option><option>Medium</option><option>Large</option><option>XLarge</option></select></div>
-    <div class="field"><label for="new-key">CodeSandbox API token</label><input class="input" id="new-key" type="password" name="csb_api_key" required autocomplete="off"></div>
-    <div class="field"><label for="new-id">Existing sandbox ID <span class="muted">(optional)</span></label><input class="input mono" id="new-id" name="csb_sandbox_id" placeholder="Leave blank to create one"></div>
-    <div class="field full"><button type="submit" class="btn btn-primary">{{ icon('plus') }} Add profile</button></div>
+    <div class="form-header">
+      <div>
+        <h2 id="add-sandbox-title">Add a sandbox profile</h2>
+        <p>Configure an environment for your agents. Your API token is encrypted at rest and never shown again.</p>
+      </div>
+      <span class="plan-badge">Basic</span>
+    </div>
+
+    <div class="field-group">
+      <p class="field-group-title">Required</p>
+      <div class="field">
+        <label for="new-name">Profile name</label>
+        <input class="input" id="new-name" name="name" required maxlength="120" placeholder="Build worker" autocomplete="off" data-sandbox-required>
+        <p class="hint">Give this environment a recognizable name.</p>
+      </div>
+      <div class="field">
+        <label for="new-tier">Machine size</label>
+        <select class="input" id="new-tier" name="vm_tier" required data-sandbox-required>
+          <option>Micro</option><option>Pico</option><option>Nano</option><option>Small</option><option>Medium</option><option>Large</option><option>XLarge</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="new-key">CodeSandbox API token</label>
+        <div class="input-with-action">
+          <input class="input" id="new-key" type="password" name="csb_api_key" required autocomplete="off" placeholder="Enter API token" data-sandbox-required>
+          <button type="button" class="token-toggle" data-token-toggle aria-label="Show API token" aria-pressed="false">
+            <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
+          </button>
+        </div>
+        <p class="hint">Create a token with sandbox permissions in your CodeSandbox account settings. It is sent over HTTPS, encrypted at rest and never displayed after creation.</p>
+      </div>
+    </div>
+
+    <details class="advanced-settings">
+      <summary>Advanced settings <span class="muted">(optional)</span></summary>
+      <div class="advanced-body">
+        <div class="field">
+          <label for="new-id">Existing sandbox ID <span class="muted">(optional)</span></label>
+          <input class="input mono" id="new-id" name="csb_sandbox_id" placeholder="Leave blank to create one">
+          <p class="hint">Reuse an existing CodeSandbox environment instead of creating a new one.</p>
+        </div>
+      </div>
+    </details>
+
+    <div class="sandbox-form-actions">
+      <button type="submit" class="btn btn-primary" data-sandbox-submit>{{ icon('plus') }} <span data-submit-label>Add profile</span></button>
+      <p class="form-feedback" data-sandbox-feedback role="status" aria-live="polite"></p>
+    </div>
   </form>
 </section>
 

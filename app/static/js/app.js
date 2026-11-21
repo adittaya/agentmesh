@@ -192,6 +192,144 @@
     input.focus();
   });
 
+  // API token visibility toggle for sandbox forms. The token is never stored
+  // in browser storage or the DOM after submission — the server re-renders
+  // the form without it.
+  document.addEventListener("click", (event) => {
+    const toggle = event.target.closest("[data-token-toggle]");
+    if (!toggle) return;
+    const wrap = toggle.closest(".input-with-action") || toggle.parentElement;
+    const input = wrap && wrap.querySelector('input[type="password"], input[type="text"]');
+    if (!input) return;
+    const showing = input.type === "password";
+    input.type = showing ? "text" : "password";
+    toggle.setAttribute("aria-pressed", showing ? "true" : "false");
+    toggle.setAttribute("aria-label", showing ? "Hide API token" : "Show API token");
+    const text = toggle.querySelector(".token-toggle-label");
+    if (text) text.textContent = showing ? "Hide" : "Show";
+    const on = toggle.querySelector("[data-toggle-on]");
+    const off = toggle.querySelector("[data-toggle-off]");
+    if (on) on.hidden = showing;
+    if (off) off.hidden = !showing;
+    input.focus();
+  });
+
+  // Progressive enhancement for the server-rendered "Add sandbox profile"
+  // form: inline validation, required-field gating and a clear loading state.
+  // The form still posts normally without JavaScript, so the backend contract
+  // (CSRF token, field names, redirect and flash feedback) is unchanged.
+  (function initSandboxForms() {
+    const forms = document.querySelectorAll("[data-sandbox-form]");
+    if (!forms.length) return;
+
+    const requiredFields = (form) =>
+      Array.from(form.querySelectorAll("[data-sandbox-required]"));
+    const isFilled = (field) => String(field.value || "").trim().length > 0;
+
+    function requiredMessage(field) {
+      if (field.tagName === "SELECT") return "Choose a machine size.";
+      if (field.name === "csb_api_key") return "Enter a CodeSandbox API token.";
+      if (field.name === "name") return "Give this profile a name.";
+      return "This field is required.";
+    }
+
+    // Local variant of markFieldError that does not steal focus on blur.
+    function setFieldError(field, message) {
+      const wrapper = field.closest(".field") || field.parentElement;
+      if (!wrapper) return;
+      let node = wrapper.querySelector(".field-error");
+      if (!node) {
+        node = document.createElement("div");
+        node.className = "field-error";
+        node.setAttribute("role", "alert");
+        wrapper.appendChild(node);
+      }
+      node.textContent = message;
+      field.setAttribute("aria-invalid", "true");
+    }
+
+    function clearFieldError(field) {
+      const wrapper = field.closest(".field") || field.parentElement;
+      const node = wrapper && wrapper.querySelector(".field-error");
+      if (node) node.remove();
+      field.removeAttribute("aria-invalid");
+    }
+
+    function validateField(field, reveal) {
+      if (isFilled(field)) {
+        clearFieldError(field);
+        return true;
+      }
+      if (reveal) setFieldError(field, requiredMessage(field));
+      return false;
+    }
+
+    function refreshSubmit(form) {
+      const button = form.querySelector("[data-sandbox-submit]");
+      if (!button || button.getAttribute("aria-busy") === "true") return;
+      const complete = requiredFields(form).every(isFilled);
+      button.disabled = !complete;
+      button.setAttribute("aria-disabled", complete ? "false" : "true");
+    }
+
+    forms.forEach((form) => {
+      const feedback = form.querySelector("[data-sandbox-feedback]");
+      const button = form.querySelector("[data-sandbox-submit]");
+      const label = form.querySelector("[data-submit-label]");
+
+      function setFeedback(message, kind) {
+        if (!feedback) return;
+        feedback.textContent = message || "";
+        if (kind) feedback.dataset.kind = kind;
+        else delete feedback.dataset.kind;
+      }
+
+      refreshSubmit(form);
+      // Autofill can populate fields without firing input/change events.
+      window.setTimeout(() => refreshSubmit(form), 600);
+
+      form.addEventListener("input", (event) => {
+        const field = event.target;
+        if (!(field instanceof HTMLElement) || !field.matches("[data-sandbox-required]")) return;
+        validateField(field, field.getAttribute("aria-invalid") === "true");
+        refreshSubmit(form);
+        if (feedback && feedback.textContent) setFeedback("");
+      });
+
+      form.addEventListener("change", (event) => {
+        const field = event.target;
+        if (field instanceof HTMLElement && field.matches("[data-sandbox-required]")) {
+          validateField(field, true);
+        }
+        refreshSubmit(form);
+      });
+
+      form.addEventListener("focusout", (event) => {
+        const field = event.target;
+        if (!(field instanceof HTMLElement) || !field.matches("[data-sandbox-required]")) return;
+        validateField(field, true);
+      });
+
+      form.addEventListener("submit", (event) => {
+        clearFieldErrors(form);
+        const invalid = requiredFields(form).filter((field) => !validateField(field, true));
+        if (invalid.length) {
+          event.preventDefault();
+          setFeedback("Fix the highlighted fields and try again.", "error");
+          if (typeof invalid[0].focus === "function") invalid[0].focus();
+          refreshSubmit(form);
+          return;
+        }
+        if (!button) return;
+        button.disabled = true;
+        button.setAttribute("aria-busy", "true");
+        button.classList.add("is-loading");
+        if (label) label.textContent = "Creating profile…";
+        setFeedback("Creating your sandbox profile…", "success");
+      });
+    });
+  })();
+
   // Accessible confirmation dialog for destructive actions.
   function confirmAction(message) {
     return new Promise((resolve) => {
