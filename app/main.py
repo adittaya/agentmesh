@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -229,9 +229,13 @@ async def security_headers(request: Request, call_next: Any) -> Any:
     return response
 
 
-@app.get("/healthz", include_in_schema=False)
-async def healthz(db: AsyncSession = Depends(get_db)) -> JSONResponse:
-    """Public liveness/readiness summary (never includes secrets)."""
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+async def healthz(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """Public liveness/readiness summary (never includes secrets).
+
+    HEAD mirrors GET's status with an empty body, so uptime monitors that are
+    stuck on their default HEAD request work without a paid plan.
+    """
 
     try:
         await db.execute(text("SELECT 1"))
@@ -250,8 +254,11 @@ async def healthz(db: AsyncSession = Depends(get_db)) -> JSONResponse:
             bridge_online = False
 
     healthy = database_ok and bridge_online
+    status_code = 200 if healthy else 503
+    if request.method == "HEAD":
+        return Response(status_code=status_code)
     return JSONResponse(
-        status_code=200 if healthy else 503,
+        status_code=status_code,
         content={
             "status": "ok" if healthy else "degraded",
             "database": "ok" if database_ok else "error",

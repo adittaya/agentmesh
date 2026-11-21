@@ -45,6 +45,15 @@ def test_healthz_degraded_when_bridge_is_down(client: TestClient, bridge) -> Non
     assert response.json()["bridge"] == "offline"
 
 
+def test_healthz_supports_head_for_uptime_monitors(client: TestClient, bridge) -> None:
+    response = client.head("/healthz")
+    assert response.status_code == 200
+    assert response.content == b""
+
+    bridge.health_error = RuntimeError("offline")
+    assert client.head("/healthz").status_code == 503
+
+
 def test_dashboard_create_requires_csrf(client: TestClient) -> None:
     response = client.post(
         "/dashboard/sandbox",
