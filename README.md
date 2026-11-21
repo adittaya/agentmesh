@@ -18,6 +18,8 @@ Node bridge (127.0.0.1:8787) ──────► @codesandbox/sdk ──► Co
 
 The CodeSandbox API key is encrypted with Fernet (derived from `SECRET_KEY`) and never returned by the API or rendered by the dashboard.
 
+For the complete story, architecture, and full feature catalogue, see the [**AgentMesh documentary**](docs/DOCUMENTARY.md).
+
 ## Live app
 
 **https://agentmesh-aoq.pages.dev**
@@ -307,7 +309,7 @@ The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: 
 ## Tests
 
 ```bash
-make test    # 77 pytest tests (temp SQLite + fake bridge)
+make test    # 106 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
@@ -373,10 +375,11 @@ bridge/
   src/errors.js           Error classification
 deploy/hosting/demo.js   Client-side shim for the static Firebase preview
 scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
-tests/                    Pytest suite (77 tests)
+tests/                    Pytest suite (106 tests)
 firebase.json             Firebase Hosting config (public: dist/)
 render.yaml               Render free Docker blueprint (single container)
 Dockerfile                FastAPI + Node bridge production image
+docs/DOCUMENTARY.md       Full project documentary and feature catalogue
 docs/HOSTING.md           Free-provider research and limits
 dist/                     Generated static demo (gitignored)
 AGENT.md                  Full agent/MCP guide
