@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Sandboxes · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Sandboxes</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Compute</p>
+    <h1>Sandboxes</h1>
+    <p class="page-subtitle">Manage CodeSandbox-backed compute profiles and run commands, file operations and specs through the same bridge agents use.</p>
+  </div>
+  <div class="action-row">
+    <a class="btn" href="/orchestration">{{ icon('activity') }} Orchestrate</a>
+    <a class="btn btn-primary" href="#add-sandbox">{{ icon('plus') }} Add profile</a>
+  </div>
+</header>
+
+<section class="stat-grid" aria-label="Sandbox summary">
+  <div class="stat"><span>Total profiles</span><strong>{{ profiles|length }}</strong></div>
+  <div class="stat"><span>Active</span><strong>{{ profiles|selectattr('status', 'equalto', 'active')|list|length }}</strong></div>
+  <div class="stat"><span>Sleeping</span><strong>{{ profiles|selectattr('status', 'equalto', 'sleeping')|list|length }}</strong></div>
+  <div class="stat"><span>Needs attention</span><strong>{{ profiles|selectattr('status', 'equalto', 'error')|list|length }}</strong></div>
+</section>
+
+<section class="card" aria-labelledby="profiles-title">
+  <div class="card-head">
+    <div>
+      <h2 id="profiles-title">Compute profiles</h2>
+      <p class="muted">Profiles, credentials and tasks are scoped to the selected project.</p>
+    </div>
+    <span class="tier-label">Basic</span>
+  </div>
+
+  <div class="toolbar" data-search-scope>
+    <label class="search-field">
+      <span class="sr-only">Search sandbox profiles</span>
+      {{ icon('search') }}
+      <input class="input" type="search" data-search placeholder="Search profiles, IDs or status…">
+    </label>
+    <div class="filters" aria-label="Filter profiles">
+      <button type="button" class="filter-chip" data-filter="active" aria-pressed="false">Active</button>
+      <button type="button" class="filter-chip" data-filter="sleeping" aria-pressed="false">Sleeping</button>
+      <button type="button" class="filter-chip" data-filter="error" aria-pressed="false">Needs attention</button>
+    </div>
+  </div>
+
+  {% if profiles %}
+  <div class="grid-2">
+    {% for profile in profiles %}
+    <article class="item-card" data-search-row data-category="{{ profile.status }}" data-search-text="{{ profile.name }} {{ profile.csb_sandbox_id }} {{ profile.status }}">
+      <div class="item-card-head">
+        <div>
+          <h3>{{ profile.name }}</h3>
+          <code>{{ profile.csb_sandbox_id }}</code>
+        </div>
+        <span class="status-label {% if profile.status == 'active' %}status-ok{% elif profile.status == 'sleeping' %}status-warn{% else %}status-bad{% endif %}">
+          {{ 'Active' if profile.status == 'active' else ('Sleeping' if profile.status == 'sleeping' else 'Needs attention') }}
+        </span>
+      </div>
+      <p>{{ active_counts.get(profile.id, 0) }} active task{{ '' if active_counts.get(profile.id, 0) == 1 else 's' }} · added {{ profile.created_at|timeago }}</p>
+      {% if profile.last_error %}<p class="danger-text">{{ profile.last_error }}</p>{% endif %}
+      <div class="item-card-actions">
+        <button type="button" class="btn btn-sm" data-action-url="/ui/sandbox/{{ profile.id }}/status" data-action-target="#sandbox-{{ loop.index }}-result" data-success="Status refreshed.">Check status</button>
+        {% if profile.status != 'active' %}
+        <button type="button" class="btn btn-sm" data-action-url="/ui/sandbox/{{ profile.id }}/resume" data-action-target="#sandbox-{{ loop.index }}-result" data-success="Sandbox resumed.">Resume</button>
+        {% else %}
+        <button type="button" class="btn btn-sm" data-action-url="/ui/sandbox/{{ profile.id }}/hibernate" data-action-target="#sandbox-{{ loop.index }}-result" data-success="Sandbox hibernated.">Hibernate</button>
+        {% endif %}
+        <button type="button" class="btn btn-sm" data-action-url="/ui/sandbox/{{ profile.id }}/specs" data-action-target="#sandbox-{{ loop.index }}-result" data-success="Specs retrieved.">Specs</button>
+      </div>
+      <div id="sandbox-{{ loop.index }}-result" data-action-result aria-live="polite"></div>
+
+      <details class="disclosure">
+        <summary>Execution workspace <span class="tier-label tier-advanced">Advanced</span></summary>
+        <div class="disclosure-body">
+          <form class="stack" data-async data-async-target="#sandbox-{{ loop.index }}-result" data-success="Command executed." action="/ui/sandbox/{{ profile.id }}/run" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="field">
+              <label for="cmd-{{ profile.id }}">Command or script</label>
+              <textarea class="input mono" id="cmd-{{ profile.id }}" name="command" rows="3" placeholder="echo hello" required></textarea>
+            </div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="mode-{{ profile.id }}">Mode</label>
+                <select class="input" id="mode-{{ profile.id }}" name="mode">
+                  <option value="shell">Shell</option>
+                  <option value="python">Python</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="timeout-{{ profile.id }}">Timeout (seconds)</label>
+                <input class="input" id="timeout-{{ profile.id }}" type="number" name="timeout_seconds" value="120" min="1" max="1800">
+              </div>
+            </div>
+            <details class="disclosure">
+              <summary>Working directory &amp; environment <span class="tier-label tier-expert">Expert</span></summary>
+              <div class="disclosure-body">
+                <div class="field">
+                  <label for="cwd-{{ profile.id }}">Working directory</label>
+                  <input class="input" id="cwd-{{ profile.id }}" name="cwd" placeholder="/workspace" type="text">
+                </div>
+                <div class="field">
+                  <label for="env-{{ profile.id }}">Environment variables (JSON object)</label>
+                  <input class="input mono" id="env-{{ profile.id }}" name="json:env" placeholder='{"KEY":"value"}' type="text">
+                </div>
+              </div>
+            </details>
+            <button type="submit" class="btn btn-primary">{{ icon('play') }} Run command</button>
+          </form>
+
+          <details class="disclosure">
+            <summary>File operations <span class="tier-label tier-advanced">Advanced</span></summary>
+            <div class="disclosure-body stack">
+              <form class="stack" data-async data-async-target="#sandbox-{{ loop.index }}-result" data-success="File read." action="/ui/sandbox/{{ profile.id }}/fs/read" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field"><label for="read-{{ profile.id }}">Read path</label><input class="input mono" id="read-{{ profile.id }}" name="path" required placeholder="/workspace/file.txt"></div>
+                <button type="submit" class="btn">{{ icon('file') }} Read file</button>
+              </form>
+              <form class="stack" data-async data-async-target="#sandbox-{{ loop.index }}-result" data-success="File written." action="/ui/sandbox/{{ profile.id }}/fs/write" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field"><label for="write-{{ profile.id }}">Write path</label><input class="input mono" id="write-{{ profile.id }}" name="path" required placeholder="/workspace/file.txt"></div>
+                <div class="field"><label for="content-{{ profile.id }}">Content</label><textarea class="input mono" id="content-{{ profile.id }}" name="content" rows="3"></textarea></div>
+                <button type="submit" class="btn">{{ icon('cloud-upload') }} Write file</button>
+              </form>
+            </div>
+          </details>
+
+          <details class="disclosure">
+            <summary>Profile settings <span class="tier-label tier-expert">Expert</span></summary>
+            <div class="disclosure-body stack">
+              <form class="stack" action="/dashboard/sandbox/{{ profile.id }}/edit" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="next_url" value="/sandboxes">
+                <div class="field"><label for="ename-{{ profile.id }}">Name</label><input class="input" id="ename-{{ profile.id }}" name="name" value="{{ profile.name }}" required></div>
+                <div class="field"><label for="esid-{{ profile.id }}">Sandbox ID</label><input class="input mono" id="esid-{{ profile.id }}" name="csb_sandbox_id" value="{{ profile.csb_sandbox_id }}"></div>
+                <fieldset class="field"><legend>Replace API key (optional)</legend><input class="input" type="password" name="csb_api_key" autocomplete="new-password"></fieldset>
+                <button type="submit" class="btn">Save profile</button>
+              </form>
+              <form action="/dashboard/sandbox/{{ profile.id }}/delete" method="post" data-confirm="Delete this sandbox profile? The CodeSandbox itself is not destroyed, but AgentMesh will forget its encrypted credential. This cannot be undone.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="next_url" value="/sandboxes">
+                <button type="submit" class="btn btn-danger">{{ icon('trash') }} Delete profile</button>
+              </form>
+            </div>
+          </details>
+        </div>
+      </details>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="search-empty" data-search-empty hidden>No profiles match your search or filter.</p>
+  {% else %}
+  <div class="empty">{{ icon('server') }}<strong>No sandbox profiles yet</strong><p>Add a profile with a CodeSandbox API token to start executing commands and tracking tasks.</p></div>
+  {% endif %}
+</section>
+
+<section class="card" id="add-sandbox" aria-labelledby="add-sandbox-title">
+  <div class="card-head"><div><h2 id="add-sandbox-title">Add a sandbox profile</h2><p class="muted">Your API token is encrypted at rest and never shown again in the dashboard.</p></div><span class="tier-label">Basic</span></div>
+  <form class="form-grid two" action="/dashboard/sandbox" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next_url" value="/sandboxes">
+    <div class="field"><label for="new-name">Profile name</label><input class="input" id="new-name" name="name" required maxlength="120" placeholder="Build worker"></div>
+    <div class="field"><label for="new-tier">Machine size</label><select class="input" id="new-tier" name="vm_tier"><option>Micro</option><option>Pico</option><option>Nano</option><option>Small</option><option>Medium</option><option>Large</option><option>XLarge</option></select></div>
+    <div class="field"><label for="new-key">CodeSandbox API token</label><input class="input" id="new-key" type="password" name="csb_api_key" required autocomplete="off"></div>
+    <div class="field"><label for="new-id">Existing sandbox ID <span class="muted">(optional)</span></label><input class="input mono" id="new-id" name="csb_sandbox_id" placeholder="Leave blank to create one"></div>
+    <div class="field full"><button type="submit" class="btn btn-primary">{{ icon('plus') }} Add profile</button></div>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="sandbox-activity-title">
+  <div class="card-head"><div><h2 id="sandbox-activity-title">Recent execution activity</h2><p class="muted">Real task records from this project. Exit codes are process results, not HTTP failures.</p></div><a class="btn btn-sm" href="/">Full activity</a></div>
+  {% if recent_tasks %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Recent sandbox task runs</caption>
+      <thead><tr><th scope="col">Task</th><th scope="col">Profile</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Exit</th><th scope="col">Duration</th><th scope="col">Time</th></tr></thead>
+      <tbody>
+        {% for task in recent_tasks %}
+        <tr>
+          <td data-label="Task"><code>{{ task.summary[:80] or '—' }}</code></td>
+          <td data-label="Profile">{{ task.sandbox_name }}</td>
+          <td data-label="Type">{{ task.kind }}</td>
+          <td data-label="Status"><span class="status-label {% if task.status == 'success' %}status-ok{% elif task.status == 'error' %}status-bad{% else %}status-warn{% endif %}">{{ task.status|title }}</span></td>
+          <td data-label="Exit">{{ task.exit_code if task.exit_code is not none else '—' }}</td>
+          <td data-label="Duration">{{ (task.duration_ms / 1000)|round(2) if task.duration_ms is not none else '—' }}{{ ' s' if task.duration_ms is not none else '' }}</td>
+          <td data-label="Time">{{ task.created_at|timeago }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">{{ icon('clock') }}<strong>No task history yet</strong><p>Run a command in any sandbox and its result will appear here and on the Overview page.</p></div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Packages · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/sandboxes">Sandboxes</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Packages</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Compute</p>
+    <h1>Universal packages</h1>
+    <p class="page-subtitle">An eight-step, approval-gated workflow for resolving, downloading, verifying and installing packages in a sandbox. Every action delegates to the existing package service.</p>
+  </div>
+  <div class="action-row">
+    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure package downloader</a>{% endif %}
+    <a class="btn" href="/mcp">MCP tools</a>
+  </div>
+</header>
+
+<section class="card" aria-labelledby="workflow-title">
+  <div class="card-head"><div><h2 id="workflow-title">Approval workflow</h2><p class="muted">Installation never happens until a plan is reviewed and an approval token is supplied.</p></div><span class="tier-label">Basic</span></div>
+  <ol class="stepper" data-stepper="packages">
+    {% for label in ['Target', 'Resolve', 'Review', 'Download', 'Verify', 'Plan', 'Approve', 'Install'] %}
+    <li class="stepper-item" data-step="{{ loop.index0 }}" data-index="{{ loop.index }}">{{ label }}</li>
+    {% endfor %}
+  </ol>
+
+  <div class="form-grid two">
+    <div class="field">
+      <label for="package-sandbox">Target sandbox profile</label>
+      <select class="input" id="package-sandbox" data-package-sandbox>
+        <option value="">Choose a profile</option>
+        {% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }} ({{ profile.csb_sandbox_id }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="package-manager">Package manager</label>
+      <select class="input" id="package-manager" data-package-manager>
+        <option value="">Detect from sandbox</option>
+        {% for manager in managers %}<option value="{{ manager }}">{{ manager|upper }}</option>{% endfor %}
+      </select>
+    </div>
+  </div>
+
+  <div class="field mt-3">
+    <label>Packages</label>
+    <div data-collect="packages" id="package-list">
+      <div class="repeat-row" data-collect-item>
+        <div class="field"><label>Name</label><input class="input" data-field="name" placeholder="curl" required></div>
+        <div class="field"><label>Version <span class="muted">(optional)</span></label><input class="input" data-field="version" placeholder="8.5.0"></div>
+        <div class="field"><label>Architecture <span class="muted">(optional)</span></label><input class="input" data-field="arch" placeholder="amd64"></div>
+        <button type="button" class="btn btn-sm btn-icon" data-remove-item aria-label="Remove package">{{ icon('trash') }}</button>
+      </div>
+      <template>
+        <div class="repeat-row" data-collect-item>
+          <div class="field"><label>Name</label><input class="input" data-field="name" placeholder="curl" required></div>
+          <div class="field"><label>Version <span class="muted">(optional)</span></label><input class="input" data-field="version" placeholder="8.5.0"></div>
+          <div class="field"><label>Architecture <span class="muted">(optional)</span></label><input class="input" data-field="arch" placeholder="amd64"></div>
+          <button type="button" class="btn btn-sm btn-icon" data-remove-item aria-label="Remove package">{{ icon('trash') }}</button>
+        </div>
+      </template>
+    </div>
+    <button type="button" class="btn btn-sm" data-add-item="#package-list">{{ icon('plus') }} Add package</button>
+  </div>
+
+  <details class="disclosure mt-3">
+    <summary>Explicit target override <span class="tier-label tier-expert">Expert</span></summary>
+    <div class="disclosure-body form-grid two">
+      <div class="field"><label for="target-os">Operating system</label><input class="input" id="target-os" data-target-field="os" placeholder="linux"></div>
+      <div class="field"><label for="target-arch">Architecture</label><input class="input" id="target-arch" data-target-field="arch" placeholder="amd64"></div>
+      <div class="field"><label for="target-distro">Distro</label><input class="input" id="target-distro" data-target-field="distro" placeholder="ubuntu"></div>
+      <div class="field"><label for="target-codename">Codename</label><input class="input" id="target-codename" data-target-field="codename" placeholder="jammy"></div>
+    </div>
+  </details>
+</section>
+
+<section class="card" aria-labelledby="package-steps-title">
+  <div class="card-head"><div><h2 id="package-steps-title">Workflow actions</h2><p class="muted">Run each step in order. Results appear below each action.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+
+  <div class="workflow-step">
+    <h3><span>1–2</span> Resolve dependencies</h3>
+    <form class="stack" data-async data-async-target="#resolve-result" data-success="Dependency resolution finished." data-step="1" data-stepper="packages" data-package-form action="/ui/packages/resolve">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn">{{ icon('search') }} Resolve</button>
+    </form>
+    <div id="resolve-result" data-action-result aria-live="polite"></div>
+  </div>
+
+  <div class="workflow-step">
+    <h3><span>3–4</span> Download bundle</h3>
+    <form class="stack" data-async data-async-target="#download-result" data-success="Bundle download finished." data-step="3" data-stepper="packages" data-package-form action="/ui/packages/download">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <label class="check-row"><input type="checkbox" name="offline" value="true" checked> Require offline MCP download service</label>
+        <label class="check-row"><input type="checkbox" name="include_dependencies" value="true" checked> Include dependencies</label>
+      </div>
+      <div class="field"><label for="service-tool">Service tool <span class="muted">(optional)</span></label><input class="input" id="service-tool" name="service_tool" placeholder="download_packages"></div>
+      <button type="submit" class="btn">{{ icon('download') }} Download</button>
+    </form>
+    <div id="download-result" data-action-result aria-live="polite"></div>
+  </div>
+
+  <div class="workflow-step">
+    <h3><span>5–7</span> Review plan and approval</h3>
+    <form class="stack" data-async data-async-target="#plan-result" data-success="Approval requirements loaded." data-step="5" data-stepper="packages" data-package-form action="/ui/packages/plans">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn">{{ icon('list') }} Load plan / approvals</button>
+    </form>
+    <div id="plan-result" data-action-result aria-live="polite"></div>
+    {% if plans %}
+    <div class="table-wrap mt-2">
+      <table class="data-table">
+        <caption class="sr-only">Existing package plans</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col">Sandbox</th><th scope="col">Packages</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          {% for plan in plans %}<tr><td data-label="Plan"><code>{{ plan.plan_id or plan.id }}</code></td><td data-label="Sandbox">{{ plan.sandbox_id }}</td><td data-label="Packages">{{ plan.packages|length if plan.packages is iterable else '—' }}</td><td data-label="Status">{{ plan.status or 'ready' }}</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="workflow-step">
+    <h3><span>8</span> Install and inspect</h3>
+    <form class="stack" data-async data-async-target="#install-result" data-success="Installation finished." data-step="7" data-stepper="packages" data-package-form action="/ui/packages/install">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="install-plan">Plan ID</label><input class="input mono" id="install-plan" name="plan_id" required placeholder="plan_…"></div>
+        <div class="field"><label for="approval-token">Approval token</label><input class="input mono" id="approval-token" name="approval_token" placeholder="From approval response"></div>
+        <div class="field"><label for="install-timeout">Timeout (seconds)</label><input class="input" id="install-timeout" type="number" name="timeout_seconds" value="600" min="60" max="1800"></div>
+        <div class="field"><label for="install-sandbox">Target sandbox</label><select class="input" id="install-sandbox" data-package-sandbox name="sandbox_id" required><option value="">Choose a profile</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></div>
+      </div>
+      <div class="form-grid two">
+        <label class="check-row"><input type="checkbox" name="verify_checksums" value="true" checked> Verify checksums</label>
+        <label class="check-row"><input type="checkbox" name="cleanup_after_install" value="true" checked> Clean up after install</label>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('play') }} Install package</button>
+    </form>
+    <div id="install-result" data-action-result aria-live="polite"></div>
+  </div>
+
+  <div class="workflow-step">
+    <h3><span>✓</span> Check status</h3>
+    <form class="stack" data-async data-async-target="#status-result" data-success="Package status retrieved." data-package-form action="/ui/packages/status">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="status-sandbox">Sandbox</label><select class="input" id="status-sandbox" data-package-sandbox name="sandbox_id" required><option value="">Choose a profile</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="status-package">Package name</label><input class="input" id="status-package" name="package" required placeholder="curl"></div>
+        <div class="field"><label for="status-manager">Manager</label><select class="input" id="status-manager" name="manager"><option value="">Auto-detect</option>{% for manager in managers %}<option value="{{ manager }}">{{ manager|upper }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="status-plan">Plan ID <span class="muted">(optional)</span></label><input class="input mono" id="status-plan" name="plan_id" placeholder="plan_…"></div>
+      </div>
+      <button type="submit" class="btn">Check status</button>
+    </form>
+    <div id="status-result" data-action-result aria-live="polite"></div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="package-permissions-title">
+  <div class="card-head"><div><h2 id="package-permissions-title">Tool permissions</h2><p class="muted">Same gates used by MCP and agents.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  {% for tool, enabled in permissions.items() %}
+  <div class="tool-row"><div class="tool-copy"><strong><code>{{ tool }}</code></strong></div><button type="button" class="switch {% if enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}" aria-label="{{ tool }} {{ 'enabled' if enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"package_downloader","tool":tool,"enabled": not enabled}|tojson }}' data-success="Permission updated."></button></div>
+  {% else %}<div class="empty"><strong>No explicit tool permissions</strong><p>All package tools use their default state.</p></div>{% endfor %}
+</section>
+{% endblock %}

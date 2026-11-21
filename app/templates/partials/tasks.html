@@ -1,48 +1,54 @@
 {% from "macros/icons.html" import icon %}
 <div class="card-head">
   <div>
-    <h2>Activity</h2>
-    <p>Recent work</p>
+    <h2>Task activity</h2>
+    <p>Real task records from this project.</p>
   </div>
+  <a class="btn btn-sm btn-ghost" href="/sandboxes">Open workspaces</a>
 </div>
 
 <div class="card-body">
   {% if active_tasks %}
-  <div>
-    {% for task in active_tasks %}
-    <div class="task-row">
-      <span class="spinner" aria-hidden="true"></span>
-      <div>
-        <strong>{{ task.sandbox_name }}</strong>
-        <code>{{ task.summary or "Working…" }}</code>
-        <div class="task-meta">
-          <span>{{ task.kind|replace('_', ' ') }}</span>
-          <span>{{ task.started_at|timeago }}</span>
-          {% if task.orchestration_id %}<span>parallel</span>{% endif %}
-        </div>
-      </div>
-    </div>
-    {% endfor %}
+  <p class="field-label">Running now</p>
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Active tasks</caption>
+      <thead><tr><th scope="col">Task</th><th scope="col">Profile</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Started</th></tr></thead>
+      <tbody>
+        {% for task in active_tasks %}
+        <tr>
+          <td data-label="Task"><code>{{ task.summary[:80] or 'Working…' }}</code></td>
+          <td data-label="Profile">{{ task.sandbox_name }}</td>
+          <td data-label="Type">{{ task.kind|replace('_', ' ') }}</td>
+          <td data-label="Status"><span class="status-label status-warn"><span class="spinner" aria-hidden="true"></span>{{ task.status|title }}</span></td>
+          <td data-label="Started">{{ task.started_at|timeago }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
   {% endif %}
 
   {% if recent_tasks %}
   <p class="field-label {% if active_tasks %}mt-2{% endif %}">Recently finished</p>
-  <div>
-    {% for task in recent_tasks[:6] %}
-    <div class="task-row">
-      <span class="status-dot {{ 'status-active' if task.status == 'success' else 'status-error' }}"></span>
-      <div>
-        <strong>{{ task.sandbox_name }}</strong>
-        <code>{{ task.summary or "—" }}</code>
-        <div class="task-meta">
-          <span>{{ task.kind|replace('_', ' ') }}</span>
-          {% if task.exit_code is not none %}<span>exit {{ task.exit_code }}</span>{% else %}<span>{{ task.status }}</span>{% endif %}
-          <span>{{ task.finished_at|timeago }}</span>
-        </div>
-      </div>
-    </div>
-    {% endfor %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Recently finished tasks</caption>
+      <thead><tr><th scope="col">Task</th><th scope="col">Profile</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Exit</th><th scope="col">Duration</th><th scope="col">Time</th></tr></thead>
+      <tbody>
+        {% for task in recent_tasks[:8] %}
+        <tr>
+          <td data-label="Task"><code>{{ task.summary[:80] or '—' }}</code></td>
+          <td data-label="Profile">{{ task.sandbox_name }}</td>
+          <td data-label="Type">{{ task.kind|replace('_', ' ') }}</td>
+          <td data-label="Status"><span class="status-label {% if task.status == 'success' %}status-ok{% elif task.status == 'error' %}status-bad{% else %}status-warn{% endif %}">{{ task.status|title }}</span></td>
+          <td data-label="Exit">{{ task.exit_code if task.exit_code is not none else '—' }}</td>
+          <td data-label="Duration">{{ (task.duration_ms / 1000)|round(2) if task.duration_ms is not none else '—' }}{{ ' s' if task.duration_ms is not none else '' }}</td>
+          <td data-label="Time">{{ task.finished_at|timeago }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
   {% endif %}
 
@@ -50,7 +56,7 @@
   <div class="empty">
     {{ icon("activity", "icon") }}
     <strong>No activity yet</strong>
-    <p>Work your agents do will show up here.</p>
+    <p>Commands, file operations and orchestration batches will appear here with their real results.</p>
   </div>
   {% endif %}
 </div>

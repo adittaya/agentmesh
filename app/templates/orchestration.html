@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Parallel Orchestration · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/sandboxes">Sandboxes</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Orchestration</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Compute</p>
+    <h1>Parallel Orchestration</h1>
+    <p class="page-subtitle">Run a seven-stage batch across selected sandbox profiles. The scheduler reuses the same bridge, task tracking and approval rules as the API.</p>
+  </div>
+</header>
+
+<section class="card" aria-labelledby="flow-title">
+  <div class="card-head"><div><h2 id="flow-title">Execution flow</h2><p class="muted">Each stage is performed for every task before the next stage begins.</p></div><span class="tier-label">Basic</span></div>
+  <ol class="flow-steps">
+    {% for num, title, description in [
+      (1, 'Validate', 'Names, commands, paths and limits are checked.'),
+      (2, 'Resolve sandboxes', 'Profiles are selected or chosen from the pool.'),
+      (3, 'Wake', 'Sleeping sandboxes are resumed when required.'),
+      (4, 'Execute', 'Independent actions run in parallel.'),
+      (5, 'Collect', 'Output, exit codes and file results are gathered.'),
+      (6, 'Hibernate', 'Previously sleeping sandboxes return to sleep.'),
+      (7, 'Report', 'Real task records and timings are returned.')
+    ] %}
+    <li><span class="step-num">{{ num }}</span><div><strong>{{ title }}</strong><p>{{ description }}</p></div></li>
+    {% endfor %}
+  </ol>
+</section>
+
+<section class="card" aria-labelledby="batch-title">
+  <div class="card-head"><div><h2 id="batch-title">New batch</h2><p class="muted">Add one task per row. Empty rows are ignored.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <div class="notice notice-warn" data-dependent-warning hidden>
+    {{ icon('info') }} <span>This batch contains dependent tasks. AgentMesh runs tasks in parallel and does not order them by dependency; configure dependent steps as a single command if ordering matters.</span>
+  </div>
+  <form class="stack" data-async data-async-target="#orchestration-result" data-success="Parallel batch finished." action="/ui/orchestrate/parallel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="batch-name">Batch name <span class="muted">(optional)</span></label>
+      <input class="input" id="batch-name" name="name" maxlength="160" placeholder="Nightly checks">
+    </div>
+    <div data-collect="tasks" id="orchestration-tasks">
+      <div class="repeat-row" data-collect-item>
+        <div class="field"><label>Task name</label><input class="input" data-field="name" placeholder="Check API" maxlength="160"></div>
+        <div class="field"><label>Profile</label>
+          <select class="input" data-field="sandbox_id">
+            <option value="">Scheduler chooses</option>
+            {% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field"><label>Action</label>
+          <select class="input" data-field="action">
+            <option value="run">Run command</option>
+            <option value="fs_read">Read file</option>
+            <option value="specs">Specs</option>
+          </select>
+        </div>
+        <div class="field"><label>Command or path</label><input class="input mono" data-field="command" placeholder="echo ok"></div>
+        <button type="button" class="btn btn-sm btn-icon" data-remove-item aria-label="Remove task">{{ icon('trash') }}</button>
+      </div>
+      <template>
+        <div class="repeat-row" data-collect-item>
+          <div class="field"><label>Task name</label><input class="input" data-field="name" placeholder="Check API" maxlength="160"></div>
+          <div class="field"><label>Profile</label>
+            <select class="input" data-field="sandbox_id">
+              <option value="">Scheduler chooses</option>
+              {% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="field"><label>Action</label>
+            <select class="input" data-field="action">
+              <option value="run">Run command</option>
+              <option value="fs_read">Read file</option>
+              <option value="specs">Specs</option>
+            </select>
+          </div>
+          <div class="field"><label>Command or path</label><input class="input mono" data-field="command" placeholder="echo ok"></div>
+          <button type="button" class="btn btn-sm btn-icon" data-remove-item aria-label="Remove task">{{ icon('trash') }}</button>
+        </div>
+      </template>
+    </div>
+    <button type="button" class="btn" data-add-item="#orchestration-tasks">{{ icon('plus') }} Add task</button>
+
+    <details class="disclosure">
+      <summary>Concurrency and timing <span class="tier-label tier-expert">Expert</span></summary>
+      <div class="disclosure-body form-grid two">
+        <div class="field"><label for="concurrency">Max concurrent tasks</label><input class="input" id="concurrency" type="number" name="max_concurrency" value="4" min="1" max="20"></div>
+        <div class="field"><label for="timeout">Per-task timeout (seconds)</label><input class="input" id="timeout" type="number" name="timeout_seconds" value="120" min="1" max="1800"></div>
+        <div class="field"><label for="mode">Command mode</label><select class="input" id="mode" name="mode"><option value="shell">Shell</option><option value="python">Python</option></select></div>
+        <div class="field"><label for="spec-tier">Spec tier</label><select class="input" id="spec-tier" name="spec_tier"><option value="">Automatic</option>{% for tier in ['pico','nano','micro','small','medium','large','xlarge'] %}<option value="{{ tier }}">{{ tier|title }}</option>{% endfor %}</select></div>
+      </div>
+    </details>
+    <button type="submit" class="btn btn-primary">{{ icon('play') }} Run batch</button>
+  </form>
+  <div id="orchestration-result" data-action-result aria-live="polite"></div>
+</section>
+
+<section class="card" aria-labelledby="orchestration-context-title">
+  <div class="card-head"><div><h2 id="orchestration-context-title">Available compute</h2><p class="muted">Active tasks are read from this project's real task records.</p></div></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Sandbox profiles available for orchestration</caption>
+      <thead><tr><th scope="col">Profile</th><th scope="col">Sandbox ID</th><th scope="col">Status</th><th scope="col">Active tasks</th></tr></thead>
+      <tbody>
+        {% for profile in profiles %}
+        <tr>
+          <td data-label="Profile">{{ profile.name }}</td>
+          <td data-label="Sandbox ID"><code>{{ profile.csb_sandbox_id }}</code></td>
+          <td data-label="Status"><span class="status-label {% if profile.status == 'active' %}status-ok{% elif profile.status == 'sleeping' %}status-warn{% else %}status-bad{% endif %}">{{ profile.status|title }}</span></td>
+          <td data-label="Active tasks">{{ active_counts.get(profile.id, 0) }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4">No sandbox profiles are configured for this project. <a href="/sandboxes">Add one</a> before running a batch.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

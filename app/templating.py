@@ -125,6 +125,7 @@ def render(
             "file_ttl_days": settings.file_ttl_days,
             "max_upload_bytes": settings.max_upload_bytes,
             "current_project": getattr(request.state, "project", None),
+            "project_choices": getattr(request.state, "project_choices", []),
             "project_prefix": project_prefix(request),
         }
     )

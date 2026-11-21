@@ -251,6 +251,13 @@ def rewrite_links(document: str) -> str:
         ('href="/signup"', 'href="account.html"'),
         ('href="/login"', 'href="account.html"'),
         ('href="/integrations"', 'href="integrations.html"'),
+        ('href="/projects"', 'href="projects.html"'),
+        ('href="/sandboxes#add-sandbox"', 'href="sandboxes.html#add-sandbox"'),
+        ('href="/sandboxes"', 'href="sandboxes.html"'),
+        ('href="/orchestration"', 'href="orchestration.html"'),
+        ('href="/github"', 'href="github.html"'),
+        ('href="/universal-api"', 'href="universal-api.html"'),
+        ('href="/packages"', 'href="packages.html"'),
         ('href="/colab"', 'href="colab.html"'),
         ('href="/developer"', 'href="developer.html"'),
         ('href="/security"', 'href="security.html"'),
@@ -265,6 +272,10 @@ def rewrite_links(document: str) -> str:
     ]
     for old, new in replacements:
         document = document.replace(old, new)
+    # Project switcher options point at per-project backend routes; the static
+    # preview keeps them inside the exported workspace instead.
+    document = re.sub(r'href="/projects/[^"]+/select"', 'href="projects.html"', document)
+    document = re.sub(r'data-project-option="[^"]*"', 'data-project-option="projects.html"', document)
     return document
 
 
@@ -311,6 +322,31 @@ def inject_demo(document: str, *, page: str) -> str:
 
 
 def shell(title: str, body: str, page: str) -> str:
+    def active(key: str) -> str:
+        return ' class="active" aria-current="page"' if page == key else ""
+
+    secondary = page not in {"dashboard", "projects", "integrations", "files"}
+    more_links = """
+      <div class="more-group"><p class="more-label">Workspace</p>
+        <a href="connections.html">Connected accounts</a>
+        <a href="sandboxes.html">Sandboxes / developer tools</a>
+        <a href="orchestration.html">Parallel orchestration</a>
+        <a href="colab.html">Colab</a>
+        <a href="integrations.html">Integrations</a>
+      </div>
+      <div class="more-group"><p class="more-label">Agent &amp; API</p>
+        <a href="github.html">GitHub controls</a>
+        <a href="universal-api.html">Universal API</a>
+        <a href="packages.html">Packages</a>
+        <a href="mcp.html">MCP connections</a>
+        <a href="keys.html">API keys</a>
+        <a href="agent-guide.html">Agent guide</a>
+      </div>
+      <div class="more-group"><p class="more-label">Settings</p>
+        <a href="security.html">Security</a>
+        <a href="account.html">Account</a>
+      </div>
+    """
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -319,34 +355,45 @@ def shell(title: str, body: str, page: str) -> str:
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="AgentMesh demo dashboard — interactive static preview.">
+  <meta name="csrf-token" content="static-demo">
   <title>{html.escape(title)}</title>
   <link rel="icon" type="image/svg+xml" href="static/favicon.svg">
   <link rel="stylesheet" href="static/css/app.css">
   <script src="static/js/app.js" defer></script>
 </head>
 <body>
+  <input type="hidden" name="csrf_token" value="static-demo" aria-hidden="true">
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
     <a class="brand" href="index.html" aria-label="AgentMesh home">
       <span class="brand-mark" aria-hidden="true">
-        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11 15.7 7"/><path d="M8.3 13l7.4 4"/><path d="M18 8.5v7"/></svg>
       </span>
-      <span class="brand-copy">
-        <strong>AgentMesh</strong>
-        <small>Control plane</small>
-      </span>
+      <span class="brand-copy"><strong>AgentMesh</strong></span>
     </a>
-    <nav class="desktop-nav" aria-label="Primary">
-      <a href="index.html">Dashboard</a>
-      <a href="keys.html">Keys</a>
-      <a href="mcp.html">MCP</a>
-      <a href="files.html">Files</a>
-      <a href="agent-guide.html">Guide</a>
-    </nav>
+    <div class="project-selector" data-project-selector>
+      <button type="button" class="project-chip" data-project-toggle aria-haspopup="listbox" aria-expanded="false" aria-controls="project-menu"><span class="project-name">Demo project</span></button>
+      <div class="project-menu" id="project-menu" data-project-menu role="listbox" aria-label="Switch project" hidden>
+        <p>Active project</p><a href="projects.html" class="project-option" data-project-option="projects.html" role="option" aria-selected="true">Demo project</a>
+        <a href="projects.html" class="project-manage">Manage projects</a>
+      </div>
+    </div>
     <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="Switch theme" aria-pressed="false" title="Switch theme">
       <svg class="icon" data-icon="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>
-      <svg class="icon" data-icon="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="icon" data-icon="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4-1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
     </button>
-    <span class="env-badge">preview</span>
+    <a href="account.html" class="icon-btn account-link" aria-label="Account settings"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg></a>
+    <nav class="desktop-nav" aria-label="Main">
+      <a href="index.html"{active('dashboard')}>Overview</a>
+      <a href="projects.html"{active('projects')}>Projects</a>
+      <a href="integrations.html"{active('integrations')}>Integrations</a>
+      <a href="files.html"{active('files')}>Files</a>
+      <details class="more-menu" data-menu>
+        <summary class="more-trigger">More <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary>
+        <div class="more-panel">{more_links}</div>
+      </details>
+    </nav>
   </header>
 
   <main id="main" class="page">
@@ -354,18 +401,17 @@ def shell(title: str, body: str, page: str) -> str:
     {body}
   </main>
 
-  <footer class="footer">
-    <span>AgentMesh</span>
-    <span>7-day default retention</span>
-    <a href="agent.md">agent.md</a>
-    <a href="docs.html">API</a>
-  </footer>
+  <footer class="footer"><a href="docs.html">API docs</a><a href="agent.md">agent.md</a></footer>
 
-  <nav class="bottom-nav" aria-label="Primary">
-    <a href="index.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg><span>Home</span></a>
-    <a href="keys.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m11 12 9-9M17 4l3 3M14 7l3 3"/></svg><span>Keys</span></a>
-    <a href="mcp.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7 5 5-5 5"/><path d="M12 17h7"/></svg><span>MCP</span></a>
-    <a href="files.html"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="M12 12v9M8 16l4-4 4 4"/></svg><span>Files</span></a>
+  <nav class="bottom-nav" aria-label="Main">
+    <a href="index.html"{active('dashboard')}><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg><span>Overview</span></a>
+    <a href="projects.html"{active('projects')}><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H3Z"/><path d="M3 7V5a2 2 0 0 1 2-2h4l2 2"/></svg><span>Projects</span></a>
+    <a href="integrations.html"{active('integrations')}><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6.5h4a3.5 3.5 0 0 1 3.5 3.5v4M6.5 10v4a3.5 3.5 0 0 0 3.5 3.5h4"/></svg><span>Integrations</span></a>
+    <a href="files.html"{active('files')}><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span>Files</span></a>
+    <details class="more-sheet" data-menu>
+      <summary class="more-trigger {'active' if secondary else ''}" aria-label="More pages"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>More</span></summary>
+      <div class="more-panel" role="dialog" aria-label="More pages"><div class="sheet-handle" aria-hidden="true"></div><button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close more pages">✕</button>{more_links}</div>
+    </details>
   </nav>
 
   <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
@@ -374,7 +420,6 @@ def shell(title: str, body: str, page: str) -> str:
 </body>
 </html>
 """
-
 
 def build_docs(openapi: dict) -> str:
     rows: list[str] = []
@@ -468,9 +513,15 @@ def main() -> None:
             client.portal.call(seed)
             pages = {
                 "index.html": ("/", "dashboard"),
+                "projects.html": ("/projects", "projects"),
                 "connections.html": ("/connections", "connections"),
                 "account.html": ("/signup", "account"),
                 "integrations.html": ("/integrations", "integrations"),
+                "sandboxes.html": ("/sandboxes", "sandboxes"),
+                "orchestration.html": ("/orchestration", "orchestration"),
+                "github.html": ("/github", "github"),
+                "universal-api.html": ("/universal-api", "universal-api"),
+                "packages.html": ("/packages", "packages"),
                 "colab.html": ("/colab", "colab"),
                 "developer.html": ("/developer", "developer"),
                 "security.html": ("/security", "security"),

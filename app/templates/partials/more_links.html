@@ -1,24 +1,29 @@
 {# Shared links for the desktop "More" menu and the mobile "More" sheet. #}
 {% macro nav_link(href, label, key) -%}
-<a href="{{ href }}" class="{% if current_page == key %}active{% endif %}">{{ label }}</a>
+<a href="{{ href }}" class="{% if current_page == key %}active{% endif %}" {% if current_page == key %}aria-current="page"{% endif %}>{{ label }}</a>
 {%- endmacro %}
 
 <div class="more-group">
   <p class="more-label">Workspace</p>
-  {{ nav_link('/', 'Overview', 'dashboard') }}
-  {{ nav_link('/projects', 'Projects', 'projects') }}
   {{ nav_link('/connections', 'Connected accounts', 'connections') }}
-  {{ nav_link('/integrations', 'Integrations', 'integrations') }}
+  {{ nav_link('/sandboxes', 'Sandboxes / developer tools', 'sandboxes') }}
+  {{ nav_link('/orchestration', 'Parallel orchestration', 'orchestration') }}
   {{ nav_link('/colab', 'Colab', 'colab') }}
-  {{ nav_link('/files', 'Files', 'files') }}
+  {{ nav_link('/integrations', 'Integrations', 'integrations') }}
 </div>
 
 <div class="more-group">
-  <p class="more-label">Advanced</p>
-  {{ nav_link('/agent-guide', 'Agent setup', 'guide') }}
-  {{ nav_link('/mcp', 'Agent connections', 'mcp') }}
-  {{ nav_link('/keys', 'Access keys', 'keys') }}
-  {{ nav_link('/developer', 'Developer tools', 'developer') }}
+  <p class="more-label">Agent &amp; API</p>
+  {{ nav_link('/github', 'GitHub controls', 'github') }}
+  {{ nav_link('/universal-api', 'Universal API', 'universal-api') }}
+  {{ nav_link('/packages', 'Packages', 'packages') }}
+  {{ nav_link('/mcp', 'MCP connections', 'mcp') }}
+  {{ nav_link('/keys', 'API keys', 'keys') }}
+  {{ nav_link('/agent-guide', 'Agent guide', 'guide') }}
+</div>
+
+<div class="more-group">
+  <p class="more-label">Settings</p>
   {{ nav_link('/security', 'Security', 'security') }}
   {{ nav_link('/account', 'Account', 'account') }}
 </div>

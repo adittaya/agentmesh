@@ -231,7 +231,10 @@ Public JSON-RPC 2.0 endpoints that need **no AgentMesh token**. Access is contro
 ### 4.10 Dashboard and operations UX
 
 - Mobile-first, self-contained dashboard with no Tailwind, HTMX, or Alpine CDN dependency.
-- Pages: overview, projects, connected accounts, integrations, Colab, files, access keys, agent connections, developer tools, security, agent guide, plus login/signup.
+- Pages: overview, projects, sandboxes, parallel orchestration, files, integrations, GitHub controls, Universal API, packages, connected accounts, Colab, MCP connections, access keys, agent connections, developer tools, security, agent guide, account, plus login/signup.
+- The whole management plane shares one shell: five-slot bottom navigation on phones, desktop More menu, current-project selector and theme toggle on every viewport, breadcrumbs, and real loading/empty/error states.
+- Three-level progressive disclosure — **Basic**, **Advanced**, **Expert** — wraps execution workspaces, orchestration timing, package approval steps, named API calls, security tools and connection details. Search, filters, repeatable rows, expandable panels and confirmation dialogs all act on real backend data.
+- Session-authenticated, CSRF-protected `/ui/...` JSON endpoints let those controls reuse the existing machine-facing services. They keep provider secrets server-side, preserve project scoping and tool permissions, and re-render real results or error envelopes in place.
 - Live task list (polled every 5 s), system-status partial (polled every 20 s), quick tiles, copyable curl commands, download links, toggles, and per-tool controls.
 - `GET /healthz` is public and checks the database (`SELECT 1`) and bridge health. It supports **GET and HEAD**, returning `200` when healthy and `503` when degraded, with no secrets in the body. HEAD support was added for free-tier uptime monitors that cannot configure a custom HTTP method.
 - `GET /api/v1/health` is the authenticated, detailed variant.
@@ -291,7 +294,7 @@ The UI follows `DESIGN.md`, the single source of truth for the control plane's l
 
 **Responsive.** Desktop caps at 1040px with a 5-link nav and More dropdown; at 760px the nav becomes a 5-slot bottom bar with a More sheet. Safe-area insets, no horizontal page scroll, and all controls at least 44px. Content rules ban fake telemetry and placeholder sections, prefer plain language ("Connected accounts", "Access keys"), and use progressive disclosure via `<details>`.
 
-**Validation.** Playwright audits at 1440×900 and 390×844 in both themes found 12 routes with zero overflow and zero sub-44px controls. Contrast ratios: 5.17:1 light, 8.96:1 dark. A Stitch design project (`14389163257652180573`) and uploaded design system track the visuals.
+**Validation.** Playwright audits 17 management URLs (with `/account` resolving to signup when signed out) plus shell interactions at 390×844, 768×1024 and 1440×900 in both themes: 108 page/viewport/theme combinations, zero overflow, zero missing navigation labels, zero browser-console errors, and zero sub-44px mobile controls. A functional pass also verifies project creation/switching with the top bar and list, real search/filtering, destructive confirmation cancel/confirm, tool-permission toggles, dependency warnings, repeatable rows and async form/error rendering. Contrast ratios: 5.17:1 light, 8.96:1 dark. A Stitch design project (`14389163257652180573`) and uploaded design system track the visuals.
 
 ---
 
@@ -395,7 +398,7 @@ Selected milestones from the 45-commit history, oldest first:
 | 2026-11-18 | Public dedicated and universal MCP endpoints |
 | 2026-11-19 | Website-managed accounts, connections, and tool access; owner table; public URL → `agentmesh-aoq.pages.dev` |
 | 2026-11-20 | Supabase boolean column fix; GitHub catalog expansion to 117 controls; **isolated project workspaces and scoped MCP URLs**; light/dark Fluent-inspired redesign |
-| 2026-11-21 | **HEAD support on `/healthz`** for free uptime monitors |
+| 2026-11-21 | **HEAD support on `/healthz`** for free uptime monitors; complete light/dark management-plane redesign with authenticated `/ui` action router, sandboxes/orchestration/GitHub/Universal API/package workspaces, and full responsive + functional QA |
 
 The project has grown from 49 → 60 → 77 → 83 → 84 → 89 → 105 → 106 tests along the way, with each milestone documented in `MEMORY_CONTEXT.md`.
 
@@ -481,9 +484,11 @@ All machine paths also accept a `/{project_id}` prefix for non-default workspace
 
 ### Dashboard
 
-`/`, `/dashboard` (redirect), `/projects`, `/connections`, `/integrations`, `/colab`, `/files`, `/keys`, `/mcp`, `/developer`, `/security`, `/agent-guide`, `/login`, `/signup`, `/account`, `/account/password`, `/logout`, and `/dashboard/partials/{tasks,system-status}`.
+`/`, `/dashboard` (redirect), `/projects`, `/sandboxes`, `/orchestration`, `/connections`, `/integrations`, `/github`, `/universal-api`, `/packages`, `/colab`, `/files`, `/keys`, `/mcp`, `/developer`, `/security`, `/agent-guide`, `/login`, `/signup`, `/account`, `/account/password`, `/logout`, and `/dashboard/partials/{tasks,system-status}`.
 
 Dashboard actions: `/dashboard/sandbox` (create/edit/delete/refresh/resume/hibernate), `/dashboard/files/{token}/delete`, `/dashboard/files/upload`, `/dashboard/keys` (create/revoke), `/dashboard/mcp` (create/build connection URL), `/dashboard/oauth/config`, `/auth/google/{start,callback}`, `/dashboard/connections/*`, `/dashboard/tools/permissions`, and `/dashboard/integrations/{key}/{toggle,config,test}`.
+
+UI action endpoints (session + CSRF, hidden from OpenAPI): `/ui/tools/permission`, `/ui/sandbox/{id}/{run,fs/read,fs/write,specs,status,resume,hibernate}`, `/ui/orchestrate/parallel`, `/ui/colab/call`, `/ui/github/call`, `/ui/universal-api/{call,health}`, `/ui/packages/{resolve,download,plans,install,status}`, and `/ui/mcp/{call,endpoint/tools,endpoint/call}`.
 
 All API and public MCP routes are also registered under `/{project_id}` (hidden from OpenAPI) for non-default workspaces. Note that the in-process rate limiter matches only paths beginning `/api/v1/`, so hidden prefixed API copies are not rate-limited by that middleware.
 
@@ -543,12 +548,13 @@ app/
   models.py               12 ORM entities
   database.py             Engine, project-scoped sessions, init/compat
   middleware.py           Rate limiting, trusted proxy headers
-  routers/                Dashboard, accounts, projects, colab, connections,
+  routers/                Dashboard, accounts, projects, workspace pages,
+                          authenticated UI actions, colab, connections,
                           integrations, orchestrate, files, keys, MCP, API
   features/packages/      Universal Package Downloader plugin
   services/               Bridge, files, projects, api_keys, seed, GitHub catalog/REST
-  static/                 Tokenized CSS + theme-toggle JS
-  templates/              19 Jinja templates: shells, 11 pages, 3 partials, icon macros
+  static/                 Tokenized light/dark CSS + shell/action JS
+  templates/              24 Jinja templates: shells, 17 pages, 3 partials, icon macros
 bridge/src/               server.js (10 endpoints), codesandbox.js (session cache),
                           errors.js, config.js — SDK session reuse and auto-resume
 cloudflare/               Worker proxy and wrangler config

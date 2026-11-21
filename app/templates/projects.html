@@ -1,87 +1,103 @@
 {% extends "base.html" %}
-
+{% from "macros/icons.html" import icon %}
 {% block title %}Projects · AgentMesh{% endblock %}
 
-{% block content %}
-<div class="page-head">
-  <h1>Projects</h1>
-  <p class="sub">Each project has its own accounts, tool access and settings. Switch projects to work in a separate workspace.</p>
-</div>
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Projects</span>
+</nav>
+{% endblock %}
 
-<section class="card">
-  <div class="card-head"><div><h2>Create a project</h2><p>Use a short name. We create the project ID for the MCP links.</p></div></div>
-  <form method="post" action="/projects" class="form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="form-grid">
-      <div class="field">
-        <label for="project-name">Project name</label>
-        <input id="project-name" name="name" class="input" placeholder="Mobile app" required>
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h1>Projects</h1>
+    <p class="page-subtitle">Each project isolates its accounts, keys, files, tasks and tool settings. Switch projects from the top bar at any time.</p>
+  </div>
+  <div class="action-row"><a class="btn" href="/security">{{ icon('shield') }} Review access</a></div>
+</header>
+
+<section class="card" aria-labelledby="project-create-title">
+  <div class="card-head"><div><h2 id="project-create-title">Create a project</h2><p>Use a short name. The ID is used in machine-facing MCP links.</p></div><span class="tier-label">Basic</span></div>
+  <div class="card-body">
+    <form method="post" action="/projects" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="project-name">Project name</label><input id="project-name" name="name" class="input" placeholder="Mobile app" required></div>
+        <div class="field"><label for="project-id">Project ID <span class="muted">(optional)</span></label><input id="project-id" name="project_id" class="input mono" placeholder="mobile-app"></div>
       </div>
-      <div class="field">
-        <label for="project-id">Project ID <span class="hint">(optional)</span></label>
-        <input id="project-id" name="project_id" class="input mono" placeholder="mobile-app">
-      </div>
-    </div>
-    <button type="submit" class="btn btn-primary mt-2">Create project</button>
-  </form>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create project</button>
+    </form>
+  </div>
 </section>
 
-<section class="card mt-3">
-  <div class="card-head"><div><h2>Your projects</h2><p>{{ projects|length }} workspace{{ '' if projects|length == 1 else 's' }}</p></div></div>
+<section class="card" data-search-scope aria-labelledby="project-list-title">
+  <div class="card-head"><div><h2 id="project-list-title">Your projects</h2><p>{{ projects|length }} workspace{{ '' if projects|length == 1 else 's' }} available to this account.</p></div></div>
+  <div class="toolbar">
+    <label class="search-field">
+      <span class="sr-only">Search projects</span>
+      {{ icon('search') }}
+      <input class="input" type="search" data-search placeholder="Search projects…">
+    </label>
+    <div class="filters" aria-label="Filter projects">
+      <button type="button" class="filter-chip" data-filter="active" aria-pressed="false">Active</button>
+      <button type="button" class="filter-chip" data-filter="ready" aria-pressed="false">Ready</button>
+    </div>
+  </div>
+  {% if projects %}
   <div class="list">
     {% for project in projects %}
-    <article class="list-item">
-      <div class="list-top">
-        <div class="list-main list-main--grow">
+    {% set active = project.id == selected_project %}
+    <article class="list-item" data-search-row data-category="{{ 'active' if active else 'ready' }}" data-search-text="{{ project.name }} {{ project.id }}">
+      <div class="list-main">
+        <span class="status-dot {% if active %}status-active{% else %}status-sleeping{% endif %}" aria-hidden="true"></span>
+        <div>
           <strong>{{ project.name }}</strong>
           <p class="hint mono">{{ project.id }}</p>
           <div class="list-meta">
-            <span class="badge {% if project.id == selected_project %}badge-active{% endif %}">{{ 'Active' if project.id == selected_project else 'Ready' }}</span>
+            <span class="badge {% if active %}badge-active{% endif %}">{{ 'Active' if active else 'Ready' }}</span>
             {% if project.is_default %}<span>Default</span>{% endif %}
           </div>
         </div>
-        <div class="list-actions">
-          {% if project.id != selected_project %}
-          <form method="post" action="/projects/{{ project.id }}/select">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn btn-sm btn-primary">Switch</button>
-          </form>
-          {% endif %}
-        </div>
       </div>
-
-      <details class="panel panel--full">
-        <summary>Project links and settings</summary>
-        <div class="details-body">
-          <p class="field-label">MCP links for this project</p>
-          <div class="list">
-            {% for endpoint in project.endpoints %}
-            <div class="copy-field">
-              <code>{{ endpoint.url }}</code>
-              <span class="badge">{{ endpoint.label }}</span>
+      <div class="list-actions">
+        {% if not active %}
+        <form method="post" action="/projects/{{ project.id }}/select">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm btn-primary">Switch</button>
+        </form>
+        {% endif %}
+        <details class="disclosure">
+          <summary>Links &amp; settings</summary>
+          <div class="disclosure-body stack">
+            <div class="field"><span class="field-label">MCP links for this project</span>
+              <div class="list">
+                {% for endpoint in project.endpoints %}
+                <div class="copy-field"><code>{{ endpoint.url }}</code><span class="badge">{{ endpoint.label }}</span><button type="button" class="btn btn-sm" data-copy="{{ endpoint.url }}">{{ icon('copy', 'icon icon-sm') }} Copy</button></div>
+                {% endfor %}
+              </div>
             </div>
-            {% endfor %}
+            <form method="post" action="/projects/{{ project.id }}/rename" class="stack">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <div class="field"><label for="rename-{{ project.id }}">Project name</label><input id="rename-{{ project.id }}" name="name" class="input" value="{{ project.name }}" required></div>
+              <button type="submit" class="btn btn-sm">{{ icon('check', 'icon icon-sm') }} Save name</button>
+            </form>
+            {% if not project.is_default %}
+            <form method="post" action="/projects/{{ project.id }}/delete" data-confirm="Delete {{ project.name }} and all of its accounts and settings? This cannot be undone.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-sm btn-danger">{{ icon('trash', 'icon icon-sm') }} Delete project</button>
+            </form>
+            {% endif %}
           </div>
-
-          <form method="post" action="/projects/{{ project.id }}/rename" class="form mt-3">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <div class="field">
-              <label for="rename-{{ project.id }}">Project name</label>
-              <input id="rename-{{ project.id }}" name="name" class="input" value="{{ project.name }}" required>
-            </div>
-            <button type="submit" class="btn btn-sm mt-2">Save name</button>
-          </form>
-
-          {% if not project.is_default %}
-          <form method="post" action="/projects/{{ project.id }}/delete" class="form mt-2" onsubmit="return confirm('Delete this project and all of its accounts and settings?');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn btn-sm btn-ghost">Delete project</button>
-          </form>
-          {% endif %}
-        </div>
-      </details>
+        </details>
+      </div>
     </article>
     {% endfor %}
   </div>
+  <p class="search-empty" data-search-empty hidden>No projects match your search or filter.</p>
+  {% else %}
+  <div class="empty" data-search-empty>{{ icon('server', 'icon') }}<strong>No projects yet</strong><p>Create one above to isolate a new workspace.</p></div>
+  {% endif %}
 </section>
 {% endblock %}

@@ -33,7 +33,9 @@ from app.routers import (
     mcp_public,
     orchestrate,
     projects,
+    ui_actions,
     universal_api,
+    workspace_pages,
 )
 from app.services.bridge import BridgeClient
 from app.services.files import (
@@ -144,6 +146,8 @@ app.include_router(connections.dashboard_router)
 app.include_router(dashboard.public_router)
 app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)
+app.include_router(ui_actions.router)
+app.include_router(workspace_pages.router)
 
 # Project-prefixed copies of the machine-facing APIs. They share handlers with
 # the unprefixed routes; get_db() scopes each request from the path parameter.

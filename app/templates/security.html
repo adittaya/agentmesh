@@ -1,63 +1,96 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
-
 {% block title %}Security · AgentMesh{% endblock %}
 
-{% block content %}
-<div class="page-head">
-  <h1>Security</h1>
-  <p class="sub">See what has access and remove it anytime.</p>
-</div>
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Security</span>
+</nav>
+{% endblock %}
 
-<section class="card">
-  <div class="card-head"><div><h2>Keys with access</h2><p>Revoke a key to cut access immediately</p></div></div>
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Settings</p>
+    <h1>Security center</h1>
+    <p class="page-subtitle">Review access for the active project. Every item below comes from this project's real records or the current request configuration.</p>
+  </div>
+  <div class="action-row"><a class="btn" href="/keys">API keys</a><a class="btn" href="/connections">Connected accounts</a></div>
+</header>
+
+<section class="card" aria-labelledby="sec-keys">
+  <div class="card-head"><div><h2 id="sec-keys">1 · Keys with access</h2><p>Revoke a key to cut access immediately.</p></div><span class="badge">{{ keys|length }}</span></div>
   <div class="list">
     {% for row in keys %}
     <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot {% if row.status == 'active' %}status-active{% else %}status-error{% endif %}"></span>
-        <div>
-          <strong>{{ row.record.name }}</strong>
-          <code>{{ row.record.prefix }}…</code>
-          <div class="list-meta">
-            <span>{{ row.status }}</span>
-            <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
-          </div>
-        </div>
-      </div>
+      <div class="list-main"><span class="status-dot {% if row.status == 'active' %}status-active{% else %}status-error{% endif %}"></span><div><strong>{{ row.record.name }}</strong><code>{{ row.record.prefix }}…</code><div class="list-meta"><span>{{ row.status }}</span><span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span></div></div></div>
       <div class="list-actions">
-        {% if row.status == 'active' %}
-        <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any agent using it will stop working.">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
-        </form>
-        {% endif %}
+        {% if row.status == 'active' %}<form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any agent using it will stop working."><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-danger btn-sm">Revoke</button></form>{% endif %}
         <a class="btn btn-sm btn-ghost" href="/keys">Details</a>
       </div>
     </article>
-    {% else %}
-    <div class="empty"><strong>No keys yet</strong><p>Create one from <a href="/keys">Access keys</a>.</p></div>
-    {% endfor %}
+    {% else %}<div class="empty"><strong>No keys yet</strong><p>Create one from <a href="/keys">Access keys</a>.</p></div>{% endfor %}
   </div>
 </section>
 
-<section class="card">
-  <div class="card-head"><div><h2>Services</h2><p>Turn a service off to block all its tools</p></div></div>
+<section class="card" aria-labelledby="sec-accounts">
+  <div class="card-head"><div><h2 id="sec-accounts">2 · Connected accounts</h2><p>Provider credentials stay on the server. Only connection metadata is shown here.</p></div><span class="badge">{{ connections|length }}</span></div>
+  <div class="list">
+    {% for connection in connections %}
+    <article class="list-item"><div class="list-main"><span class="status-dot {% if connection.is_enabled %}status-active{% else %}status-error{% endif %}"></span><div><strong>{{ connection.label or connection.provider }}</strong><div class="list-meta"><span>{{ connection.provider }}</span><span>{{ 'Enabled' if connection.is_enabled else 'Disabled' }}</span><span>{{ 'Active' if connection.is_active else 'Inactive' }}</span></div></div></div><div class="list-actions"><a class="btn btn-sm btn-ghost" href="/connections">Manage</a></div></article>
+    {% else %}<div class="empty"><strong>No connected accounts</strong><p>Connect Google or GitHub from <a href="/connections">Connected accounts</a>.</p></div>{% endfor %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="sec-services">
+  <div class="card-head"><div><h2 id="sec-services">3 · Services</h2><p>Turn a service off to block all of its tools.</p></div></div>
   <div class="list">
     {% for item in integrations %}
-    <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot {% if item.enabled %}status-active{% else %}status-error{% endif %}"></span>
-        <div>
-          <strong>{{ item.name }}</strong>
-          <div class="list-meta"><span>{{ 'On' if item.enabled else 'Off' }}</span></div>
-        </div>
-      </div>
-      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/integrations">Manage</a></div>
-    </article>
-    {% endfor %}
+    <article class="list-item"><div class="list-main"><span class="status-dot {% if item.enabled %}status-active{% else %}status-error{% endif %}"></span><div><strong>{{ item.name }}</strong><div class="list-meta"><span>{{ 'On' if item.enabled else 'Off' }}</span><span>{{ item.status|title }}</span>{% if item.last_error %}<span class="danger-text">{{ item.last_error }}</span>{% endif %}</div></div></div><div class="list-actions"><a class="btn btn-sm btn-ghost" href="/integrations">Manage</a></div></article>
+    {% else %}<div class="empty"><strong>No integration records</strong><p>Integrations are created on first use.</p></div>{% endfor %}
   </div>
 </section>
 
-<p class="hint mt-3">Agents only connect with keys from this website. Provider credentials stay on the server and are never sent to an agent.</p>
+<section class="card" aria-labelledby="sec-tools">
+  <div class="card-head"><div><h2 id="sec-tools">4 · Tool permissions</h2><p>Per-tool gates are shared by agents, MCP and the management UI.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  {% for integration, tools in permissions.items() %}
+  <details class="disclosure" {% if loop.first %}open{% endif %}><summary>{{ integration }} <span class="badge">{{ tools|length }}</span></summary><div class="disclosure-body">
+    {% for tool, enabled in tools.items() %}<div class="tool-row"><div class="tool-copy"><strong><code>{{ tool }}</code></strong></div><button type="button" class="switch {% if enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}" aria-label="{{ tool }} {{ 'enabled' if enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":integration,"tool":tool,"enabled": not enabled}|tojson }}' data-success="Permission updated."></button></div>{% endfor %}
+  </div></details>
+  {% else %}<div class="empty"><strong>No explicit tool permissions</strong><p>Tools currently use their default state.</p></div>{% endfor %}
+</section>
+
+<section class="card" aria-labelledby="sec-project">
+  <div class="card-head"><div><h2 id="sec-project">5 · Project boundary</h2><p>All credentials, tasks, files and settings are scoped to the selected project.</p></div></div>
+  <div class="health-grid">
+    <div class="health-row"><div><strong>Active project: {{ current_project.name if current_project else 'Default' }}</strong><small>{% if current_project %}ID <code>{{ current_project.id }}</code>{% else %}No project record is loaded.{% endif %}</small></div></div>
+    <div class="health-row"><div><strong>Dashboard base: <code>{{ base_url }}</code></strong><small>Machine-facing MCP and API URLs stay on the default project unless prefixed.</small></div></div>
+  </div>
+  <div class="action-row mt-3"><a class="btn" href="/projects">Review projects</a></div>
+</section>
+
+<section class="card" aria-labelledby="sec-network">
+  <div class="card-head"><div><h2 id="sec-network">6 · Network posture</h2><p>Public front door and origin are separated by Cloudflare.</p></div></div>
+  <div class="hint-list">
+    <li>Public dashboard: <code>{{ base_url }}</code></li>
+    <li>Public health check: <code>{{ base_url }}/healthz</code> (GET or HEAD)</li>
+    <li>All management pages require website authentication and CSRF-protected mutations.</li>
+    <li>The Render origin is private behind Cloudflare; only the Pages hostname is public.</li>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="sec-secrets">
+  <div class="card-head"><div><h2 id="sec-secrets">7 · Secrets at rest</h2><p>Provider credentials are encrypted in the database and masked in the UI.</p></div></div>
+  <div class="hint-list">
+    <li>Sandbox API tokens are encrypted and never displayed after entry.</li>
+    <li>OAuth provider tokens are stored server-side; browser requests only reference connection IDs.</li>
+    <li>API keys are shown once at creation; only a prefix is stored for display.</li>
+    <li>Runtime environment: <code>{{ environment }}</code></li>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="sec-audit">
+  <div class="card-head"><div><h2 id="sec-audit">8 · Task history</h2><p>Execution records are retained for this project with status, exit code and duration.</p></div><a class="btn btn-sm" href="/sandboxes">Open activity</a></div>
+  <p class="hint">Sandbox commands, file operations, orchestration batches and package actions all create tracked task records. Review them under Sandboxes or Overview activity.</p>
+</section>
 {% endblock %}

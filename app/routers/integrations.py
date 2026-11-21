@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.security import require_api_scope, require_site_auth, validate_csrf
+from app.services.accounts import list_connections, list_tool_permissions
 from app.services.api_keys import EXPIRY_OPTIONS, key_rows, list_api_keys
 from app.services.integrations import (
     get_integration,
@@ -202,23 +203,32 @@ async def developer_console(request: Request, db: DbDep) -> Any:
 async def security_page(request: Request, db: DbDep) -> Any:
     base_url = get_project_base_url(request)
     keys = key_rows(await list_api_keys(db), base_url)
-    records = await list_integrations(db)
+    records = [integration_public(r) for r in await list_integrations(db)]
     return render(
         request,
         "security.html",
         base_url=base_url,
         keys=keys,
-        integrations=[integration_public(r) for r in records],
+        integrations=records,
+        connections=await list_connections(db),
+        permissions=await list_tool_permissions(db),
         current_page="security",
     )
 
 
 @dashboard_router.get("/colab")
 async def colab_console(request: Request, db: DbDep) -> Any:
+    from app.routers.colab import COLAB_TOOLS
+
     rec = await get_integration(db, "colab_gpu")
+    permissions = (await list_tool_permissions(db)).get("colab_gpu", {})
     return render(
         request,
         "colab.html",
         integration=integration_public(rec) if rec else None,
+        tools=[
+            {"name": name, "enabled": permissions.get(name, True)}
+            for name in sorted(COLAB_TOOLS)
+        ],
         current_page="colab",
     )

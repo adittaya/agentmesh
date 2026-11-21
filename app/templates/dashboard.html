@@ -1,60 +1,51 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
-
 {% block title %}Overview · AgentMesh{% endblock %}
 
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <span aria-current="page">Overview</span>
+</nav>
+{% endblock %}
+
 {% block content %}
-<div class="page-head">
-  <h1>Overview</h1>
-  <p class="sub">Everything you need to run your agents, in one place.</p>
-</div>
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h1>Overview</h1>
+    <p class="page-subtitle">Live state of {{ current_project.name if current_project else 'this project' }}. All numbers and statuses come from the active project's real records.</p>
+  </div>
+  <div class="action-row">
+    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add workspace</a>
+    <a class="btn btn-primary" href="/agent-guide">{{ icon('terminal') }} Set up an agent</a>
+  </div>
+</header>
 
-<section class="stat-grid" aria-label="Summary">
-  <div class="stat">
-    <span>Workspaces</span>
-    <strong>{{ counts.total }}</strong>
-    <small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small>
-  </div>
-  <div class="stat">
-    <span>Integrations</span>
-    <strong>{{ integration_enabled_count|default(0) }}</strong>
-    <small>{{ integration_configured_count|default(0) }} ready · {{ integration_issue_count|default(0) }} need attention</small>
-  </div>
-  <div class="stat">
-    <span>Running</span>
-    <strong>{{ active_tasks|length }}</strong>
-    <small>tasks in progress</small>
-  </div>
-  <div class="stat">
-    <span>Files</span>
-    <strong>{{ file_count }}</strong>
-    <small>{{ storage_bytes|filesizeformat }} stored</small>
-  </div>
+<section class="stat-grid" aria-label="Project summary">
+  <div class="stat"><span>Workspaces</span><strong>{{ counts.total }}</strong><small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small></div>
+  <div class="stat"><span>Integrations</span><strong>{{ integration_enabled_count|default(0) }}</strong><small>{{ integration_configured_count|default(0) }} ready · {{ integration_issue_count|default(0) }} need attention</small></div>
+  <div class="stat"><span>Running tasks</span><strong>{{ active_tasks|length }}</strong><small>queued or executing</small></div>
+  <div class="stat"><span>Files</span><strong>{{ file_count }}</strong><small>{{ storage_bytes|filesizeformat }} stored</small></div>
 </section>
 
-<section class="quick-grid" aria-label="Quick actions">
-  <a class="quick" href="/connections">
-    {{ icon("server") }}
-    <span><strong>Connect accounts</strong><small>Google &amp; GitHub</small></span>
-  </a>
-  <a class="quick" href="/agent-guide">
-    {{ icon("terminal") }}
-    <span><strong>Set up an agent</strong><small>Copy one link</small></span>
-  </a>
-  <a class="quick" href="/files">
-    {{ icon("cloud-upload") }}
-    <span><strong>Share a file</strong><small>Upload &amp; get a link</small></span>
-  </a>
-  <a class="quick" href="/security">
-    {{ icon("shield") }}
-    <span><strong>Security</strong><small>Review access</small></span>
-  </a>
-</section>
-
-<section class="card" aria-label="Status">
-  <div class="card-head"><div><h2>Status</h2><p>Is everything running?</p></div></div>
+<section class="card" aria-label="System health">
+  <div class="card-head"><div><h2>System health</h2><p>Live checks refreshed automatically.</p></div><span class="status-label {% if overall_ok|default(false) %}status-ok{% else %}status-bad{% endif %}">{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</span></div>
   <div class="card-body" data-poll-url="/dashboard/partials/system-status" data-poll-interval="20000">
     {% include "partials/system_status.html" %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="quick-access-title">
+  <div class="card-head"><div><h2 id="quick-access-title">Quick access</h2><p>Jump to the tools you use most.</p></div></div>
+  <div class="quick-grid">
+    <a class="quick" href="/connections">{{ icon('users') }}<span><strong>Connected accounts</strong><small>Google &amp; GitHub</small></span></a>
+    <a class="quick" href="/sandboxes">{{ icon('server') }}<span><strong>Sandboxes</strong><small>Run and inspect</small></span></a>
+    <a class="quick" href="/orchestration">{{ icon('activity') }}<span><strong>Orchestration</strong><small>Parallel batches</small></span></a>
+    <a class="quick" href="/files">{{ icon('cloud-upload') }}<span><strong>Files</strong><small>Upload &amp; share</small></span></a>
+    <a class="quick" href="/integrations">{{ icon('link') }}<span><strong>Integrations</strong><small>Services &amp; status</small></span></a>
+    <a class="quick" href="/mcp">{{ icon('terminal') }}<span><strong>MCP connections</strong><small>Agent links &amp; tools</small></span></a>
+    <a class="quick" href="/github">{{ icon('branch') }}<span><strong>GitHub controls</strong><small>Search 117 tools</small></span></a>
+    <a class="quick" href="/security">{{ icon('shield') }}<span><strong>Security</strong><small>Review access</small></span></a>
   </div>
 </section>
 
@@ -63,134 +54,26 @@
   <div class="card-body">
     <div class="status-line">
       <span class="status-dot status-error"></span>
-      <div>
-        <strong>{{ counts.error }} workspace{% if counts.error != 1 %}s{% endif %} need attention</strong>
-        <small class="quiet-note">Check the details below.</small>
-      </div>
+      <div><strong>{{ counts.error }} workspace{% if counts.error != 1 %}s{% endif %} need attention</strong><small class="quiet-note">Open Sandboxes to review the last error and retry.</small></div>
     </div>
+    <div class="list-actions mt-3"><a class="btn btn-sm" href="/sandboxes">Review workspaces</a></div>
   </div>
 </div>
 {% endif %}
 
-<section class="card" id="sandboxes">
-  <div class="card-head"><div><h2>Workspaces</h2><p>Where your agents run</p></div></div>
-
-  <div class="card-body">
-    <details class="panel">
-      <summary>{{ icon("plus", "icon icon-sm") }} Add a workspace</summary>
-      <div class="details-body">
-        <form method="post" action="/dashboard/sandbox" class="form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <div class="field">
-            <label for="add-name">Name</label>
-            <input id="add-name" name="name" class="input" type="text" placeholder="build-runner-01" maxlength="120" required autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="add-tier">Size</label>
-            <select id="add-tier" name="vm_tier" class="input">
-              <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
-              <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
-              <option value="Micro" selected>Micro — 4 CPU / 8 GiB RAM (default)</option>
-              <option value="Small">Small — 8 CPU / 16 GiB RAM</option>
-              <option value="Medium">Medium — 16 CPU / 32 GiB RAM</option>
-              <option value="Large">Large — 32 CPU / 64 GiB RAM</option>
-              <option value="XLarge">XLarge — 64 CPU / 128 GiB RAM</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="add-key">API token</label>
-            <input id="add-key" name="csb_api_key" class="input mono" type="password" placeholder="csb_…" required autocomplete="new-password" spellcheck="false">
-            <p class="hint">Stored securely and never shown again.</p>
-          </div>
-          <button type="submit" class="btn btn-primary">{{ icon("plus", "icon icon-sm") }} Add workspace</button>
-        </form>
-      </div>
-    </details>
-  </div>
-
+<section class="card" aria-labelledby="workspaces-title">
+  <div class="card-head"><div><h2 id="workspaces-title">Workspaces</h2><p>Compute profiles in this project.</p></div><a class="btn btn-sm" href="/sandboxes">Manage all</a></div>
   {% if profiles %}
   <div class="list">
     {% for profile in profiles %}
     <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot status-{{ profile.status if profile.status in ['active', 'sleeping', 'error'] else 'error' }}"></span>
-        <div>
-          <strong>{{ profile.name }}</strong>
-          <code>{{ profile.csb_sandbox_id }}</code>
-          <div class="list-meta">
-            <span>{{ profile.status }}</span>
-            {% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}
-            {% if active_task_counts.get(profile.id) %}
-            <span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>
-            {% endif %}
-          </div>
-          {% if profile.last_error %}
-          <p class="hint text-danger inline-note">{{ profile.last_error }}</p>
-          {% endif %}
-        </div>
-      </div>
-
-      <div class="list-actions">
-        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/refresh">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="icon-btn" title="Refresh status" aria-label="Refresh {{ profile.name }} status">{{ icon("refresh", "icon icon-sm") }}</button>
-        </form>
-        {% if profile.status == 'active' %}
-        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/hibernate">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="icon-btn" title="Put to sleep" aria-label="Put {{ profile.name }} to sleep">{{ icon("moon", "icon icon-sm") }}</button>
-        </form>
-        {% else %}
-        <form method="post" action="/dashboard/sandbox/{{ profile.id }}/resume">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="icon-btn" title="Wake up" aria-label="Wake {{ profile.name }}">{{ icon("sun", "icon icon-sm") }}</button>
-        </form>
-        {% endif %}
-        <details class="panel row-menu">
-          <summary>{{ icon("edit", "icon icon-sm") }} Manage</summary>
-          <div class="details-body">
-            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/edit" class="form">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <div class="field">
-                <label for="edit-name-{{ profile.id }}">Name</label>
-                <input id="edit-name-{{ profile.id }}" name="name" class="input" type="text" value="{{ profile.name }}" maxlength="120" required autocomplete="off">
-              </div>
-              <div class="field">
-                <label for="edit-key-{{ profile.id }}">New token (optional)</label>
-                <input id="edit-key-{{ profile.id }}" name="csb_api_key" class="input mono" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" spellcheck="false">
-                <p class="hint">Changing the token creates a new workspace with the size below.</p>
-              </div>
-              <div class="field">
-                <label for="edit-tier-{{ profile.id }}">Size</label>
-                <select id="edit-tier-{{ profile.id }}" name="vm_tier" class="input">
-                  <option value="Pico">Pico — 1 CPU / 2 GiB RAM</option>
-                  <option value="Nano">Nano — 2 CPU / 4 GiB RAM</option>
-                  <option value="Micro" selected>Micro — 4 CPU / 8 GiB RAM (default)</option>
-                  <option value="Small">Small — 8 CPU / 16 GiB RAM</option>
-                  <option value="Medium">Medium — 16 CPU / 32 GiB RAM</option>
-                  <option value="Large">Large — 32 CPU / 64 GiB RAM</option>
-                  <option value="XLarge">XLarge — 64 CPU / 128 GiB RAM</option>
-                </select>
-              </div>
-              <button type="submit" class="btn btn-primary btn-sm">{{ icon("check", "icon icon-sm") }} Save changes</button>
-            </form>
-            <hr class="divider">
-            <form method="post" action="/dashboard/sandbox/{{ profile.id }}/delete" class="form" data-confirm="Delete {{ profile.name }}? The workspace itself stays, but its saved token is removed.">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Remove</button>
-            </form>
-          </div>
-        </details>
-      </div>
+      <div class="list-main"><span class="status-dot status-{{ profile.status if profile.status in ['active', 'sleeping', 'error'] else 'error' }}"></span><div><strong>{{ profile.name }}</strong><code>{{ profile.csb_sandbox_id }}</code><div class="list-meta"><span>{{ profile.status }}</span>{% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}{% if active_task_counts.get(profile.id) %}<span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>{% endif %}</div>{% if profile.last_error %}<p class="hint text-danger inline-note">{{ profile.last_error }}</p>{% endif %}</div></div>
+      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/sandboxes">Open</a></div>
     </article>
     {% endfor %}
   </div>
   {% else %}
-  <div class="empty">
-    {{ icon("server", "icon") }}
-    <strong>No workspaces yet</strong>
-    <p>Add a workspace to give your agents somewhere to run.</p>
-  </div>
+  <div class="empty">{{ icon('server', 'icon') }}<strong>No workspaces yet</strong><p>Add a workspace to give your agents somewhere to run.</p><a class="btn btn-sm btn-primary mt-2" href="/sandboxes#add-sandbox">Add workspace</a></div>
   {% endif %}
 </section>
 

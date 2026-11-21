@@ -1,46 +1,64 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
-
 {% block title %}Colab · AgentMesh{% endblock %}
 
-{% block content %}
-<div class="page-head">
-  <h1>Colab</h1>
-  <p class="sub">Run Python and GPU work with your Google account.</p>
-</div>
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/integrations">Integrations</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Colab</span>
+</nav>
+{% endblock %}
 
-<section class="card">
-  <div class="card-head"><div><h2>Status</h2><p>Is Colab ready to use?</p></div></div>
-  <div class="card-body">
-    <div class="status-line">
-      <span class="status-dot {% if integration and integration.enabled and integration.configured %}status-active{% else %}status-sleeping{% endif %}"></span>
-      <div>
-        <strong>{% if integration and integration.enabled %}Colab is on{% else %}Colab is off{% endif %}</strong>
-        <div class="list-meta">
-          <span>{% if integration and integration.configured %}Account connected{% else %}No account connected{% endif %}</span>
-          <span>{{ integration.tools|length if integration else 0 }} tools</span>
-        </div>
-      </div>
-    </div>
-    <div class="list-actions mt-3">
-      <a class="btn btn-primary" href="/connections">Connect Google account</a>
-      <a class="btn btn-ghost" href="/developer">Developer tools</a>
-    </div>
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Integrations</p>
+    <h1>Colab workspace</h1>
+    <p class="page-subtitle">Control Google Colab runtimes and sessions through the server-side Colab bridge. GPU capacity and quota belong to your connected Google account.</p>
+  </div>
+  <div class="action-row">
+    <a class="btn" href="/connections">{{ icon('users') }} Connected accounts</a>
+    {% if integration and integration.enabled and integration.configured %}<span class="status-label status-ok">Ready</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure Colab</a>{% endif %}
+  </div>
+</header>
+
+<section class="card" aria-labelledby="colab-status-title">
+  <div class="card-head"><div><h2 id="colab-status-title">Connection status</h2><p class="muted">Read from the active project's integration record.</p></div><span class="tier-label">Basic</span></div>
+  <div class="health-grid">
+    <div class="health-row"><span class="status-dot {% if integration and integration.enabled %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span><div><strong>Service: {{ 'Enabled' if integration and integration.enabled else 'Disabled' }}</strong><small>{{ integration.description if integration else 'No Colab integration record.' }}</small></div></div>
+    <div class="health-row"><span class="status-dot {% if integration and integration.configured %}status-active{% else %}status-warn{% endif %}" aria-hidden="true"></span><div><strong>Account: {{ 'Connected' if integration and integration.configured else 'Not connected' }}</strong><small>{{ integration.tools|length if integration else 0 }} tools are exposed to agents.</small></div></div>
+    {% if integration and integration.last_error %}<div class="health-row"><span class="status-dot status-error" aria-hidden="true"></span><div><strong>Last error</strong><small class="danger-text">{{ integration.last_error }}</small></div></div>{% endif %}
   </div>
 </section>
 
-{% if integration and integration.tools %}
-<section class="card">
-  <details class="panel panel--full">
-    <summary>{{ icon('code', 'icon icon-sm') }} What your agents can do</summary>
-    <div class="details-body">
-      <ul class="hint-list">
-        {% for t in integration.tools %}<li><code>{{ t.name }}</code> — {{ t.description }}</li>{% endfor %}
-      </ul>
-    </div>
-  </details>
+<section class="card" aria-labelledby="colab-workspace-title">
+  <div class="card-head"><div><h2 id="colab-workspace-title">Tool workspace</h2><p class="muted">Choose a tool and pass real arguments. The call goes through the existing Colab dispatcher and permission gate.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <form class="stack" data-async data-async-target="#colab-result" data-success="Colab tool finished." action="/ui/colab/call">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="colab-tool">Tool</label><select class="input" id="colab-tool" name="tool" required>{% for tool in tools %}<option value="{{ tool.name }}">{{ tool.name }}{% if not tool.enabled %} (disabled){% endif %}</option>{% endfor %}</select></div>
+    <div class="field"><label for="colab-args">Arguments (JSON object)</label><textarea class="input mono" id="colab-args" name="raw-json:arguments" rows="5" placeholder='{"runtime_name":"gpu-runtime"}'></textarea></div>
+    <button type="submit" class="btn btn-primary">{{ icon('play') }} Run tool</button>
+  </form>
+  <div id="colab-result" data-action-result aria-live="polite"></div>
 </section>
-{% endif %}
+
+<section class="card" aria-labelledby="colab-quick-title">
+  <div class="card-head"><div><h2 id="colab-quick-title">Quick actions</h2><p class="muted">Common no-argument tools. Supply required arguments in the workspace above when needed.</p></div></div>
+  <div class="action-row">
+    <button type="button" class="btn" data-action-url="/ui/colab/call" data-action-body='{"tool":"colab_list_runtimes","arguments":{}}' data-action-target="#colab-result" data-success="Runtimes loaded.">List runtimes</button>
+    <button type="button" class="btn" data-action-url="/ui/colab/call" data-action-body='{"tool":"colab_list_sessions","arguments":{}}' data-action-target="#colab-result" data-success="Sessions loaded.">List sessions</button>
+    <button type="button" class="btn" data-action-url="/ui/colab/call" data-action-body='{"tool":"colab_check_gpu","arguments":{}}' data-action-target="#colab-result" data-success="GPU check finished.">Check GPU</button>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="colab-tools-title">
+  <div class="card-head"><div><h2 id="colab-tools-title">Available tools</h2><p class="muted">Permissions are shared with MCP and agent access.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  {% for tool in tools %}
+  <div class="tool-row">
+    <div class="tool-copy"><strong><code>{{ tool.name }}</code></strong></div>
+    <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"colab_gpu","tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
+  </div>
+  {% endfor %}
+</section>
 
 <p class="hint mt-3">GPU availability depends on your Colab plan and current capacity. Work runs in Colab, not in AgentMesh.</p>
 {% endblock %}

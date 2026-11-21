@@ -1,12 +1,21 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
 
-{% block title %}Agent connections · AgentMesh{% endblock %}
+{% block title %}MCP connections · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">MCP</span>
+</nav>
+{% endblock %}
 
 {% block content %}
 <div class="page-head">
-  <h1>Agent connections</h1>
-  <p class="sub">Create a link for an agent. Paste it into the agent and you're done.</p>
+  <div>
+    <p class="eyebrow">Agent &amp; API</p>
+    <h1>MCP connections</h1>
+    <p class="page-subtitle">Create agent links, inspect project-scoped MCP endpoints, manage per-tool permissions and test tools against the real dispatcher.</p>
+  </div>
 </div>
 
 {% if new_key %}
@@ -137,6 +146,60 @@
     <p>Create one above to get a link for your agent.</p>
   </div>
   {% endif %}
+</section>
+
+<section class="card" aria-labelledby="mcp-endpoints-title">
+  <div class="card-head"><div><h2 id="mcp-endpoints-title">MCP endpoints</h2><p class="muted">All addresses are scoped to {{ current_project.name if current_project else 'this project' }} and require a valid key.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">MCP endpoints available to this project</caption>
+      <thead><tr><th scope="col">Endpoint</th><th scope="col">Integration</th><th scope="col">State</th><th scope="col">Address</th></tr></thead>
+      <tbody>
+        <tr><td data-label="Endpoint">Universal MCP</td><td data-label="Integration">All enabled tools</td><td data-label="State"><span class="status-label status-ok">Active</span></td><td data-label="Address"><code>{{ universal_url }}</code></td></tr>
+        {% for endpoint in endpoints %}
+        <tr>
+          <td data-label="Endpoint">{{ endpoint.path }}</td>
+          <td data-label="Integration">{{ endpoint.name }}</td>
+          <td data-label="State"><span class="status-label {% if endpoint.enabled and endpoint.configured %}status-ok{% else %}status-warn{% endif %}">{{ 'Ready' if endpoint.enabled and endpoint.configured else 'Not ready' }}</span></td>
+          <td data-label="Address"><code>{{ endpoint.url }}</code></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="mcp-tools-title">
+  <div class="card-head"><div><h2 id="mcp-tools-title">Tool permissions</h2><p class="muted">A disabled tool is blocked for MCP, agents and the UI action router alike.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  {% for group in integration_tools %}
+  <details class="disclosure" {% if loop.first %}open{% endif %}>
+    <summary>{{ group.name }} <span class="badge">{{ group.tools|length }}</span></summary>
+    <div class="disclosure-body">
+      {% for tool in group.tools %}
+      <div class="tool-row">
+        <div class="tool-copy"><strong><code>{{ tool.name }}</code></strong></div>
+        <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":group.integration,"tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% else %}
+  <div class="empty"><strong>No tool permissions recorded</strong><p>Tools currently use their default enabled state.</p></div>
+  {% endfor %}
+</section>
+
+<section class="card" aria-labelledby="mcp-test-title">
+  <div class="card-head"><div><h2 id="mcp-test-title">Test a tool</h2><p class="muted">Calls the same JSON-RPC dispatcher used by agents. Results are real; no simulated responses.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  <form class="stack" data-async data-async-target="#mcp-test-result" data-success="MCP tool call completed." action="/ui/mcp/call">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid two">
+      <div class="field"><label for="mcp-endpoint-key">Endpoint key</label><select class="input" id="mcp-endpoint-key" name="endpoint_key"><option value="/MCP">/MCP (universal)</option>{% for endpoint in endpoints %}<option value="{{ endpoint.path }}">{{ endpoint.path }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="mcp-tool-name">Tool name</label><input class="input mono" id="mcp-tool-name" name="name" required placeholder="api_list_endpoints"></div>
+    </div>
+    <div class="field"><label for="mcp-args">Arguments (JSON object)</label><textarea class="input mono" id="mcp-args" name="raw-json:arguments" rows="3" placeholder='{}'></textarea></div>
+    <button type="submit" class="btn btn-primary">{{ icon('play') }} Call tool</button>
+  </form>
+  <div id="mcp-test-result" data-action-result aria-live="polite"></div>
 </section>
 
 <p class="hint mt-3">Need the raw addresses? See <a href="/developer">Developer tools</a>.</p>

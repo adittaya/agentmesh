@@ -76,8 +76,23 @@ async def _resolve_request_project(request: Request, session: AsyncSession) -> s
         project = await session.get(Project, DEFAULT_PROJECT_ID)
     if project is not None:
         request.state.project = project
-        return set_project_id(session, project.id)
-    return set_project_id(session, str(selected))
+
+    # Every rendered page can offer the same project switcher without each
+    # route re-querying the catalogue. The list is scoped to the signed-in
+    # owner; project isolation is still enforced by set_project_id below.
+    from sqlalchemy import select
+
+    projects = (await session.scalars(select(Project).order_by(Project.name))).all()
+    request.state.project_choices = [
+        {
+            "id": item.id,
+            "name": item.name,
+            "active": bool(project is not None and item.id == project.id),
+        }
+        for item in projects
+    ]
+
+    return set_project_id(session, project.id if project is not None else str(selected))
 
 
 async def get_db(request: Request) -> AsyncIterator[AsyncSession]:

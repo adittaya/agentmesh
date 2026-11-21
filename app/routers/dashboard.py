@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse, RedirectResponse
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_prompt import build_agent_prompt
@@ -27,6 +27,7 @@ from app.security import (
     require_site_auth,
     validate_csrf,
 )
+from app.services.accounts import list_tool_permissions
 from app.services.api_keys import (
     EXPIRY_OPTIONS,
     SCOPE_OPTIONS,
@@ -53,7 +54,7 @@ from app.services.files import (
     safe_original_name,
     store_upload_stream,
 )
-from app.services.integrations import list_integrations
+from app.services.integrations import integration_public, list_integrations
 from app.templating import flash, get_project_base_url, render, render_partial
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,8 @@ def _csrf_guard(request: Request, token: str) -> None:
 
 
 def _redirect(path: str = "/") -> RedirectResponse:
+    if not path.startswith("/") or path.startswith("//"):
+        path = "/"
     return RedirectResponse(path, status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -207,6 +210,11 @@ async def dashboard(request: Request, db: DbDep) -> Any:
             bridge_mock = bool(bridge_health.get("mock"))
         except Exception:
             bridge_online = False
+    try:
+        await db.execute(text("SELECT 1"))
+        database_ok = True
+    except Exception:
+        database_ok = False
     return render(
         request,
         "dashboard.html",
@@ -220,9 +228,11 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         integration_enabled_count=enabled_integrations,
         integration_configured_count=configured_integrations,
         integration_issue_count=integration_issues,
+        database_ok=database_ok,
         bridge_online=bridge_online,
         bridge_health=bridge_health,
         bridge_mock=bridge_mock,
+        overall_ok=database_ok and bridge_online,
         current_page="dashboard",
     )
 
@@ -240,6 +250,7 @@ async def create_sandbox(
     name: Annotated[str, Form()],
     csb_api_key: Annotated[str, Form()],
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
     csb_sandbox_id: Annotated[str, Form()] = "",
     vm_tier: Annotated[str, Form()] = "Micro",
 ) -> RedirectResponse:
@@ -251,13 +262,13 @@ async def create_sandbox(
 
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     if not api_key:
         flash(request, "A CodeSandbox API token is required.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     if not machine_tier:
         flash(request, "Choose a valid machine size for the sandbox.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
 
     if not clean_sandbox_id:
         try:
@@ -273,14 +284,14 @@ async def create_sandbox(
                 "and belongs to a CodeSandbox workspace.",
                 "error",
             )
-            return _redirect("/")
+            return _redirect(next_url)
     if not SANDBOX_ID_RE.match(clean_sandbox_id):
         flash(
             request,
             "Sandbox ID may only contain letters, numbers, dots, dashes and underscores.",
             "error",
         )
-        return _redirect("/")
+        return _redirect(next_url)
 
     profile = SandboxProfile(
         project_id=get_project_id(db),
@@ -292,7 +303,7 @@ async def create_sandbox(
     db.add(profile)
     await db.commit()
     flash(request, f"Added {profile.name}.")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 @router.post("/dashboard/sandbox/{profile_id}/edit")
@@ -303,6 +314,7 @@ async def edit_sandbox(
     bridge: BridgeDep,
     name: Annotated[str, Form()],
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
     csb_sandbox_id: Annotated[str, Form()] = "",
     csb_api_key: Annotated[str, Form()] = "",
     vm_tier: Annotated[str, Form()] = "Micro",
@@ -311,7 +323,7 @@ async def edit_sandbox(
     profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
 
     clean_name = " ".join(name.split()).strip()
     clean_sandbox_id = csb_sandbox_id.strip()
@@ -320,7 +332,7 @@ async def edit_sandbox(
 
     if not clean_name or len(clean_name) > NAME_MAX:
         flash(request, "Give the sandbox a name between 1 and 120 characters.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
 
     if not clean_sandbox_id:
         if api_key:
@@ -337,7 +349,7 @@ async def edit_sandbox(
                     "and belongs to a CodeSandbox workspace.",
                     "error",
                 )
-                return _redirect("/")
+                return _redirect(next_url)
         else:
             clean_sandbox_id = profile.csb_sandbox_id
 
@@ -347,7 +359,7 @@ async def edit_sandbox(
             "Sandbox ID may only contain letters, numbers, dots, dashes and underscores.",
             "error",
         )
-        return _redirect("/")
+        return _redirect(next_url)
 
     credentials_changed = bool(api_key) or profile.csb_sandbox_id != clean_sandbox_id
     profile.name = clean_name
@@ -359,7 +371,7 @@ async def edit_sandbox(
         profile.status = "active"
     await db.commit()
     flash(request, f"Updated {profile.name}.")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 @router.post("/dashboard/sandbox/{profile_id}/delete")
@@ -368,17 +380,18 @@ async def delete_sandbox(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     name = profile.name
     await db.delete(profile)
     await db.commit()
     flash(request, f"Deleted {name}.", "success")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 async def _status_check(
@@ -399,12 +412,13 @@ async def refresh_sandbox_status(
     db: DbDep,
     bridge: BridgeDep,
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     try:
         state, detail = await _status_check(profile, bridge)
         profile.status = state
@@ -423,7 +437,7 @@ async def refresh_sandbox_status(
         profile.last_error = "Unexpected status-check error."
         await db.commit()
         flash(request, "Status check failed unexpectedly. Check the server logs.", "error")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 @router.post("/dashboard/sandbox/{profile_id}/resume")
@@ -433,12 +447,13 @@ async def resume_sandbox(
     db: DbDep,
     bridge: BridgeDep,
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     try:
         api_key = decrypt_secret(profile.csb_api_key)
         await bridge.resume(api_key, profile.csb_sandbox_id)
@@ -457,7 +472,7 @@ async def resume_sandbox(
         profile.last_error = "Unexpected resume error."
         await db.commit()
         flash(request, "Resume failed unexpectedly. Check the server logs.", "error")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 @router.post("/dashboard/sandbox/{profile_id}/hibernate")
@@ -467,12 +482,13 @@ async def hibernate_sandbox(
     db: DbDep,
     bridge: BridgeDep,
     csrf_token: Annotated[str, Form()],
+    next_url: Annotated[str, Form()] = "/",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     profile = await _project_sandbox(db, profile_id)
     if profile is None:
         flash(request, "That sandbox no longer exists.", "error")
-        return _redirect("/")
+        return _redirect(next_url)
     try:
         api_key = decrypt_secret(profile.csb_api_key)
         await bridge.hibernate(api_key, profile.csb_sandbox_id)
@@ -490,7 +506,7 @@ async def hibernate_sandbox(
         profile.last_error = "Unexpected hibernate error."
         await db.commit()
         flash(request, "Hibernate failed unexpectedly. Check the server logs.", "error")
-    return _redirect("/")
+    return _redirect(next_url)
 
 
 @router.post("/dashboard/files/{token}/delete")
@@ -524,7 +540,7 @@ async def tasks_partial(request: Request, db: DbDep) -> Any:
 
 
 @router.get("/dashboard/partials/system-status")
-async def system_status_partial(request: Request, bridge: BridgeDep) -> Any:
+async def system_status_partial(request: Request, db: DbDep, bridge: BridgeDep) -> Any:
     online = False
     mock = False
     health: dict[str, Any] = {}
@@ -534,12 +550,19 @@ async def system_status_partial(request: Request, bridge: BridgeDep) -> Any:
         mock = bool(health.get("mock"))
     except Exception:
         health = {}
+    try:
+        await db.execute(text("SELECT 1"))
+        database_ok = True
+    except Exception:
+        database_ok = False
     return render_partial(
         request,
         "partials/system_status.html",
+        database_ok=database_ok,
         bridge_online=online,
         bridge_health=health,
         bridge_mock=mock,
+        overall_ok=database_ok and online,
     )
 
 
@@ -608,20 +631,61 @@ async def revoke_key(
     return _redirect("/keys")
 
 
+async def _mcp_context(request: Request, db: AsyncSession, **extra: Any) -> dict[str, Any]:
+    """Shared context for every MCP page render, including error re-renders."""
+
+    from app.routers.mcp_public import ENDPOINTS
+
+    base_url = get_project_base_url(request)
+    integrations = {r["key"]: r for r in [integration_public(row) for row in await list_integrations(db)]}
+    permissions = await list_tool_permissions(db)
+    endpoints = []
+    for path, endpoint in ENDPOINTS.items():
+        if path == "/MCP":
+            continue
+        item = integrations.get(endpoint.integration_key, {})
+        endpoints.append(
+            {
+                "path": path,
+                "url": f"{base_url}{path}",
+                "integration": endpoint.integration_key,
+                "name": item.get("name", endpoint.integration_key),
+                "enabled": bool(item.get("enabled")),
+                "configured": bool(item.get("configured")),
+                "tools": item.get("tools", []),
+            }
+        )
+    context: dict[str, Any] = {
+        "base_url": base_url,
+        "universal_url": f"{base_url}/MCP",
+        "keys": [row for row in await _key_rows(db, base_url) if row["status"] == "active"],
+        "key_expiry_options": EXPIRY_OPTIONS,
+        "scope_options": SCOPE_OPTIONS,
+        "endpoints": endpoints,
+        "integration_tools": [
+            {
+                "integration": key,
+                "name": integrations.get(key, {}).get("name", key),
+                "tools": [
+                    {"name": tool.get("name"), "enabled": tools.get(tool.get("name"), True)}
+                    for tool in integrations.get(key, {}).get("tools", [])
+                    if tool.get("name")
+                ],
+            }
+            for key, tools in permissions.items()
+            if integrations.get(key, {}).get("tools")
+        ],
+        "generated_url": None,
+        "new_key": None,
+        "current_page": "mcp",
+    }
+    context.update(extra)
+    return context
+
+
 @router.get("/mcp")
 async def mcp_page(request: Request, db: DbDep) -> Any:
-    base_url = get_project_base_url(request)
-    return render(
-        request,
-        "mcp.html",
-        base_url=base_url,
-        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
-        key_expiry_options=EXPIRY_OPTIONS,
-        scope_options=SCOPE_OPTIONS,
-        generated_url=None,
-        new_key=None,
-        current_page="mcp",
-    )
+    return render(request, "mcp.html", **(await _mcp_context(request, db)))
 
 
 @router.post("/dashboard/mcp/create")
@@ -645,19 +709,20 @@ async def create_mcp_key(
     return render(
         request,
         "mcp.html",
-        base_url=base_url,
-        keys=[row for row in rows if row["status"] == "active"],
-        key_expiry_options=EXPIRY_OPTIONS,
-        scope_options=SCOPE_OPTIONS,
-        generated_url=build_mcp_url(base_url, raw),
-        new_key={
-            "record": record,
-            "raw": raw,
-            "mcp_url": build_mcp_url(base_url, raw),
-            "scopes": (created_row or {}).get("scopes", ["*"]),
-            "scope_labels": (created_row or {}).get("scope_labels", ["Full access"]),
-        },
-        current_page="mcp",
+        **(
+            await _mcp_context(
+                request,
+                db,
+                generated_url=build_mcp_url(base_url, raw),
+                new_key={
+                    "record": record,
+                    "raw": raw,
+                    "mcp_url": build_mcp_url(base_url, raw),
+                    "scopes": (created_row or {}).get("scopes", ["*"]),
+                    "scope_labels": (created_row or {}).get("scope_labels", ["Full access"]),
+                },
+            )
+        ),
     )
 
 
@@ -681,13 +746,7 @@ async def resolve_mcp_token(
     return render(
         request,
         "mcp.html",
-        base_url=base_url,
-        keys=[row for row in await _key_rows(db, base_url) if row["status"] == "active"],
-        key_expiry_options=EXPIRY_OPTIONS,
-        scope_options=SCOPE_OPTIONS,
-        generated_url=build_mcp_url(base_url, raw),
-        new_key=None,
-        current_page="mcp",
+        **(await _mcp_context(request, db, generated_url=build_mcp_url(base_url, raw))),
     )
 
 

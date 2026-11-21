@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Universal API · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/integrations">Integrations</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Universal API</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Integrations</p>
+    <h1>Universal API</h1>
+    <p class="page-subtitle">Call named HTTP endpoints through the server-side bridge. Authentication headers and provider credentials stay in the encrypted integration config.</p>
+  </div>
+  <div class="action-row">
+    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure integration</a>{% endif %}
+    <a class="btn" href="/mcp">{{ icon('activity') }} MCP endpoints</a>
+  </div>
+</header>
+
+<section class="card" aria-labelledby="named-endpoints-title">
+  <div class="card-head"><div><h2 id="named-endpoints-title">Named endpoints</h2><p class="muted">{% if base_url %}Base URL: <code>{{ base_url }}</code>{% else %}No base URL is configured.{% endif %}</p></div><span class="tier-label">Basic</span></div>
+  <div class="toolbar" data-search-scope>
+    <label class="search-field">
+      <span class="sr-only">Search endpoints</span>
+      {{ icon('search') }}
+      <input class="input" type="search" data-search placeholder="Search endpoints…">
+    </label>
+  </div>
+  {% if endpoints %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <caption class="sr-only">Configured named endpoints</caption>
+      <thead><tr><th scope="col">Name</th><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Description</th></tr></thead>
+      <tbody>
+        {% for endpoint in endpoints %}
+        <tr data-search-row data-search-text="{{ endpoint.name }} {{ endpoint.path }} {{ endpoint.description }}">
+          <td data-label="Name"><code>{{ endpoint.name }}</code></td>
+          <td data-label="Method">{{ endpoint.method or 'GET' }}</td>
+          <td data-label="Path"><code>{{ endpoint.path or '—' }}</code></td>
+          <td data-label="Description">{{ endpoint.description or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="search-empty" data-search-empty hidden>No endpoints match your search.</p>
+  {% else %}
+  <div class="empty">{{ icon('list') }}<strong>No named endpoints</strong><p>Configure endpoints in the Universal API integration to call them by name.</p></div>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="api-call-title">
+  <div class="card-head"><div><h2 id="api-call-title">Make a call</h2><p class="muted">Use a named endpoint or provide a method and path explicitly. Query, headers and body must be valid JSON.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <form class="stack" data-async data-async-target="#api-call-result" data-success="API call completed." action="/ui/universal-api/call">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid two">
+      <div class="field">
+        <label for="api-endpoint">Named endpoint</label>
+        <select class="input" id="api-endpoint" name="endpoint_name">
+          <option value="">Custom request</option>
+          {% for endpoint in endpoints %}<option value="{{ endpoint.name }}">{{ endpoint.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field"><label for="api-method">Method</label><select class="input" id="api-method" name="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></div>
+      <div class="field"><label for="api-path">Path</label><input class="input mono" id="api-path" name="path" placeholder="/v1/resource"></div>
+      <div class="field"><label for="api-query">Query (JSON object)</label><input class="input mono" id="api-query" name="raw-json:query" placeholder='{"page":1}'></div>
+    </div>
+    <div class="field"><label for="api-headers">Extra headers (JSON object)</label><input class="input mono" id="api-headers" name="raw-json:headers" placeholder='{"X-Request-Id":"ui"}'></div>
+    <div class="field"><label for="api-body">Body (JSON)</label><textarea class="input mono" id="api-body" name="raw-json:body" rows="3" placeholder='{"key":"value"}'></textarea></div>
+    <button type="submit" class="btn btn-primary">{{ icon('play') }} Call endpoint</button>
+  </form>
+  <div id="api-call-result" data-action-result aria-live="polite"></div>
+</section>
+
+<section class="card" aria-labelledby="api-health-title">
+  <div class="card-head"><div><h2 id="api-health-title">Health check</h2><p class="muted">Performs a real configured call and records the result on the integration.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  <form class="stack" data-async data-async-target="#api-health-result" data-success="Health check completed." action="/ui/universal-api/health">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="form-grid two">
+      <div class="field"><label for="health-endpoint">Named health endpoint</label><select class="input" id="health-endpoint" name="endpoint_name"><option value="">Use default GET /health</option>{% for endpoint in endpoints %}<option value="{{ endpoint.name }}">{{ endpoint.name }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="health-path">Path override</label><input class="input mono" id="health-path" name="path" placeholder="/health"></div>
+    </div>
+    <button type="submit" class="btn">{{ icon('refresh') }} Run health check</button>
+  </form>
+  <div id="api-health-result" data-action-result aria-live="polite"></div>
+</section>
+
+<section class="card" aria-labelledby="api-permissions-title">
+  <div class="card-head"><div><h2 id="api-permissions-title">Tool permissions</h2><p class="muted">These flags also gate MCP and agent access.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  <div class="list">
+    {% for tool, enabled in permissions.items() %}
+    <div class="tool-row">
+      <div class="tool-copy"><strong><code>{{ tool }}</code></strong></div>
+      <button type="button" class="switch {% if enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}" aria-label="{{ tool }} {{ 'enabled' if enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"universal_api","tool":tool,"enabled": not enabled}|tojson }}' data-success="Permission updated."></button>
+    </div>
+    {% else %}
+    <div class="empty"><strong>No explicit tool permissions</strong><p>All Universal API tools currently use their default state.</p></div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

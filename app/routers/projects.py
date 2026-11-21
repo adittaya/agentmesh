@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.exceptions import AppError
-from app.project_context import DEFAULT_PROJECT_ID, get_project_id
+from app.project_context import DEFAULT_PROJECT_ID
 from app.security import require_site_auth, validate_csrf
 from app.services.projects import (
     create_project,
@@ -87,7 +87,11 @@ async def select_project(
     project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    request.session["project_id"] = get_project_id(db)
+    available = {item.id for item in await list_projects(db)}
+    if project_id not in available:
+        flash(request, "That project is no longer available.", "error")
+        return RedirectResponse("/projects", status_code=303)
+    request.session["project_id"] = project_id
     flash(request, "Active project switched.")
     return RedirectResponse("/projects", status_code=303)
 

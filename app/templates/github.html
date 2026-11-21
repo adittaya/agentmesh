@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}GitHub controls · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/integrations">Integrations</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">GitHub</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Integrations</p>
+    <h1>GitHub controls</h1>
+    <p class="page-subtitle">Search and manage all {{ tool_count }} real GitHub controls. Permissions here are the same gates used by agents, MCP and the public API.</p>
+  </div>
+  <div class="action-row">
+    <a class="btn" href="/connections">{{ icon('users') }} Accounts</a>
+    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure GitHub</a>{% endif %}
+  </div>
+</header>
+
+<section class="card" aria-labelledby="github-invoker-title">
+  <div class="card-head"><div><h2 id="github-invoker-title">Call a control</h2><p class="muted">Arguments are passed unchanged to the existing GitHub tool dispatcher. Secrets stay on the server.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <form class="stack" data-async data-async-target="#github-result" data-success="GitHub control finished." action="/ui/github/call">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="github-tool">Tool</label>
+      <select class="input" id="github-tool" name="tool" required>
+        {% for group in groups %}{% for tool in group.tools %}<option value="{{ tool.name }}">{{ tool.name }} — {{ group.label }}</option>{% endfor %}{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="github-args">Arguments (JSON object)</label>
+      <textarea class="input mono" id="github-args" name="raw-json:arguments" rows="4" placeholder='{"owner":"octocat","repo":"Hello-World"}'></textarea>
+    </div>
+    <div class="field">
+      <label for="github-account">Connected account <span class="muted">(optional)</span></label>
+      <select class="input" id="github-account" name="json:arguments.account_id">
+        <option value="">Active account</option>
+        {% for connection in connections %}{% if connection.provider == 'github' %}<option value="{{ connection.id }}">{{ connection.label or connection.id }}</option>{% endif %}{% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn-primary">{{ icon('play') }} Run control</button>
+  </form>
+  <div id="github-result" data-action-result aria-live="polite"></div>
+</section>
+
+<section class="card" data-search-scope aria-labelledby="github-catalog-title">
+  <div class="card-head"><div><h2 id="github-catalog-title">Control catalog</h2><p class="muted">Toggle a control to allow or block it for this project. Search by name or description.</p></div><span class="tier-label">Basic</span></div>
+  <div class="toolbar">
+    <label class="search-field">
+      <span class="sr-only">Search GitHub controls</span>
+      {{ icon('search') }}
+      <input class="input" type="search" data-search placeholder="Search tools…">
+    </label>
+    <div class="filters" aria-label="Filter by category">
+      <button type="button" class="filter-chip" data-filter="context" aria-pressed="false">Context</button>
+      <button type="button" class="filter-chip" data-filter="actions" aria-pressed="false">Actions</button>
+      <button type="button" class="filter-chip" data-filter="files_and_packages" aria-pressed="false">Files &amp; packages</button>
+      <button type="button" class="filter-chip" data-filter="legacy" aria-pressed="false">Legacy</button>
+    </div>
+  </div>
+  {% for group in groups %}
+  <details class="disclosure" {% if loop.first %}open{% endif %}>
+    <summary>{{ group.label }} <span class="badge">{{ group.tools|length }}</span></summary>
+    <div class="disclosure-body">
+      {% for tool in group.tools %}
+      <article class="tool-row" data-search-row data-category="{{ group.key }}" data-search-text="{{ tool.name }} {{ tool.description }} {{ group.label }}">
+        <div class="tool-copy">
+          <strong><code>{{ tool.name }}</code></strong>
+          <p>{{ tool.description }}</p>
+        </div>
+        <div class="tool-controls">
+          <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"github_mcp","tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
+          <button type="button" class="btn btn-sm btn-ghost" data-copy="{{ tool.name }}">Copy name</button>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </details>
+  {% endfor %}
+  <p class="search-empty" data-search-empty hidden>No controls match your search.</p>
+</section>
+{% endblock %}
