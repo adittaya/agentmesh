@@ -1,22 +1,22 @@
 :root {
   color-scheme: light;
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --bg: #f5f6f2;
+  --bg: #f5f3ec;
   --surface: #ffffff;
-  --surface-2: #eef1ec;
-  --surface-3: #e1e6df;
-  --line: #d5dcd3;
-  --line-soft: rgba(16, 32, 30, 0.08);
-  --text: #14201c;
-  --muted: #52625b;
-  --faint: #5e7069;
+  --surface-2: #eeece4;
+  --surface-3: #e2dfd4;
+  --line: #d8d5c9;
+  --line-soft: rgba(26, 26, 22, 0.08);
+  --text: #1a1a16;
+  --muted: #5f6157;
+  --faint: #6b6e62;
   --accent: #0e7068;
   --accent-strong: #0a5d56;
   --accent-ink: #ffffff;
   --accent-soft: #e4f2ee;
   --accent-border: #a9d4cb;
   --focus-ring: rgba(14, 112, 104, 0.20);
-  --border-strong: #9aaea5;
+  --border-strong: #9c9c8f;
   --success: #177a4b;
   --success-soft: #e6f5ec;
   --success-border: #a8dcc0;
@@ -29,8 +29,8 @@
   --danger-border: #f5c7cd;
   --input-bg: #ffffff;
   --surface-translucent: rgba(255, 255, 255, 0.84);
-  --radius: 14px;
-  --radius-control: 10px;
+  --radius: 18px;
+  --radius-control: 12px;
   --nav-height: 64px;
   --control-h: 44px;
   --field-h: 48px;
@@ -46,8 +46,8 @@
   --glass: rgba(255, 255, 255, 0.84);
   --glass-strong: rgba(255, 255, 255, 0.94);
   --glass-border: rgba(255, 255, 255, 0.85);
-  --shadow: 0 1px 2px rgba(16, 32, 30, 0.05), 0 12px 32px -20px rgba(16, 32, 30, 0.28);
-  --shadow-lg: 0 24px 64px -24px rgba(16, 32, 30, 0.35);
+  --shadow: 0 1px 2px rgba(26, 26, 22, 0.05), 0 12px 32px -20px rgba(26, 26, 22, 0.28);
+  --shadow-lg: 0 24px 64px -24px rgba(26, 26, 22, 0.35);
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
   --dur-fast: 120ms;
@@ -57,22 +57,22 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #090e12;
-  --surface: #101820;
-  --surface-2: #17222a;
-  --surface-3: #213039;
-  --line: #253440;
-  --line-soft: rgba(174, 214, 208, 0.07);
-  --text: #edf3f0;
-  --muted: #a2b4b4;
-  --faint: #8ca0a0;
+  --bg: #0b0b0a;
+  --surface: #171715;
+  --surface-2: #22221e;
+  --surface-3: #2e2e28;
+  --line: #33332d;
+  --line-soft: rgba(238, 234, 225, 0.07);
+  --text: #eeeae1;
+  --muted: #b8b3a7;
+  --faint: #9a978c;
   --accent: #5fc2b5;
   --accent-strong: #4bb0a3;
   --accent-ink: #06221f;
   --accent-soft: rgba(95, 194, 181, 0.10);
   --accent-border: rgba(95, 194, 181, 0.28);
   --focus-ring: rgba(95, 194, 181, 0.24);
-  --border-strong: #7f9799;
+  --border-strong: #8f9b8e;
   --success: #4fb57a;
   --success-soft: rgba(79, 181, 122, 0.12);
   --success-border: rgba(79, 181, 122, 0.32);
@@ -83,18 +83,18 @@
   --danger-soft: rgba(232, 121, 127, 0.12);
   --danger-soft-strong: rgba(232, 121, 127, 0.2);
   --danger-border: rgba(232, 121, 127, 0.34);
-  --input-bg: #0b1319;
-  --surface-translucent: rgba(11, 19, 25, 0.78);
-  --radius: 14px;
-  --radius-control: 10px;
+  --input-bg: #111110;
+  --surface-translucent: rgba(11, 11, 10, 0.78);
+  --radius: 18px;
+  --radius-control: 12px;
   --nav-height: 64px;
   --control-h: 44px;
   --field-h: 48px;
   --btn-h: 48px;
   --space: 4px;
-  --glass: rgba(9, 14, 18, 0.86);
-  --glass-strong: rgba(9, 14, 18, 0.95);
-  --glass-border: rgba(174, 214, 208, 0.10);
+  --glass: rgba(11, 11, 10, 0.86);
+  --glass-strong: rgba(11, 11, 10, 0.95);
+  --glass-border: rgba(238, 234, 225, 0.10);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 36px -20px rgba(0, 0, 0, 0.85);
   --shadow-lg: 0 28px 70px -24px rgba(0, 0, 0, 0.9);
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -107,22 +107,22 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #090e12;
-    --surface: #101820;
-    --surface-2: #17222a;
-    --surface-3: #213039;
-    --line: #253440;
-    --line-soft: rgba(174, 214, 208, 0.07);
-    --text: #edf3f0;
-    --muted: #a2b4b4;
-    --faint: #8ca0a0;
+    --bg: #0b0b0a;
+    --surface: #171715;
+    --surface-2: #22221e;
+    --surface-3: #2e2e28;
+    --line: #33332d;
+    --line-soft: rgba(238, 234, 225, 0.07);
+    --text: #eeeae1;
+    --muted: #b8b3a7;
+    --faint: #9a978c;
     --accent: #5fc2b5;
     --accent-strong: #4bb0a3;
     --accent-ink: #06221f;
     --accent-soft: rgba(95, 194, 181, 0.10);
     --accent-border: rgba(95, 194, 181, 0.28);
     --focus-ring: rgba(95, 194, 181, 0.24);
-    --border-strong: #7f9799;
+    --border-strong: #8f9b8e;
     --success: #4fb57a;
     --success-soft: rgba(79, 181, 122, 0.12);
     --success-border: rgba(79, 181, 122, 0.32);
@@ -133,18 +133,18 @@
     --danger-soft: rgba(232, 121, 127, 0.12);
     --danger-soft-strong: rgba(232, 121, 127, 0.2);
     --danger-border: rgba(232, 121, 127, 0.34);
-    --input-bg: #0b1319;
-    --surface-translucent: rgba(11, 19, 25, 0.78);
-    --radius: 14px;
-    --radius-control: 10px;
+    --input-bg: #111110;
+    --surface-translucent: rgba(11, 11, 10, 0.78);
+    --radius: 18px;
+    --radius-control: 12px;
     --nav-height: 64px;
     --control-h: 44px;
     --field-h: 48px;
     --btn-h: 48px;
     --space: 4px;
-    --glass: rgba(9, 14, 18, 0.86);
-    --glass-strong: rgba(9, 14, 18, 0.95);
-    --glass-border: rgba(174, 214, 208, 0.10);
+    --glass: rgba(11, 11, 10, 0.86);
+    --glass-strong: rgba(11, 11, 10, 0.95);
+    --glass-border: rgba(238, 234, 225, 0.10);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 36px -20px rgba(0, 0, 0, 0.85);
     --shadow-lg: 0 28px 70px -24px rgba(0, 0, 0, 0.9);
     --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -3954,7 +3954,7 @@ body.sheet-open .bottom-nav > .more-sheet > .more-panel {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   Tidal Ink — the consolidated visual system
+   Warm Tidal Ink — the consolidated visual system
    This is the last cascade layer: it deliberately wins over older component
    rules so every surface, label and control speaks with one voice.
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -3980,7 +3980,7 @@ body {
 
 .brand-mark {
   border-color: transparent;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--accent);
   color: var(--accent-ink);
   box-shadow: 0 6px 16px -10px var(--accent);
@@ -3993,7 +3993,7 @@ body {
 
 .project-chip {
   border-color: var(--line);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface-2);
   color: var(--text);
   font-size: 0.8125rem;
@@ -4067,7 +4067,7 @@ textarea.input,
 .filter-chip,
 .notice,
 .empty {
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 .btn {
@@ -4102,22 +4102,22 @@ textarea.input,
 .panel,
 .empty {
   border-color: var(--line);
-  border-radius: 14px;
+  border-radius: 18px;
   box-shadow: 0 1px 0 var(--line-soft);
 }
 
 .card-head,
 .card-body,
 .list-item {
-  padding: 14px 16px;
+  padding: 16px 18px;
 }
 
 .file-drop {
-  min-height: 124px;
+  min-height: 132px;
   border: 1px dashed var(--accent-border);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--accent-soft);
-  padding: 18px;
+  padding: 20px;
 }
 
 .file-drop strong {
@@ -4140,41 +4140,56 @@ textarea.input,
 /* Attention --------------------------------------------------------------- */
 .attention-card,
 :root[data-theme="dark"] .attention-card {
-  border-color: var(--line-soft);
-  border-left: 3px solid var(--danger);
-  border-radius: 14px;
+  margin-top: 18px;
+  padding: 18px;
+  border-color: var(--line);
+  border-left: 4px solid var(--danger);
+  border-radius: 18px;
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: var(--shadow);
 }
 
 .attention-icon {
-  border-radius: 9px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   background: var(--danger-soft);
 }
 
+.attention-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+
 .attention-title {
-  font-size: 1rem;
+  font-size: 1.125rem;
 }
 
 /* Metrics ----------------------------------------------------------------- */
 .metric-grid {
-  gap: 10px;
+  gap: 12px;
+  margin-top: 18px;
 }
 
 .metric-card {
-  min-height: 128px;
-  gap: 6px;
-  padding: 14px;
+  min-height: 142px;
+  gap: 8px;
+  padding: 16px;
 }
 
 .metric-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+
+.metric-icon .icon {
+  width: 20px;
+  height: 20px;
 }
 
 .metric-value {
-  font-size: 1.75rem;
+  font-size: 2.25rem;
 }
 
 .metric-link {
@@ -4233,16 +4248,16 @@ textarea.input,
 /* Tab bar ----------------------------------------------------------------- */
 .bottom-nav {
   border-color: var(--line-soft);
-  border-radius: 16px;
+  border-radius: 20px;
   background: var(--glass-strong);
   box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-border);
 }
 
 .bottom-nav > a,
 .bottom-nav > details > summary {
-  min-height: 50px;
+  min-height: 52px;
   padding: 4px 2px;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .bottom-nav > a > span,
@@ -4278,7 +4293,7 @@ textarea.input,
 }
 
 .sheet-heading h2 {
-  font-size: 1.5rem;
+  font-size: 1.75rem;
 }
 
 .sheet-eyebrow {
@@ -4286,7 +4301,7 @@ textarea.input,
 }
 
 .more-section {
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 
 .more-section-head {
@@ -4299,14 +4314,14 @@ textarea.input,
 
 .more-sheet .more-nav-item {
   display: flex;
-  min-height: 66px;
+  min-height: 72px;
   flex-direction: row;
-  margin-bottom: 6px;
-  padding: 10px 12px;
-  gap: 12px;
+  margin-bottom: 8px;
+  padding: 12px 14px;
+  gap: 14px;
   align-items: center;
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
   background: var(--surface);
   box-shadow: 0 1px 0 var(--line-soft);
 }
@@ -4319,11 +4334,11 @@ textarea.input,
 
 .more-sheet .more-nav-icon {
   display: grid;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   flex: 0 0 auto;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface-2);
   color: var(--accent);
 }

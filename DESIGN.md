@@ -1,14 +1,14 @@
-# Design System: AgentMesh — "Tidal Ink"
+# Design System: AgentMesh — "Warm Tidal Ink"
 
 `DESIGN.md` is the single source of truth for the AgentMesh control plane UI. The live app (`app/static/css/app.css`), the Jinja templates and the linked design artifacts follow this system.
 
-**Direction:** a dark-first operator surface that feels like a precision instrument, not a marketing page or a 2018 admin template. Deep ink navy, layered surfaces, one muted sea-glass accent, tight type, quiet status chips, and an 8px rhythm. Light mode is a warm paper counterpart, not a separate brand.
+**Direction:** a dark-first operator surface that feels like a precision instrument, not a marketing page or a 2018 admin template. Warm near-black ink and paper neutrals, layered surfaces, one muted sea-glass accent, large display metrics, soft radii, tight type, quiet status chips, and an 8px rhythm. Light mode is a warm paper counterpart, not a separate brand. The scale and polish borrow from Nixtio's clean dashboard work; no sample data, photos or copy were copied.
 
 The management information order stays attention-first: **what needs action → health/status with freshness → live work with failure reasons → next-step guidance → shortcuts → reference data**. Every problem card offers its next action where it is seen; no operator transcribes an ID or token between pages.
 
 ## 1. Visual Theme & Atmosphere
 
-A **layered ink workspace**: a near-black blue canvas, raised graphite-blue planes, hairline borders, and a single desaturated teal accent. Depth comes from surface layering, one soft contact line and a very subtle top ambient wash — never from stacked glows, gradients or colorful icon tiles. The mood is **calm, engineered, dependable**.
+A **layered ink workspace**: a warm near-black canvas, raised charcoal planes, hairline borders, and a single desaturated sea-glass teal accent. Depth comes from surface layering, soft contact shadows and a very subtle top ambient wash — never from stacked glows, gradients or colorful icon tiles. The mood is **calm, engineered, dependable**.
 
 Apple's foundations still govern decisions: purpose, agency, responsibility, familiarity, flexibility, simplicity (not minimalism), craft, delight. Delight is a by-product of the other seven, never confetti added on top.
 
@@ -22,15 +22,15 @@ Ramps were generated in OKLCH and converted to hex. Contrast below was measured 
 
 | Role | Token | Value | Measured contrast |
 |---|---|---|---|
-| Canvas | `--bg` | `#f5f6f2` | text on canvas **15.44:1** |
-| Surface | `--surface` | `#ffffff` | text on surface **16.76:1** |
-| Surface 2 | `--surface-2` | `#eef1ec` | muted on surface **6.45:1** |
-| Surface 3 | `--surface-3` | `#e1e6df` | — |
-| Line | `--line` | `#d5dcd3` | structural hairline |
-| Whisper line | `--line-soft` | `rgba(16,32,30,0.08)` | internal divider |
-| Text | `--text` | `#14201c` | — |
-| Quiet | `--muted` | `#52625b` | on surface **6.45:1** |
-| Faint | `--faint` | `#5e7069` | on surface **5.25:1** |
+| Canvas | `--bg` | `#f5f3ec` | text on canvas **15.72:1** |
+| Surface | `--surface` | `#ffffff` | text on surface **17.45:1** |
+| Surface 2 | `--surface-2` | `#eeece4` | muted on surface 2 **5.32:1** |
+| Surface 3 | `--surface-3` | `#e2dfd4` | — |
+| Line | `--line` | `#d8d5c9` | structural hairline |
+| Whisper line | `--line-soft` | `rgba(26,26,22,0.08)` | internal divider |
+| Text | `--text` | `#1a1a16` | — |
+| Quiet | `--muted` | `#5f6157` | on surface **6.30:1** |
+| Faint | `--faint` | `#6b6e62` | on surface **5.21:1** |
 | Accent (sea-glass) | `--accent` | `#0e7068` | white on accent **5.94:1** |
 | Accent hover | `--accent-strong` | `#0a5d56` | — |
 | Accent ink | `--accent-ink` | `#ffffff` | — |
@@ -46,23 +46,23 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 
 | Role | Token | Value | Measured contrast |
 |---|---|---|---|
-| Canvas | `--bg` | `#090e12` | text on canvas **17.25:1** |
-| Surface | `--surface` | `#101820` | text on surface **15.92:1** |
-| Surface 2 | `--surface-2` | `#17222a` | muted on surface **8.29:1** |
-| Surface 3 | `--surface-3` | `#213039` | — |
-| Line | `--line` | `#253440` | structural hairline |
-| Whisper line | `--line-soft` | `rgba(174,214,208,0.07)` | internal divider |
-| Text | `--text` | `#edf3f0` | — |
-| Quiet | `--muted` | `#a2b4b4` | on surface **8.29:1** |
-| Faint | `--faint` | `#8ca0a0` | on surface **6.52:1** |
-| Accent | `--accent` | `#5fc2b5` | on surface **8.41:1** |
+| Canvas | `--bg` | `#0b0b0a` | text on canvas **16.40:1** |
+| Surface | `--surface` | `#171715` | text on surface **14.95:1** |
+| Surface 2 | `--surface-2` | `#22221e` | muted on surface 2 **7.63:1** |
+| Surface 3 | `--surface-3` | `#2e2e28` | — |
+| Line | `--line` | `#33332d` | structural hairline |
+| Whisper line | `--line-soft` | `rgba(238,234,225,0.07)` | internal divider |
+| Text | `--text` | `#eeeae1` | — |
+| Quiet | `--muted` | `#b8b3a7` | on surface **8.59:1** |
+| Faint | `--faint` | `#9a978c` | on surface **6.14:1** |
+| Accent | `--accent` | `#5fc2b5` | on surface **8.44:1** |
 | Accent hover | `--accent-strong` | `#4bb0a3` | — |
 | Accent ink | `--accent-ink` | `#06221f` | on accent **7.86:1** |
 | Accent soft | `--accent-soft` | `rgba(95,194,181,0.10)` | — |
 | Accent border | `--accent-border` | `rgba(95,194,181,0.28)` | — |
-| Success | `--success` | `#4fb57a` | on surface **7.01:1** |
-| Warning | `--warning` | `#e2b45c` | on surface **9.30:1** |
-| Danger | `--danger` | `#e8797f` | on surface **6.37:1** |
+| Success | `--success` | `#4fb57a` | on surface **7.03:1** |
+| Warning | `--warning` | `#e2b45c` | on surface **9.33:1** |
+| Danger | `--danger` | `#e8797f` | on surface **6.39:1** |
 
 **Rules:** sea-glass marks the single primary action, active navigation, focus and links. Status colors carry meaning only (green healthy, amber idle/degraded, red error/offline) and always pair with a label and a dot. Status chips use a neutral surface with semantic text, never a loud filled badge. One accent hue only; anything within 15° reads as the same color. Never use a token outside its role. Text on alpha surfaces must be measured on the rendered result.
 
@@ -88,14 +88,14 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 
 ## 5. Components (visual contract)
 
-- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `10px` radius. Primary = sea-glass fill + dark ink; secondary/ghost = surface fill + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
-- **Cards** (`.card`, `.metric-card`, `.item-card`): grouped-list surfaces, `14px` radius, visible hairline border, one soft contact line. Head `14px 16px`; body `16px`; rows separated by inset whisper dividers.
+- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius. Primary = sea-glass fill + dark ink; secondary/ghost = surface fill + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
+- **Cards** (`.card`, `.metric-card`, `.item-card`): grouped-list surfaces, `18px` radius, visible hairline border, one soft contact shadow. Head `16px 18px`; body `18px`; rows separated by inset whisper dividers.
 - **Top bar**: sticky `56px` glass bar on phones, `64px` on desktop. Brand mark is a filled accent squircle; project switcher is a full-width neutral pill on phones; theme and account controls are equal square icon buttons.
 - **Navigation**: desktop links plus More; phone tab bar is a floating six-segment glass bar — **Overview, Agents, Tasks, Connect, Files, More** — with one accent-tinted active segment. Tab labels are scoped to the bar so they can never leak into the More page. More opens a full-screen page grouped into Workspace, Agent & API and Settings.
-- **Inputs** (`.input`, `.select`, `textarea.input`): `48px`, `10px` radius, surface fill, line border; focus swaps to accent border + `3px` focus ring. Placeholder faint. Checkbox rows `44px`.
+- **Inputs** (`.input`, `.select`, `textarea.input`): `48px`, `12px` radius, surface fill, line border; focus swaps to accent border + `3px` focus ring. Placeholder faint. Checkbox rows `44px`.
 - **Badges & status**: `999px` pills, sentence case. Neutral fill and border with a semantic dot + text; success green, idle/degraded amber, error/offline red. No filled amber blocks competing with the primary action.
-- **Auth card**: `460px` max, `14px` radius, generous padding, full-width primary button, inline semantic alerts, accessible password toggles.
-- **Quick tiles / stats**: `76px` min-height tiles, `14px` radius, icon + two-line label. Metrics share one height and internal rhythm: icon + label, large tabular value, one line of context, explicit destination.
+- **Auth card**: `460px` max, `18px` radius, generous padding, full-width primary button, inline semantic alerts, accessible password toggles.
+- **Quick tiles / stats**: `76px` min-height tiles, `18px` radius, icon + two-line label. The attention card is the single hero with a `1.125rem` title and a `4px` danger rail; the four metric cards are equal `142px` links with `40px` icon tiles and a `2.25rem` tabular value, one line of context, explicit destination.
 - **Toasts**: one system. Material card with semantic leading edge, `role="alert"` for errors, `role="status"` otherwise, safe-area offset.
 - **Live regions**: polling preserves focus, shows "Updated HH:MM:SS", marks `aria-busy`, backs off on failure; failed tasks show the reason inline.
 - **Approval gates**: explicit gate card with a copyable token; irreversible actions use a named dialog with a focus trap and safe-area padding.
@@ -104,7 +104,7 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 
 - Desktop content capped at `1040px`, centered, `30px 24px 40px`; canvas extends to `1280px`.
 - Two-column metric/quick grids at every phone width (including 320px), four on desktop; form grids two-up at `≥760px`. Tables become labelled cards below `700px`.
-- Spacing: `4px/8px` baseline; `12–20px` between cards, `14–16px` card padding, `20px` page-head margin, `12px` form gap.
+- Spacing: `4px/8px` baseline; `12–24px` between cards, `16–18px` card padding, `20px` page-head margin, `12px` form gap.
 - Structural breakpoints: `760px` (nav), `700px` (tables), `359px` (extra-narrow guards) only. Every interactive control ≥`44px`; safe-area insets on every fixed or modal surface.
 - Long tool names wrap. **No horizontal page scroll at any width**; the project menu is viewport-anchored. Content has `108px + safe-area` bottom padding so the floating tab bar never permanently covers data.
 
@@ -119,7 +119,7 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 ## 8. Implementation Notes
 
 - All visual values are CSS custom properties in `:root`; dark values apply via `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark)` when no explicit choice is stored.
-- The final `Tidal Ink` cascade block is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
+- The final `Warm Tidal Ink` cascade block is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
 - The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; clearing it returns to OS preference.
 - Never introduce raw hex/rgba literals in templates or component CSS — add a role token instead. Keep `DESIGN.md` in sync with the app.
 
@@ -140,20 +140,20 @@ Problems use one compact **attention card**: `Action required`, issue count, a s
 
 Summary tiles are **metric cards**, not number containers: each is a link with an icon, label, large tabular value, one line of real context and an explicit destination. All four share one height and the same internal rhythm.
 
-Spacing follows an 8px rhythm with 14–16px card padding, 44–48px touch targets, 14px page gutters and `108px + safe-area` bottom padding so the floating tab bar never covers content. Headers collapse to a 56px glass bar on phones. Secondary text uses measured AA contrast. The same components and IA are available on desktop; only the density changes. Anchor offsets include `env(safe-area-inset-top)` so deep links never land under the notched header.
+Spacing follows an 8px rhythm with 16–18px card padding, 44–48px touch targets, 14px page gutters and `108px + safe-area` bottom padding so the floating tab bar never covers content. Headers collapse to a 56px glass bar on phones. Secondary text uses measured AA contrast. The same components and IA are available on desktop; only the density changes. Anchor offsets include `env(safe-area-inset-top)` so deep links never land under the notched header.
 
 ## 10. Dark palette contract
 
-The dark theme is the primary developer-dashboard identity. Its role tokens are aligned to the Tidal Ink palette so every surface is predictable:
+The dark theme is the primary developer-dashboard identity. Its role tokens are aligned to the Warm Tidal Ink palette so every surface is predictable:
 
 | Role | Token | Dark value |
 |---|---|---|
-| Canvas | `--bg` | `#090e12` |
-| Card surface | `--surface` | `#101820` |
-| Elevated surface | `--surface-2` | `#17222a` |
-| Border | `--line` | `#253440` |
+| Canvas | `--bg` | `#0b0b0a` |
+| Card surface | `--surface` | `#171715` |
+| Elevated surface | `--surface-2` | `#22221e` |
+| Border | `--line` | `#33332d` |
 | Primary / hover | `--accent` / `--accent-strong` | `#5fc2b5` / `#4bb0a3` |
-| Text primary / secondary | `--text` / `--muted` | `#edf3f0` / `#a2b4b4` |
+| Text primary / secondary | `--text` / `--muted` | `#eeeae1` / `#b8b3a7` |
 | Success / warning / danger | `--success` / `--warning` / `--danger` | `#4fb57a` / `#e2b45c` / `#e8797f` |
 
 Soft variants stay as low-chroma tints of those hues so status colour accents content without flooding it. The attention card uses the neutral card surface with danger reserved for the rail, icon, eyebrow, count, tag and action. Status labels are neutral pills with semantic text and dots, never filled warning blocks. Light mode keeps the warm paper palette and its independently measured contrast pairs.
