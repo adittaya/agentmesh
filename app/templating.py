@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,27 @@ templates.env.globals["current_year"] = datetime.now(timezone.utc).year
 templates.env.globals["environment"] = settings.environment
 templates.env.globals["file_ttl_days"] = settings.file_ttl_days
 templates.env.globals["max_upload_bytes"] = settings.max_upload_bytes
+
+
+def _static_version() -> str:
+    """Content hash for static assets, used as a cache-busting query string.
+
+    The app is fronted by a CDN that caches `/static/*`; a content-derived
+    version guarantees browsers and the edge pick up new CSS/JS after deploy
+    without a manual cache purge.
+    """
+
+    digest = hashlib.sha256()
+    for relative in ("app/static/css/app.css", "app/static/js/app.js"):
+        path = BASE_DIR / relative
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(relative.encode())
+    return digest.hexdigest()[:10]
+
+
+templates.env.globals["static_version"] = _static_version()
 
 
 def get_base_url(request: Request) -> str:
