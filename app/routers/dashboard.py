@@ -9,14 +9,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import PlainTextResponse, RedirectResponse
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent_prompt import build_agent_prompt
 from app.config import BASE_DIR, settings
 from app.database import get_db
 from app.exceptions import AppError
-from app.models import AgentFile, SandboxProfile, TaskRun, utcnow
+from app.models import AgentFile, ApiKey, ProviderConnection, SandboxProfile, TaskRun, User, utcnow
 from app.project_context import get_project_id
 from app.schemas import MACHINE_TIERS
 from app.security import (
@@ -55,7 +55,7 @@ from app.services.files import (
     store_upload_stream,
 )
 from app.services.integrations import integration_public, list_integrations
-from app.templating import flash, get_project_base_url, render, render_partial
+from app.templating import flash, get_project_base_url, render, render_partial, timeago
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,51 @@ async def _task_sets(db: AsyncSession) -> tuple[list[TaskRun], list[TaskRun]]:
         ).all()
     )
     return active, recent
+
+
+def _setup_checklist(
+    *,
+    project_ready: bool,
+    connection_count: int,
+    active_key_count: int,
+    sandbox_count: int,
+    owner_exists: bool,
+) -> list[dict[str, Any]]:
+    """Day-one setup steps; every completion flag comes from a real record."""
+
+    ready_for_agent = owner_exists and active_key_count > 0 and sandbox_count > 0
+    return [
+        {
+            "label": "Create a project",
+            "href": "/projects",
+            "done": project_ready,
+            "hint": "Projects keep connected accounts, access keys, files and tasks separate.",
+        },
+        {
+            "label": "Connect a provider",
+            "href": "/connections",
+            "done": connection_count > 0,
+            "hint": "Add a Google or GitHub account so your agents have a credential to use.",
+        },
+        {
+            "label": "Create an access key",
+            "href": "/keys",
+            "done": active_key_count > 0,
+            "hint": "An access key creates the capability URL an agent can call.",
+        },
+        {
+            "label": "Add a sandbox profile",
+            "href": "/sandboxes#add-sandbox",
+            "done": sandbox_count > 0,
+            "hint": "A sandbox profile gives your agent somewhere to run.",
+        },
+        {
+            "label": "Open the agent guide",
+            "href": "/agent-guide",
+            "done": ready_for_agent,
+            "hint": "Copy the connection link or the agent prompt once the basics are in place.",
+        },
+    ]
 
 
 def _file_rows(records: list[AgentFile], base_url: str) -> list[dict[str, Any]]:
@@ -189,6 +234,77 @@ async def dashboard(request: Request, db: DbDep) -> Any:
             ).where(AgentFile.project_id == get_project_id(db))
         )
     ).one()
+
+    # Day-one setup state and attention signals. Each value is scoped to the
+    # active project, so switching projects changes both instantly.
+    project_id = get_project_id(db)
+    now_ts = utcnow()
+    owner_exists = bool(await db.scalar(select(func.count(User.id))))
+    connection_count = int(
+        (
+            await db.scalar(
+                select(func.count(ProviderConnection.id)).where(
+                    ProviderConnection.project_id == project_id
+                )
+            )
+        )
+        or 0
+    )
+    connection_issue_count = int(
+        (
+            await db.scalar(
+                select(func.count(ProviderConnection.id)).where(
+                    ProviderConnection.project_id == project_id,
+                    or_(
+                        ProviderConnection.status.in_(["error", "expired", "disconnected"]),
+                        and_(
+                            ProviderConnection.is_enabled.is_(True),
+                            ProviderConnection.expires_at.isnot(None),
+                            ProviderConnection.expires_at <= now_ts,
+                        ),
+                    ),
+                )
+            )
+        )
+        or 0
+    )
+    active_key_count = int(
+        (
+            await db.scalar(
+                select(func.count(ApiKey.id)).where(
+                    ApiKey.project_id == project_id,
+                    ApiKey.revoked_at.is_(None),
+                    or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > now_ts),
+                )
+            )
+        )
+        or 0
+    )
+    failed_task_count = int(
+        (
+            await db.scalar(
+                select(func.count(TaskRun.id)).where(
+                    TaskRun.project_id == project_id,
+                    TaskRun.status.in_(["error", "failed", "interrupted"]),
+                )
+            )
+        )
+        or 0
+    )
+    error_profile_id = next(
+        (profile.id for profile in profiles if profile.status == "error"), None
+    )
+    active_project = getattr(request.state, "project", None)
+    setup_checklist = _setup_checklist(
+        project_ready=bool(
+            active_project is not None
+            and not bool(getattr(active_project, "is_default", True))
+        ),
+        connection_count=connection_count,
+        active_key_count=active_key_count,
+        sandbox_count=len(profiles),
+        owner_exists=owner_exists,
+    )
     try:
         integrations = await list_integrations(db)
         enabled_integrations = sum(1 for item in integrations if item.enabled)
@@ -233,6 +349,11 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         bridge_health=bridge_health,
         bridge_mock=bridge_mock,
         overall_ok=database_ok and bridge_online,
+        setup_checklist=setup_checklist,
+        connection_issue_count=connection_issue_count,
+        failed_task_count=failed_task_count,
+        error_profile_id=error_profile_id,
+        now=timeago(now_ts),
         current_page="dashboard",
     )
 
@@ -563,6 +684,7 @@ async def system_status_partial(request: Request, db: DbDep, bridge: BridgeDep) 
         bridge_health=health,
         bridge_mock=mock,
         overall_ok=database_ok and online,
+        now=timeago(utcnow()),
     )
 
 

@@ -15,7 +15,11 @@
     <h1>Files</h1>
     <p class="page-subtitle">Upload a file in this project and share an expiring download link. Downloads are tracked and retention is enforced by the backend.</p>
   </div>
-  <div class="action-row"><a class="btn" href="/dashboard/files/export">{{ icon('download') }} Export list</a></div>
+  <div class="action-row">
+    {% set file_list_lines = [] %}
+    {% for row in files %}{% set _ = file_list_lines.append(row.record.original_name ~ ' — ' ~ row.download_url) %}{% endfor %}
+    <button type="button" class="btn" data-copy="{{ file_list_lines|join('\n') }}" data-copy-label="File list copied.">{{ icon('copy', 'icon icon-sm') }} Copy list</button>
+  </div>
 </header>
 
 {% if new_file %}
@@ -33,9 +37,9 @@
 <section class="card" aria-labelledby="file-upload-title">
   <div class="card-head"><div><h2 id="file-upload-title">Upload a file</h2><p>Up to {{ max_upload_bytes|filesizeformat }} per file in this project.</p></div><span class="tier-label">Basic</span></div>
   <div class="card-body">
-    <form method="post" action="/dashboard/files/upload" enctype="multipart/form-data" class="stack">
+    <form method="post" action="/dashboard/files/upload" enctype="multipart/form-data" class="stack" data-upload-progress>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label class="file-drop" for="file-input">
+      <label class="file-drop" for="file-input" style="position:relative">
         <input id="file-input" name="file" type="file" required data-file-input>
         {{ icon('cloud-upload', 'icon') }}
         <strong>Choose a file</strong>
@@ -47,6 +51,7 @@
         </select>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('cloud-upload', 'icon icon-sm') }} Upload &amp; get link</button>
+      <p class="hint" data-upload-status hidden>Uploading… keep this page open until the link is ready.</p>
     </form>
   </div>
 </section>

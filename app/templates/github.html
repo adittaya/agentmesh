@@ -17,7 +17,8 @@
   </div>
   <div class="action-row">
     <a class="btn" href="/connections">{{ icon('users') }} Accounts</a>
-    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure GitHub</a>{% endif %}
+    <a class="btn" href="/integrations">{{ icon('settings') }} Advanced integration settings</a>
+    {% if integration and integration.enabled %}<span class="status-label status-ok">{{ integration.status|title }}</span>{% else %}<a class="btn btn-primary" href="/connections">Configure GitHub</a>{% endif %}
   </div>
 </header>
 
@@ -48,7 +49,7 @@
 </section>
 
 <section class="card" data-search-scope aria-labelledby="github-catalog-title">
-  <div class="card-head"><div><h2 id="github-catalog-title">Control catalog</h2><p class="muted">Toggle a control to allow or block it for this project. Search by name or description.</p></div><span class="tier-label">Basic</span></div>
+  <div class="card-head"><div><h2 id="github-catalog-title">Control catalog</h2><p class="muted">Browse all {{ tool_count }} controls and their current state. Search by name or description; access is managed in <a href="/connections">Connected accounts</a>.</p></div><span class="tier-label">Basic</span></div>
   <div class="toolbar">
     <label class="search-field">
       <span class="sr-only">Search GitHub controls</span>
@@ -73,7 +74,7 @@
           <p>{{ tool.description }}</p>
         </div>
         <div class="tool-controls">
-          <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"github_mcp","tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
+          <span class="status-label {% if tool.enabled %}status-ok{% else %}status-warn{% endif %}">{{ 'Allowed' if tool.enabled else 'Blocked' }}</span>
           <button type="button" class="btn btn-sm btn-ghost" data-copy="{{ tool.name }}">Copy name</button>
         </div>
       </article>
@@ -82,5 +83,6 @@
   </details>
   {% endfor %}
   <p class="search-empty" data-search-empty hidden>No controls match your search.</p>
+  <p class="hint mt-3">Managed in <a href="/connections">Connected accounts</a>; changes there apply to agents, MCP and the API.</p>
 </section>
 {% endblock %}

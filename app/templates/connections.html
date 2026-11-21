@@ -44,7 +44,12 @@
     </form>
 
     <div class="list-actions mt-3">
+      {% if oauth_config.configured %}
       <a href="/auth/google/start" class="btn btn-primary">Connect Google account</a>
+      {% else %}
+      <button type="button" class="btn btn-primary" disabled>Connect Google account</button>
+      <p class="hint mt-2">Save a Google client ID and client secret above to enable this button. Without them, the connection round-trip cannot succeed.</p>
+      {% endif %}
     </div>
   </div>
 </section>
@@ -77,7 +82,7 @@
           <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
           <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
         </form>
-        <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
+        <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this Google account' }}? Agents that use it will need another connected account.">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
         </form>
@@ -92,7 +97,7 @@
 <section class="card">
   <div class="card-head"><div><h2>GitHub accounts</h2><p>{{ github_connections|length }} saved</p></div></div>
   <div class="card-body">
-    <details class="panel">
+    <details class="panel" open>
       <summary>Add a GitHub account</summary>
       <div class="details-body">
         <form method="post" action="/dashboard/connections/github" class="form">
@@ -138,7 +143,7 @@
           <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
           <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
         </form>
-        <form method="post" action="/dashboard/connections/{{ item.id }}/delete">
+        <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this GitHub account' }}? Agents that use it will need another connected account.">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
         </form>

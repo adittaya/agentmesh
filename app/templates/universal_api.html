@@ -64,6 +64,7 @@
           <option value="">Custom request</option>
           {% for endpoint in endpoints %}<option value="{{ endpoint.name }}">{{ endpoint.name }}</option>{% endfor %}
         </select>
+        <p class="hint">Selecting a named endpoint overrides the method and path fields below with that endpoint's configured values.</p>
       </div>
       <div class="field"><label for="api-method">Method</label><select class="input" id="api-method" name="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></div>
       <div class="field"><label for="api-path">Path</label><input class="input mono" id="api-path" name="path" placeholder="/v1/resource"></div>
@@ -90,16 +91,17 @@
 </section>
 
 <section class="card" aria-labelledby="api-permissions-title">
-  <div class="card-head"><div><h2 id="api-permissions-title">Tool permissions</h2><p class="muted">These flags also gate MCP and agent access.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  <div class="card-head"><div><h2 id="api-permissions-title">Tool permissions</h2><p class="muted">These gates also apply to MCP and agent access.</p></div><span class="tier-label tier-expert">Expert</span></div>
   <div class="list">
     {% for tool, enabled in permissions.items() %}
     <div class="tool-row">
       <div class="tool-copy"><strong><code>{{ tool }}</code></strong></div>
-      <button type="button" class="switch {% if enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}" aria-label="{{ tool }} {{ 'enabled' if enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"universal_api","tool":tool,"enabled": not enabled}|tojson }}' data-success="Permission updated."></button>
+      <span class="status-label {% if enabled %}status-ok{% else %}status-warn{% endif %}">{{ 'Allowed' if enabled else 'Blocked' }}</span>
     </div>
     {% else %}
     <div class="empty"><strong>No explicit tool permissions</strong><p>All Universal API tools currently use their default state.</p></div>
     {% endfor %}
   </div>
+  <p class="hint mt-3">Managed in <a href="/connections">Connected accounts</a>; the same gates apply to MCP and agents.</p>
 </section>
 {% endblock %}

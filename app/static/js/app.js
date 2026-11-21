@@ -64,12 +64,49 @@
     node.className = "toast toast-" + type;
     node.dataset.type = type;
     node.setAttribute("role", type === "error" ? "alert" : "status");
-    node.textContent = message;
+    const label = document.createElement("span");
+    label.textContent = message;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Dismiss notification");
+    close.textContent = "×";
+    close.addEventListener("click", () => node.remove());
+    node.append(label, close);
     toastRoot.appendChild(node);
     window.setTimeout(() => {
       node.classList.add("is-leaving");
       window.setTimeout(() => node.remove(), 220);
     }, duration);
+  }
+
+  // Raised by inline field validation so callers can show a focused message.
+  class FieldValidationError extends Error {}
+
+  const FETCH_TIMEOUT_MS = 30000;
+  const TOAST_STORAGE_KEY = "agentmesh-pending-toast";
+  let skipSwitchFlash = false;
+
+  function queueToast(message, type) {
+    try {
+      window.sessionStorage.setItem(TOAST_STORAGE_KEY, JSON.stringify({ message, type }));
+    } catch (error) {
+      console.warn("Could not persist toast:", error);
+    }
+  }
+
+  function drainQueuedToast() {
+    try {
+      const raw = window.sessionStorage.getItem(TOAST_STORAGE_KEY);
+      if (!raw) return;
+      window.sessionStorage.removeItem(TOAST_STORAGE_KEY);
+      const pending = JSON.parse(raw);
+      if (!pending || !pending.message) return;
+      skipSwitchFlash = /project switched/i.test(pending.message);
+      showToast(pending.message, pending.type || "success");
+    } catch (error) {
+      console.warn("Could not restore toast:", error);
+    }
   }
 
   function fallbackCopy(text) {
@@ -140,9 +177,10 @@
       dialog.setAttribute("aria-labelledby", "confirm-title");
       const heading = document.createElement("h2");
       heading.id = "confirm-title";
-      heading.textContent = "Please confirm";
+      const summary = String(message || "").trim();
+      heading.textContent = summary && summary.length <= 64 ? summary : "Confirm action";
       const body = document.createElement("p");
-      body.textContent = message;
+      body.textContent = heading.textContent === summary ? "Please review before continuing." : summary;
       const actions = document.createElement("div");
       actions.className = "dialog-actions";
       const cancel = document.createElement("button");
@@ -159,18 +197,56 @@
       document.body.appendChild(backdrop);
       document.body.style.overflow = "hidden";
 
+      // Hide the rest of the app from assistive tech and keyboard users.
+      const inertTargets = ["#main", ".topbar", ".bottom-nav"]
+        .map((selector) => document.querySelector(selector))
+        .filter(Boolean);
+      const previousInert = inertTargets.map((node) => node.hasAttribute("inert"));
+      inertTargets.forEach((node) => node.setAttribute("inert", ""));
+
+      const focusable = () => Array.from(
+        dialog.querySelectorAll("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])")
+      );
+
       let settled = false;
       const finish = (value) => {
         if (settled) return;
         settled = true;
         document.removeEventListener("keydown", onKey);
+        inertTargets.forEach((node, index) => {
+          if (previousInert[index]) node.setAttribute("inert", "");
+          else node.removeAttribute("inert");
+        });
         backdrop.remove();
         document.body.style.overflow = "";
         resolve(value);
       };
       const onKey = (event) => {
-        if (event.key === "Escape") finish(false);
-        if (event.key === "Enter" && document.activeElement === accept) finish(true);
+        if (event.key === "Escape") {
+          event.preventDefault();
+          finish(false);
+          return;
+        }
+        if (event.key === "Enter" && document.activeElement === accept) {
+          event.preventDefault();
+          finish(true);
+          return;
+        }
+        if (event.key !== "Tab") return;
+        const items = focusable();
+        if (!items.length) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (!dialog.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       };
       document.addEventListener("keydown", onKey);
       cancel.addEventListener("click", () => finish(false));
@@ -204,6 +280,20 @@
 
   // Menus close when you tap elsewhere or press Escape.
   const menus = document.querySelectorAll("[data-menu]");
+
+  function closeProjectMenu(restoreFocus) {
+    const selector = document.querySelector("[data-project-selector]");
+    if (!selector) return;
+    const menu = selector.querySelector("[data-project-menu]");
+    const button = selector.querySelector("[data-project-toggle]");
+    if (menu) menu.hidden = true;
+    if (button) {
+      button.setAttribute("aria-expanded", "false");
+      if (restoreFocus) button.focus();
+    }
+    document.body.classList.remove("project-menu-open");
+  }
+
   document.addEventListener("click", (event) => {
     const closeControl = event.target.closest("[data-menu-close]");
     if (closeControl) {
@@ -225,19 +315,50 @@
       if (!inside || event.target === menu) menu.open = false;
     });
     const selector = document.querySelector("[data-project-selector]");
-    if (selector && !selector.contains(event.target)) {
-      const menu = selector.querySelector("[data-project-menu]");
-      if (menu) menu.hidden = true;
-      const button = selector.querySelector("[data-project-toggle]");
-      if (button) button.setAttribute("aria-expanded", "false");
-    }
+    if (selector && !selector.contains(event.target)) closeProjectMenu(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      menus.forEach((menu) => { menu.open = false; });
-      const menu = document.querySelector("[data-project-menu]");
-      if (menu) menu.hidden = true;
-    }
+    if (event.key !== "Escape") return;
+    menus.forEach((menu) => { menu.open = false; });
+    closeProjectMenu(true);
+  });
+
+  // Keep the nav (and its scrim) above toasts only while the sheet is open.
+  document.querySelectorAll(".more-sheet[data-menu]").forEach((sheet) => {
+    sheet.addEventListener("toggle", () => {
+      document.body.classList.toggle("sheet-open", sheet.open);
+    });
+  });
+
+  // Drag the sheet handle down to dismiss it.
+  document.querySelectorAll(".more-sheet .sheet-handle").forEach((handle) => {
+    const sheet = handle.closest(".more-sheet");
+    const panel = handle.closest(".more-panel");
+    if (!sheet || !panel) return;
+    let startY = null;
+    handle.addEventListener("pointerdown", (event) => {
+      if (!sheet.open) return;
+      startY = event.clientY;
+      if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId);
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (startY === null) return;
+      const delta = Math.max(0, event.clientY - startY);
+      panel.style.transform = delta ? "translateY(" + delta + "px)" : "";
+    });
+    const endDrag = (event) => {
+      if (startY === null) return;
+      const delta = Math.max(0, event.clientY - startY);
+      startY = null;
+      panel.style.transform = "";
+      if (delta > 60) {
+        sheet.open = false;
+        const summary = sheet.querySelector("summary");
+        if (summary) summary.focus();
+      }
+    };
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
   });
 
   // Project selector: switch the active workspace, keeping the user's page.
@@ -248,28 +369,78 @@
       if (!menu) return;
       menu.hidden = !menu.hidden;
       projectToggle.setAttribute("aria-expanded", menu.hidden ? "false" : "true");
+      document.body.classList.toggle("project-menu-open", !menu.hidden);
       if (!menu.hidden) {
-        const current = menu.querySelector('[aria-selected="true"]') || menu.querySelector("a");
+        const current = menu.querySelector('[aria-selected="true"]') ||
+          menu.querySelector("button.project-option") || menu.querySelector(".project-option");
         if (current) current.focus();
       }
     });
   }
-  document.addEventListener("click", async (event) => {
-    const option = event.target.closest("[data-project-option]");
-    if (!option) return;
+
+  // Project options are real POST forms so they work without JavaScript too.
+  document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-project-switch]")) return;
     event.preventDefault();
-    const url = option.dataset.projectOption;
-    const token = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
+    const button = form.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    form.setAttribute("aria-busy", "true");
+    const field = form.elements.namedItem("csrf_token");
+    const token = (field && field.value) || csrfToken();
+    const name = form.dataset.projectName ||
+      (button && button.querySelector("span") ? button.querySelector("span").textContent.trim() : "") ||
+      "project";
     try {
-      const response = await fetch(url, {
+      const response = await fetch(form.action, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ csrf_token: token }),
       });
       if (!response.ok && response.status !== 303) throw new Error("Project switch failed");
+      closeProjectMenu(false);
+      queueToast("Switched to " + name, "success");
+      showToast("Switched to " + name, "success");
+      // The fetch already consumed the flash; keep the current path (including
+      // any /{project_id}/ prefix) and never re-add ?switched=1.
       const next = new URL(window.location.href);
-      next.searchParams.set("switched", "1");
+      const segments = next.pathname.split("/").filter(Boolean);
+      if (segments[0] === "projects" && segments[2] === "select") next.pathname = "/projects";
+      next.searchParams.delete("switched");
+      window.location.assign(next.toString());
+    } catch (error) {
+      console.error(error);
+      showToast("Could not switch project. Try again.", "error");
+    } finally {
+      form.removeAttribute("aria-busy");
+      if (button) button.disabled = false;
+    }
+  });
+
+  // Backwards compatibility for callers that still use data-project-option.
+  document.addEventListener("click", async (event) => {
+    const option = event.target.closest("[data-project-option]");
+    if (!option || option.closest("[data-project-switch]")) return;
+    event.preventDefault();
+    const url = option.dataset.projectOption;
+    if (!url) return;
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf_token: csrfToken() }),
+      });
+      if (!response.ok && response.status !== 303) throw new Error("Project switch failed");
+      closeProjectMenu(false);
+      const label = "Switched to " + (option.textContent.trim() || "project");
+      queueToast(label, "success");
+      showToast(label, "success");
+      const next = new URL(window.location.href);
+      const segments = next.pathname.split("/").filter(Boolean);
+      if (segments[0] === "projects" && segments[2] === "select") next.pathname = "/projects";
+      next.searchParams.delete("switched");
       window.location.assign(next.toString());
     } catch (error) {
       console.error(error);
@@ -277,11 +448,9 @@
     }
   });
 
-  if (projectToggle) {
-    document.querySelectorAll("[data-project-menu] .project-option").forEach((option) => {
-      option.setAttribute("role", "option");
-    });
-  }
+  document.querySelectorAll("[data-project-menu] .project-option").forEach((option) => {
+    option.setAttribute("role", "option");
+  });
 
   // "Full access" is mutually exclusive with granular capability scopes.
   document.addEventListener("change", (event) => {
@@ -309,11 +478,18 @@
     });
   });
 
-  document.querySelectorAll("[data-flash]").forEach((node) => {
-    window.setTimeout(() => {
-      node.classList.add("is-leaving");
-      window.setTimeout(() => node.remove(), 220);
-    }, 6200);
+  // One toast system: fold server-rendered flashes into showToast.
+  drainQueuedToast();
+  document.querySelectorAll(".toast-stack, .auth-alerts").forEach((stack) => {
+    stack.querySelectorAll("[data-flash], .auth-alert").forEach((flash) => {
+      const message = flash.textContent.trim();
+      if (skipSwitchFlash && /project switched/i.test(message)) return;
+      const match = /(?:^|\s)(?:flash|auth-alert)-(\w+)/.exec(flash.className);
+      const category = flash.dataset.category || (match ? match[1] : "info");
+      const type = category === "error" ? "error" : category === "warning" ? "warning" : "success";
+      showToast(message, type);
+    });
+    stack.remove();
   });
 
   // ── Search & filter ──────────────────────────────────────────────────────
@@ -370,6 +546,43 @@
     skeleton.className = "skeleton";
     skeleton.style.height = "84px";
     container.appendChild(skeleton);
+  }
+
+  function startProgress(button, container) {
+    if (button) button.setAttribute("aria-busy", "true");
+    if (!container) return null;
+    const node = document.createElement("div");
+    node.className = "action-progress";
+    node.setAttribute("role", "status");
+    node.textContent = "Working… 0s";
+    container.appendChild(node);
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      node.textContent = "Working… " + Math.floor((Date.now() - started) / 1000) + "s";
+    }, 1000);
+    return { node, timer };
+  }
+
+  function stopProgress(button, progress) {
+    if (progress) {
+      window.clearInterval(progress.timer);
+      progress.node.remove();
+    }
+    if (button) button.removeAttribute("aria-busy");
+  }
+
+  function scrollResultIntoView(container) {
+    if (container && window.innerWidth < 700 && typeof container.scrollIntoView === "function") {
+      container.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function withFetchTimeout(controller, onTimeout) {
+    const timer = window.setTimeout(() => {
+      onTimeout();
+      controller.abort();
+    }, FETCH_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
   }
 
   function renderOutput(container, data) {
@@ -488,7 +701,7 @@
     const steps = stepper.querySelectorAll("[data-step]");
     steps.forEach((step, index) => {
       if (index < current) step.dataset.state = "done";
-      else if (index === current + 1) step.dataset.state = "current";
+      else if (index === current) step.dataset.state = "current";
       else step.dataset.state = "todo";
     });
   }
@@ -498,7 +711,11 @@
     const button = form.querySelector('[type="submit"]');
     if (button) button.disabled = true;
     showLoading(target);
+    const progress = startProgress(button, target);
     const url = form.action || window.location.href;
+    const controller = new AbortController();
+    let timedOut = false;
+    const clearTimeoutTimer = withFetchTimeout(controller, () => { timedOut = true; });
     try {
       const response = await fetch(url, {
         method: "POST",
@@ -508,6 +725,7 @@
           "X-CSRF-Token": csrfToken(),
         },
         body: JSON.stringify(collectForm(form)),
+        signal: controller.signal,
       });
       let data;
       try { data = await response.json(); }
@@ -520,13 +738,24 @@
         if (target) renderOutput(target, data);
         if (form.dataset.step) advanceStepper(form.dataset.stepper || "", Number(form.dataset.step));
         showToast(form.dataset.success || "Operation completed.", "success");
+        scrollResultIntoView(target);
       }
       return data;
     } catch (error) {
+      if (error instanceof FieldValidationError) {
+        showToast(error.message, "error");
+        return undefined;
+      }
       console.error(error);
-      showToast("Could not reach AgentMesh. Check your connection.", "error");
-      if (target) renderOutput(target, { error: { message: "Network error. Try again." } });
+      const message = timedOut || error.name === "AbortError"
+        ? "The request timed out after 30 seconds. Try again."
+        : "Could not reach AgentMesh. Check your connection.";
+      showToast(message, "error");
+      if (target) renderOutput(target, { error: { message } });
+      return undefined;
     } finally {
+      clearTimeoutTimer();
+      stopProgress(button, progress);
       if (button) button.disabled = false;
     }
   }
@@ -547,7 +776,36 @@
     });
   }
 
+  function clearFieldErrors(form) {
+    form.querySelectorAll(".field-error").forEach((node) => node.remove());
+    form.querySelectorAll('[aria-invalid="true"]').forEach((field) => field.removeAttribute("aria-invalid"));
+  }
+
+  function markFieldError(field, message) {
+    const wrapper = field.closest(".field") || field.parentElement;
+    if (!wrapper) return;
+    let node = wrapper.querySelector(".field-error");
+    if (!node) {
+      node = document.createElement("div");
+      node.className = "field-error";
+      node.setAttribute("role", "alert");
+      wrapper.appendChild(node);
+    }
+    node.textContent = message;
+    field.setAttribute("aria-invalid", "true");
+    if (typeof field.focus === "function") field.focus({ preventScroll: true });
+  }
+
+  function fieldByName(form, name) {
+    return Array.from(form.querySelectorAll("[name]")).find((field) => field.name === name) || null;
+  }
+
+  function invalidJsonError() {
+    return new FieldValidationError("Fix the highlighted JSON field and try again.");
+  }
+
   function collectForm(form) {
+    clearFieldErrors(form);
     const data = {};
     // Repeatable item groups (orchestration tasks, package lists, etc.).
     form.querySelectorAll("[data-collect]").forEach((group) => {
@@ -560,7 +818,11 @@
             let value = field.type === "checkbox" ? field.checked : field.value;
             if (field.dataset.fieldType === "number") value = Number(value);
             if (field.dataset.fieldType === "json" && value) {
-              try { value = JSON.parse(value); } catch (error) { value = {}; }
+              try { value = JSON.parse(value); }
+              catch (error) {
+                markFieldError(field, "Enter valid JSON for this field.");
+                throw invalidJsonError();
+              }
             }
             item[key] = value;
           });
@@ -573,13 +835,21 @@
       if (key === "csrf_token") return;
       if (key.startsWith("raw-json:")) {
         try { setPath(data, key.slice(9), JSON.parse(value || "{}")); }
-        catch (error) { console.warn("Invalid JSON field", key, error); }
+        catch (error) {
+          const field = fieldByName(form, key);
+          if (field) markFieldError(field, "Enter valid JSON for this field.");
+          throw invalidJsonError();
+        }
         return;
       }
       if (key.startsWith("json:")) {
         if (value === "") return;
         try { setPath(data, key.slice(5), JSON.parse(value)); }
-        catch (error) { console.warn("Invalid JSON field", key, error); }
+        catch (error) {
+          const field = fieldByName(form, key);
+          if (field) markFieldError(field, "Enter valid JSON for this field.");
+          throw invalidJsonError();
+        }
         return;
       }
       if (key.endsWith("[]")) {
@@ -624,6 +894,27 @@
     return data;
   }
 
+  function humanizeStatus(value) {
+    return String(value)
+      .replace(/[_-]+/g, " ")
+      .trim()
+      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  }
+
+  // Template contract: a button inside [data-status-card] updates that card's
+  // [data-status-label] whenever the response carries status/state/specs.
+  function patchStatusCard(button, data) {
+    if (!data || typeof data !== "object") return;
+    if (!("status" in data) && !("state" in data) && !("specs" in data)) return;
+    const card = button.closest("[data-status-card]");
+    if (!card) return;
+    const label = card.querySelector("[data-status-label]");
+    if (!label) return;
+    const raw = data.status ?? data.state ?? (data.specs && (data.specs.status ?? data.specs.state));
+    if (raw === undefined || raw === null || raw === "") return;
+    label.textContent = humanizeStatus(raw);
+  }
+
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action-url]");
     if (!button) return;
@@ -638,12 +929,17 @@
     if (button.disabled) return;
     button.disabled = true;
     showLoading(target);
+    const progress = startProgress(button, target);
+    const controller = new AbortController();
+    let timedOut = false;
+    const clearTimeoutTimer = withFetchTimeout(controller, () => { timedOut = true; });
     try {
       const response = await fetch(url, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
         body: JSON.stringify(body),
+        signal: controller.signal,
       });
       let data;
       try { data = await response.json(); }
@@ -660,14 +956,22 @@
         if (button.dataset.step !== undefined && button.dataset.stepper) {
           advanceStepper(button.dataset.stepper, Number(button.dataset.step));
         }
+        patchStatusCard(button, data);
         showToast(button.dataset.success || "Operation completed.", "success");
+        scrollResultIntoView(target);
       } else {
         showToast(data.detail || data.error?.message || "Operation failed.", "error");
       }
     } catch (error) {
       console.error(error);
-      showToast("Could not reach AgentMesh.", "error");
+      const message = timedOut || error.name === "AbortError"
+        ? "The request timed out after 30 seconds. Try again."
+        : "Could not reach AgentMesh.";
+      showToast(message, "error");
+      if (target) renderOutput(target, { error: { message } });
     } finally {
+      clearTimeoutTimer();
+      stopProgress(button, progress);
       button.disabled = false;
     }
   });
@@ -713,37 +1017,118 @@
   });
 
   // ── Polling with visible error/retry state ───────────────────────────────
+  const POLL_FOCUSABLE = "button, a[href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
+
+  function pollKey(node, index) {
+    return node.id || node.dataset.taskId || node.dataset.pollKey || node.dataset.label || "index-" + index;
+  }
+
+  // Fetch into a detached fragment, then replace only children that changed.
+  // Nodes are keyed by id/data-task-id (falling back to their position) so
+  // expanding panels and keyboard focus survive a refresh.
+  function reconcilePolledChildren(current, incoming) {
+    const active = document.activeElement;
+    const focused = active && current.contains(active) && active !== current ? active : null;
+    const foundOwner = focused ? focused.closest("[data-task-id], [id]") : null;
+    const owner = foundOwner && foundOwner !== current && current.contains(foundOwner) ? foundOwner : null;
+    const focusKey = owner ? pollKey(owner, -1) : null;
+    const focusables = Array.from((owner || current).querySelectorAll(POLL_FOCUSABLE));
+    const focusIndex = focused ? focusables.indexOf(focused) : -1;
+
+    const all = Array.from(current.children);
+    const badges = all.filter((child) =>
+      child.hasAttribute("data-poll-status") || child.hasAttribute("data-poll-error"));
+    const original = all.filter((child) =>
+      !child.hasAttribute("data-poll-status") && !child.hasAttribute("data-poll-error"));
+    const fresh = Array.from(incoming.children);
+    const byKey = new Map(original.map((child, index) => [pollKey(child, index), child]));
+    const merged = fresh.map((child, index) => {
+      const existing = byKey.get(pollKey(child, index));
+      return existing && existing.outerHTML === child.outerHTML ? existing : child;
+    });
+    const changed = merged.length !== original.length ||
+      merged.some((child, index) => child !== original[index]);
+    if (!changed) return;
+
+    current.replaceChildren(...badges, ...merged);
+
+    if (focusKey || focusIndex >= 0) {
+      const nextOwner = focusKey
+        ? Array.from(current.querySelectorAll("[data-task-id], [id]"))
+          .find((node) => pollKey(node, -1) === focusKey)
+        : null;
+      const scope = nextOwner || current;
+      const candidates = Array.from(scope.querySelectorAll(POLL_FOCUSABLE));
+      const target = (focusIndex >= 0 && candidates[focusIndex]) || candidates[0];
+      if (target) target.focus({ preventScroll: true });
+    }
+  }
+
   document.querySelectorAll("[data-poll-url]").forEach((node) => {
     const url = node.dataset.pollUrl;
     const interval = Number(node.dataset.pollInterval || 5000);
     if (!url || interval < 1000) return;
     let busy = false;
+    let failures = 0;
+    let statusEl = null;
+    let errorEl = null;
+
+    function badge(attr, className, text) {
+      let el = attr === "data-poll-status" ? statusEl : errorEl;
+      if (!el || !el.isConnected || !el.parentElement) {
+        el = document.createElement("div");
+        el.className = className;
+        el.setAttribute(attr, "");
+        el.setAttribute("role", attr === "data-poll-error" ? "alert" : "status");
+        node.parentElement.insertBefore(el, node);
+        if (attr === "data-poll-status") statusEl = el;
+        else errorEl = el;
+      }
+      if (text !== undefined) el.textContent = text;
+      return el;
+    }
 
     const tick = async () => {
-      if (document.hidden || busy || !document.body.contains(node)) return;
+      // Hidden tabs keep their current markup; retry on the next visible tick.
+      if (document.hidden || busy || !document.body.contains(node)) {
+        window.setTimeout(tick, interval);
+        return;
+      }
       busy = true;
+      node.setAttribute("aria-busy", "true");
+      let delay = interval;
       try {
         const response = await fetch(url, {
           headers: { "X-Requested-With": "fetch" },
           credentials: "same-origin",
         });
-        if (response.ok) {
-          node.innerHTML = await response.text();
-        } else if (!node.querySelector("[data-poll-error]")) {
-          node.insertAdjacentHTML(
-            "afterbegin",
-            '<div class="error-state" data-poll-error><strong>Live update paused</strong>' +
-            '<span>Reconnecting automatically. You can still use all controls.</span></div>'
-          );
+        if (!response.ok) throw new Error("Poll failed (" + response.status + ")");
+        const holder = document.createElement("template");
+        holder.innerHTML = await response.text();
+        reconcilePolledChildren(node, holder.content);
+        failures = 0;
+        if (errorEl && errorEl.isConnected) {
+          errorEl.remove();
+          errorEl = null;
         }
+        badge("data-poll-status", "poll-status", "Updated " + new Date().toLocaleTimeString());
       } catch (error) {
         console.error(error);
+        failures += 1;
+        const box = badge("data-poll-error", "error-state");
+        box.replaceChildren(
+          textNode("strong", "Live update paused"),
+          textNode("span", "Reconnecting automatically. You can still use all controls.")
+        );
+        delay = failures >= 2 ? 30000 : 15000;
       } finally {
         busy = false;
+        node.removeAttribute("aria-busy");
+        window.setTimeout(tick, delay);
       }
     };
 
-    window.setInterval(tick, interval);
+    window.setTimeout(tick, interval);
   });
 
   // Expose a small API for page-specific enhancement without inline scripts.

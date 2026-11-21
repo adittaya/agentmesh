@@ -60,50 +60,56 @@
 </section>
 {% endif %}
 
-<section class="card" aria-label="Create MCP key">
-  <div class="card-head"><div><h2>Create a connection</h2><p>Name it, then copy the link</p></div></div>
+<section class="card" aria-label="Build an MCP connection link">
+  <div class="card-head">
+    <div><h2>Build a connection link</h2><p>Paste an existing key to get its MCP URL. New keys are easiest to create in Access keys.</p></div>
+    <a class="btn btn-primary" href="/keys">{{ icon("key", "icon icon-sm") }} Create a key</a>
+  </div>
   <div class="card-body">
-    <form method="post" action="/dashboard/mcp/create" class="form">
+    <form method="post" action="/dashboard/mcp" class="form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="field">
-        <label for="mcp-name">Name</label>
-        <input id="mcp-name" name="name" class="input" type="text" placeholder="coding-agent" maxlength="120" required autocomplete="off">
+        <label for="mcp-token">Existing access key</label>
+        <input id="mcp-token" name="token" class="input mono" type="password" placeholder="sc_…" required autocomplete="off" spellcheck="false">
+        <p class="hint">Your key stays in the form submission; AgentMesh does not display it again.</p>
       </div>
-      <div class="field">
-        <label for="mcp-expiry">Expires after</label>
-        <select id="mcp-expiry" name="expires_in" class="select">
-          {% for value, label in key_expiry_options %}
-          <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <details class="panel">
-        <summary>Access level</summary>
-        <div class="details-body">
-          <input type="hidden" name="scopes" value="">
-          <div class="scope-grid">
-            {% for value, label in (scope_options or []) %}
-            <label class="check-row">
-              <input type="checkbox" name="scopes" value="{{ value }}" {% if value == '*' %}checked{% endif %}>
-              <span><strong>{{ label }}</strong><br><small class="hint"><code>{{ value }}</code></small></span>
-            </label>
-            {% endfor %}
-          </div>
-        </div>
-      </details>
-      <button type="submit" class="btn btn-primary mt-3">{{ icon("terminal", "icon icon-sm") }} Create connection</button>
+      <button type="submit" class="btn btn-primary mt-2">{{ icon("link", "icon icon-sm") }} Build link</button>
     </form>
 
     <details class="panel mt-3">
-      <summary>Already have a key?</summary>
+      <summary>Create a new key here instead <span class="muted">(optional)</span></summary>
       <div class="details-body">
-        <form method="post" action="/dashboard/mcp" class="form">
+        <form method="post" action="/dashboard/mcp/create" class="form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <div class="field">
-            <label for="mcp-token">Key</label>
-            <input id="mcp-token" name="token" class="input mono" type="password" placeholder="sc_…" required autocomplete="off" spellcheck="false">
+          <div class="form-grid two">
+            <div class="field">
+              <label for="mcp-name">Name</label>
+              <input id="mcp-name" name="name" class="input" type="text" placeholder="coding-agent" maxlength="120" required autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="mcp-expiry">Expires after</label>
+              <select id="mcp-expiry" name="expires_in" class="select">
+                {% for value, label in key_expiry_options %}
+                <option value="{{ value }}" {% if value == '7d' %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
           </div>
-          <button type="submit" class="btn mt-2">{{ icon("link", "icon icon-sm") }} Build link</button>
+          <details class="panel mt-2">
+            <summary>Access level</summary>
+            <div class="details-body">
+              <input type="hidden" name="scopes" value="">
+              <div class="scope-grid">
+                {% for value, label in (scope_options or []) %}
+                <label class="check-row">
+                  <input type="checkbox" name="scopes" value="{{ value }}" {% if value == '*' %}checked{% endif %}>
+                  <span><strong>{{ label }}</strong><br><small class="hint"><code>{{ value }}</code></small></span>
+                </label>
+                {% endfor %}
+              </div>
+            </div>
+          </details>
+          <button type="submit" class="btn mt-3">{{ icon("terminal", "icon icon-sm") }} Create connection</button>
         </form>
       </div>
     </details>
@@ -133,7 +139,7 @@
         <button type="button" class="btn btn-sm" data-copy="{{ row.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy link</button>
         <a class="btn btn-sm btn-ghost" href="{{ row.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open</a>
         {% else %}
-        <span class="hint">Recreate this key to see its link.</span>
+        <span class="hint">Paste the key above to rebuild its link.</span>
         {% endif %}
       </div>
     </article>
@@ -149,13 +155,13 @@
 </section>
 
 <section class="card" aria-labelledby="mcp-endpoints-title">
-  <div class="card-head"><div><h2 id="mcp-endpoints-title">MCP endpoints</h2><p class="muted">All addresses are scoped to {{ current_project.name if current_project else 'this project' }} and require a valid key.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
+  <div class="card-head"><div><h2 id="mcp-endpoints-title">MCP endpoints</h2><p class="muted">All addresses are scoped to {{ current_project.name if current_project else 'this project' }} and require a valid key. Check the <a href="/">live system status</a> on the Overview page for availability.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
   <div class="table-wrap">
     <table class="data-table">
       <caption class="sr-only">MCP endpoints available to this project</caption>
       <thead><tr><th scope="col">Endpoint</th><th scope="col">Integration</th><th scope="col">State</th><th scope="col">Address</th></tr></thead>
       <tbody>
-        <tr><td data-label="Endpoint">Universal MCP</td><td data-label="Integration">All enabled tools</td><td data-label="State"><span class="status-label status-ok">Active</span></td><td data-label="Address"><code>{{ universal_url }}</code></td></tr>
+        <tr><td data-label="Endpoint">Universal MCP</td><td data-label="Integration">All enabled tools</td><td data-label="State"><a href="/">Live status</a></td><td data-label="Address"><code>{{ universal_url }}</code></td></tr>
         {% for endpoint in endpoints %}
         <tr>
           <td data-label="Endpoint">{{ endpoint.path }}</td>
@@ -171,21 +177,10 @@
 
 <section class="card" aria-labelledby="mcp-tools-title">
   <div class="card-head"><div><h2 id="mcp-tools-title">Tool permissions</h2><p class="muted">A disabled tool is blocked for MCP, agents and the UI action router alike.</p></div><span class="tier-label tier-expert">Expert</span></div>
-  {% for group in integration_tools %}
-  <details class="disclosure" {% if loop.first %}open{% endif %}>
-    <summary>{{ group.name }} <span class="badge">{{ group.tools|length }}</span></summary>
-    <div class="disclosure-body">
-      {% for tool in group.tools %}
-      <div class="tool-row">
-        <div class="tool-copy"><strong><code>{{ tool.name }}</code></strong></div>
-        <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":group.integration,"tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
-      </div>
-      {% endfor %}
-    </div>
-  </details>
-  {% else %}
-  <div class="empty"><strong>No tool permissions recorded</strong><p>Tools currently use their default enabled state.</p></div>
-  {% endfor %}
+  <div class="card-body">
+    <p class="hint">Tool permissions are managed in <a href="/connections">Connected accounts</a>, where the same gates apply to agents, MCP and the UI action router.</p>
+    <div class="list-actions"><a class="btn btn-sm" href="/connections">{{ icon('users', 'icon icon-sm') }} Manage tool access</a></div>
+  </div>
 </section>
 
 <section class="card" aria-labelledby="mcp-test-title">

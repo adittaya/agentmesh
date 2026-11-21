@@ -23,6 +23,7 @@ from app.services.accounts import (
     delete_connection,
     ensure_tool_permissions,
     exchange_google_code,
+    get_connection,
     get_oauth_config,
     list_connections,
     list_tool_permissions,
@@ -49,6 +50,12 @@ def _oauth_state_key(project_id: str) -> str:
 def _csrf_guard(request: Request, token: str) -> None:
     if not validate_csrf(request, token):
         raise HTTPException(status_code=403, detail="Invalid CSRF token. Reload and try again.")
+
+
+def _connection_name(connection: Any) -> str:
+    """A short, human name for flashes (never a token or secret)."""
+
+    return str(getattr(connection, "account", "") or getattr(connection, "label", "") or "account")
 
 
 @dashboard_router.get("/connections")
@@ -184,7 +191,10 @@ async def add_github_token(
 async def activate_connection(connection_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     connection = await set_connection_active(db, connection_id)
-    flash(request, "Active connection updated." if connection else "Connection not found.", "success" if connection else "error")
+    if connection:
+        flash(request, f"{_connection_name(connection)} is now the active connected account.", "success")
+    else:
+        flash(request, "Connection not found.", "error")
     return RedirectResponse("/connections", status_code=303)
 
 
@@ -197,16 +207,30 @@ async def toggle_connection(
     enabled: Annotated[str, Form()] = "false",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    connection = await set_connection_enabled(db, connection_id, enabled.lower() in {"1", "true", "on", "yes"})
-    flash(request, "Connection updated." if connection else "Connection not found.", "success" if connection else "error")
+    enabled_now = enabled.lower() in {"1", "true", "on", "yes"}
+    connection = await set_connection_enabled(db, connection_id, enabled_now)
+    if connection:
+        flash(
+            request,
+            f"{_connection_name(connection)} turned {'on' if enabled_now else 'off'}.",
+            "success",
+        )
+    else:
+        flash(request, "Connection not found.", "error")
     return RedirectResponse("/connections", status_code=303)
 
 
 @dashboard_router.post("/dashboard/connections/{connection_id}/delete")
 async def remove_connection(connection_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
+    existing = await get_connection(db, connection_id)
+    name = _connection_name(existing) if existing else "account"
     deleted = await delete_connection(db, connection_id)
-    flash(request, "Connection removed." if deleted else "Connection not found.", "success" if deleted else "error")
+    flash(
+        request,
+        f"Removed {name}." if deleted else "Connection not found.",
+        "success" if deleted else "error",
+    )
     return RedirectResponse("/connections", status_code=303)
 
 

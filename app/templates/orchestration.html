@@ -17,23 +17,6 @@
   </div>
 </header>
 
-<section class="card" aria-labelledby="flow-title">
-  <div class="card-head"><div><h2 id="flow-title">Execution flow</h2><p class="muted">Each stage is performed for every task before the next stage begins.</p></div><span class="tier-label">Basic</span></div>
-  <ol class="flow-steps">
-    {% for num, title, description in [
-      (1, 'Validate', 'Names, commands, paths and limits are checked.'),
-      (2, 'Resolve sandboxes', 'Profiles are selected or chosen from the pool.'),
-      (3, 'Wake', 'Sleeping sandboxes are resumed when required.'),
-      (4, 'Execute', 'Independent actions run in parallel.'),
-      (5, 'Collect', 'Output, exit codes and file results are gathered.'),
-      (6, 'Hibernate', 'Previously sleeping sandboxes return to sleep.'),
-      (7, 'Report', 'Real task records and timings are returned.')
-    ] %}
-    <li><span class="step-num">{{ num }}</span><div><strong>{{ title }}</strong><p>{{ description }}</p></div></li>
-    {% endfor %}
-  </ol>
-</section>
-
 <section class="card" aria-labelledby="batch-title">
   <div class="card-head"><div><h2 id="batch-title">New batch</h2><p class="muted">Add one task per row. Empty rows are ignored.</p></div><span class="tier-label tier-advanced">Advanced</span></div>
   <div class="notice notice-warn" data-dependent-warning hidden>
@@ -96,7 +79,27 @@
         <div class="field"><label for="spec-tier">Spec tier</label><select class="input" id="spec-tier" name="spec_tier"><option value="">Automatic</option>{% for tier in ['pico','nano','micro','small','medium','large','xlarge'] %}<option value="{{ tier }}">{{ tier|title }}</option>{% endfor %}</select></div>
       </div>
     </details>
-    <button type="submit" class="btn btn-primary">{{ icon('play') }} Run batch</button>
+    <div class="action-row">
+      <details class="disclosure">
+        <summary>Execution flow <span class="tier-label">Basic</span></summary>
+        <div class="disclosure-body">
+          <ol class="flow-steps">
+            {% for num, title, description in [
+              (1, 'Validate', 'Names, commands, paths and limits are checked.'),
+              (2, 'Resolve sandboxes', 'Profiles are selected or chosen from the pool.'),
+              (3, 'Wake', 'Sleeping sandboxes are resumed when required.'),
+              (4, 'Execute', 'Independent actions run in parallel.'),
+              (5, 'Collect', 'Output, exit codes and file results are gathered.'),
+              (6, 'Hibernate', 'Previously sleeping sandboxes return to sleep.'),
+              (7, 'Report', 'Real task records and timings are returned.')
+            ] %}
+            <li><span class="step-num">{{ num }}</span><div><strong>{{ title }}</strong><p>{{ description }}</p></div></li>
+            {% endfor %}
+          </ol>
+        </div>
+      </details>
+      <button type="submit" class="btn btn-primary">{{ icon('play') }} Run batch</button>
+    </div>
   </form>
   <div id="orchestration-result" data-action-result aria-live="polite"></div>
 </section>

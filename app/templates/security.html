@@ -15,7 +15,7 @@
     <h1>Security center</h1>
     <p class="page-subtitle">Review access for the active project. Every item below comes from this project's real records or the current request configuration.</p>
   </div>
-  <div class="action-row"><a class="btn" href="/keys">API keys</a><a class="btn" href="/connections">Connected accounts</a></div>
+  <div class="action-row"><a class="btn" href="/keys">Access keys</a><a class="btn" href="/connections">Connected accounts</a></div>
 </header>
 
 <section class="card" aria-labelledby="sec-keys">
@@ -53,11 +53,10 @@
 
 <section class="card" aria-labelledby="sec-tools">
   <div class="card-head"><div><h2 id="sec-tools">4 · Tool permissions</h2><p>Per-tool gates are shared by agents, MCP and the management UI.</p></div><span class="tier-label tier-expert">Expert</span></div>
-  {% for integration, tools in permissions.items() %}
-  <details class="disclosure" {% if loop.first %}open{% endif %}><summary>{{ integration }} <span class="badge">{{ tools|length }}</span></summary><div class="disclosure-body">
-    {% for tool, enabled in tools.items() %}<div class="tool-row"><div class="tool-copy"><strong><code>{{ tool }}</code></strong></div><button type="button" class="switch {% if enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if enabled else 'false' }}" aria-label="{{ tool }} {{ 'enabled' if enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":integration,"tool":tool,"enabled": not enabled}|tojson }}' data-success="Permission updated."></button></div>{% endfor %}
-  </div></details>
-  {% else %}<div class="empty"><strong>No explicit tool permissions</strong><p>Tools currently use their default state.</p></div>{% endfor %}
+  <div class="card-body">
+    <p class="hint"><strong>{{ permissions.values()|map('length')|sum }}</strong> explicit gate{{ '' if permissions.values()|map('length')|sum == 1 else 's' }} recorded. Tool permissions are managed in <a href="/connections">Connected accounts</a>, which is the canonical place for the same gates.</p>
+    <div class="list-actions"><a class="btn btn-sm" href="/connections">{{ icon('users', 'icon icon-sm') }} Manage tool access</a></div>
+  </div>
 </section>
 
 <section class="card" aria-labelledby="sec-project">
@@ -70,23 +69,24 @@
 </section>
 
 <section class="card" aria-labelledby="sec-network">
-  <div class="card-head"><div><h2 id="sec-network">6 · Network posture</h2><p>Public front door and origin are separated by Cloudflare.</p></div></div>
+  <div class="card-head"><div><h2 id="sec-network">6 · Security notes — network</h2><p>Request configuration, not a live network audit.</p></div></div>
   <div class="hint-list">
     <li>Public dashboard: <code>{{ base_url }}</code></li>
     <li>Public health check: <code>{{ base_url }}/healthz</code> (GET or HEAD)</li>
-    <li>All management pages require website authentication and CSRF-protected mutations.</li>
-    <li>The Render origin is private behind Cloudflare; only the Pages hostname is public.</li>
+    <li>Management pages require website authentication and CSRF-protected mutations.</li>
   </div>
+  <p class="hint">For live availability see <a href="/">System health</a>; for the full model see the <a href="/docs">API docs</a>.</p>
 </section>
 
 <section class="card" aria-labelledby="sec-secrets">
-  <div class="card-head"><div><h2 id="sec-secrets">7 · Secrets at rest</h2><p>Provider credentials are encrypted in the database and masked in the UI.</p></div></div>
+  <div class="card-head"><div><h2 id="sec-secrets">7 · Security notes — credentials</h2><p>How credentials are surfaced in this dashboard.</p></div></div>
   <div class="hint-list">
-    <li>Sandbox API tokens are encrypted and never displayed after entry.</li>
-    <li>OAuth provider tokens are stored server-side; browser requests only reference connection IDs.</li>
-    <li>API keys are shown once at creation; only a prefix is stored for display.</li>
-    <li>Runtime environment: <code>{{ environment }}</code></li>
+    <li>Sandbox API tokens are entered once and are not displayed again here.</li>
+    <li>OAuth provider tokens stay server-side; browser requests reference connection IDs.</li>
+    <li>Access keys are shown once at creation; only a prefix is kept for display.</li>
+    <li>Runtime environment (from config): <code>{{ environment }}</code></li>
   </div>
+  <p class="hint">Handling details are in the <a href="/agent-guide">Agent guide</a>.</p>
 </section>
 
 <section class="card" aria-labelledby="sec-audit">

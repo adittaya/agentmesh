@@ -6,13 +6,21 @@
 {% block content %}
 <div class="page-head">
   <h1>Set up an agent</h1>
-  <p class="sub">Copy the link below into your agent. It will find the tools it can use.</p>
+  <p class="sub">Pick one of the two paths below to give your agent access. Public MCP URLs need no Authorization header.</p>
 </div>
+
+{% if project_prefix is defined %}
+{% set agent_md_path = (project_prefix or '') ~ '/agent.md' %}
+{% elif current_project and not current_project.is_default %}
+{% set agent_md_path = '/' ~ current_project.id ~ '/agent.md' %}
+{% else %}
+{% set agent_md_path = '/agent.md' %}
+{% endif %}
 
 {% set active = keys|selectattr("mcp_url")|first %}
 
 <section class="card" aria-label="MCP connection">
-  <div class="card-head"><div><h2>Connection link</h2><p>Use this in your agent</p></div></div>
+  <div class="card-head"><div><h2>Path 1 · Connection link</h2><p>One URL for agents that accept a connection string</p></div></div>
   <div class="card-body">
     {% if active %}
     <div class="copy-field">
@@ -23,20 +31,20 @@
       <a class="btn btn-sm" href="{{ active.mcp_url }}" target="_blank" rel="noreferrer">{{ icon("external", "icon icon-sm") }} Open connection</a>
       <a class="btn btn-sm btn-ghost" href="/mcp">Manage connections</a>
     </div>
-    <p class="hint mt-2">Anyone with this link can use it until the key expires or is revoked.</p>
+    <p class="hint mt-2">This is an alternative to the agent prompt below — use one path, not both. Anyone with this link can use it until the key expires or is revoked. The key is already in the URL, so do not send an Authorization header.</p>
     {% else %}
-    <p class="hint">No key yet. <a href="/keys">Create one</a> to get a connection link.</p>
+    <p class="hint">No access key yet. <a href="/keys">Create an access key</a> to get a connection link.</p>
     {% endif %}
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>Ready-made instructions</h2><p>Paste into a new agent session</p></div>
+  <div class="card-head"><div><h2>Path 2 · Agent prompt</h2><p>Alternative to the connection link — paste into a new agent session</p></div>
     <button type="button" class="btn btn-sm" data-copy="{{ agent_prompt }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
   </div>
   <div class="card-body">
     <pre class="code-block large">{{ agent_prompt }}</pre>
-    <p class="hint mt-2">This text contains a live key. Treat it like a password.</p>
+    <p class="hint mt-2">This text contains a live key, so treat it like a password. You only need this or the connection link above, not both.</p>
   </div>
 </section>
 
@@ -45,12 +53,13 @@
     <summary>{{ icon('terminal', 'icon icon-sm') }} More for agents</summary>
     <div class="details-body">
       <div class="list-actions">
-        <a class="btn btn-sm" href="/agent.md" target="_blank" rel="noreferrer">{{ icon("file", "icon icon-sm") }} agent.md</a>
+        <a class="btn btn-sm" href="{{ agent_md_path }}" target="_blank" rel="noreferrer">{{ icon("file", "icon icon-sm") }} agent.md</a>
         <a class="btn btn-sm btn-ghost" href="/docs" target="_blank" rel="noreferrer">{{ icon("code", "icon icon-sm") }} API docs</a>
         <a class="btn btn-sm btn-ghost" href="/developer">{{ icon("terminal", "icon icon-sm") }} Developer tools</a>
       </div>
+      <p class="hint mt-3">Public MCP URLs such as <code>{{ base_url }}/MCP</code> are controlled by the switches in <a href="/connections">Connected accounts</a> and need no Authorization header. The example below calls the authenticated API, which does require a key.</p>
       <div class="field mt-3">
-        <span class="field-label">Command-line example</span>
+        <span class="field-label">Command-line example (authenticated API)</span>
         <pre class="code-block">curl -s "{{ base_url }}/api/v1/sandboxes" \
   -H "Authorization: Bearer YOUR_KEY"</pre>
         <p class="hint mt-2">A command can report an error even when the web request succeeds. Check the result before saying it worked.</p>

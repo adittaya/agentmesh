@@ -11,73 +11,126 @@
 {% block content %}
 <header class="page-head">
   <div>
-    <p class="eyebrow">Workspace</p>
+    <p class="eyebrow">Project</p>
     <h1>Overview</h1>
     <p class="page-subtitle">Live state of {{ current_project.name if current_project else 'this project' }}. All numbers and statuses come from the active project's real records.</p>
   </div>
   <div class="action-row">
-    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add workspace</a>
+    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add sandbox profile</a>
     <a class="btn btn-primary" href="/agent-guide">{{ icon('terminal') }} Set up an agent</a>
   </div>
 </header>
 
+{% set sandbox_issues = counts.error|default(0)|int %}
+{% set task_issues = failed_task_count|default(0)|int %}
+{% set account_issues = (connection_issue_count|default(0)|int) + (integration_issue_count|default(0)|int) %}
+{% set attention_total = sandbox_issues + task_issues + account_issues %}
+{% if attention_total %}
+<section class="card card-danger" aria-label="Needs attention">
+  <div class="card-body">
+    <div class="status-line">
+      <span class="status-dot status-error"></span>
+      <div><strong>{{ attention_total }} item{{ '' if attention_total == 1 else 's' }} need attention</strong><small class="quiet-note">Review these before handing work to an agent.</small></div>
+    </div>
+    <div class="list mt-3">
+      {% if sandbox_issues %}
+      <div class="list-item">
+        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ sandbox_issues }} sandbox profile{{ '' if sandbox_issues == 1 else 's' }} with errors</strong><p class="hint">Open the profile to read its last error and retry.</p></div></div>
+        <div class="list-actions"><a class="btn btn-sm" href="/sandboxes{% if error_profile_id %}#profile-{{ error_profile_id }}{% endif %}">Review profiles</a></div>
+      </div>
+      {% endif %}
+      {% if task_issues %}
+      <div class="list-item">
+        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ task_issues }} failed task{{ '' if task_issues == 1 else 's' }}</strong><p class="hint">Failed rows in Task activity show the error message.</p></div></div>
+        <div class="list-actions"><a class="btn btn-sm" href="#task-activity">Review tasks</a></div>
+      </div>
+      {% endif %}
+      {% if account_issues %}
+      <div class="list-item">
+        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ account_issues }} connection or integration issue{{ '' if account_issues == 1 else 's' }}</strong><p class="hint">Reconnect an account or check a service status.</p></div></div>
+        <div class="list-actions"><a class="btn btn-sm" href="/connections">Review connections</a></div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
 <section class="stat-grid" aria-label="Project summary">
-  <div class="stat"><span>Workspaces</span><strong>{{ counts.total }}</strong><small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small></div>
+  <div class="stat"><span>Sandbox profiles</span><strong>{{ counts.total }}</strong><small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small></div>
   <div class="stat"><span>Integrations</span><strong>{{ integration_enabled_count|default(0) }}</strong><small>{{ integration_configured_count|default(0) }} ready · {{ integration_issue_count|default(0) }} need attention</small></div>
   <div class="stat"><span>Running tasks</span><strong>{{ active_tasks|length }}</strong><small>queued or executing</small></div>
   <div class="stat"><span>Files</span><strong>{{ file_count }}</strong><small>{{ storage_bytes|filesizeformat }} stored</small></div>
 </section>
 
 <section class="card" aria-label="System health">
-  <div class="card-head"><div><h2>System health</h2><p>Live checks refreshed automatically.</p></div><span class="status-label {% if overall_ok|default(false) %}status-ok{% else %}status-bad{% endif %}">{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</span></div>
+  <div class="card-head">
+    <div><h2>System health</h2><p>Live checks refreshed automatically.</p></div>
+    <span class="status-label {% if overall_ok|default(false) %}status-ok{% else %}status-bad{% endif %}">{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</span>
+  </div>
   <div class="card-body" data-poll-url="/dashboard/partials/system-status" data-poll-interval="20000">
     {% include "partials/system_status.html" %}
   </div>
 </section>
 
-<section class="card" aria-labelledby="quick-access-title">
-  <div class="card-head"><div><h2 id="quick-access-title">Quick access</h2><p>Jump to the tools you use most.</p></div></div>
-  <div class="quick-grid">
-    <a class="quick" href="/connections">{{ icon('users') }}<span><strong>Connected accounts</strong><small>Google &amp; GitHub</small></span></a>
-    <a class="quick" href="/sandboxes">{{ icon('server') }}<span><strong>Sandboxes</strong><small>Run and inspect</small></span></a>
-    <a class="quick" href="/orchestration">{{ icon('activity') }}<span><strong>Orchestration</strong><small>Parallel batches</small></span></a>
-    <a class="quick" href="/files">{{ icon('cloud-upload') }}<span><strong>Files</strong><small>Upload &amp; share</small></span></a>
-    <a class="quick" href="/integrations">{{ icon('link') }}<span><strong>Integrations</strong><small>Services &amp; status</small></span></a>
-    <a class="quick" href="/mcp">{{ icon('terminal') }}<span><strong>MCP connections</strong><small>Agent links &amp; tools</small></span></a>
-    <a class="quick" href="/github">{{ icon('branch') }}<span><strong>GitHub controls</strong><small>Search 117 tools</small></span></a>
-    <a class="quick" href="/security">{{ icon('shield') }}<span><strong>Security</strong><small>Review access</small></span></a>
+<section class="card" id="task-activity" aria-labelledby="task-activity-title" data-poll-url="/dashboard/partials/tasks" data-poll-interval="5000">
+  {% include "partials/tasks.html" %}
+</section>
+
+{% set setup_items = setup_checklist|default([]) %}
+{% set setup_total = setup_items|length %}
+{% set setup_done = setup_items|selectattr('done')|list|length %}
+<section class="card" aria-labelledby="setup-title">
+  <div class="card-head">
+    <div><h2 id="setup-title">Day-one setup</h2><p>{{ setup_done }} of {{ setup_total }} complete · finish these to hand your agent a working project.</p></div>
+    <span class="status-label {% if setup_total and setup_done == setup_total %}status-ok{% else %}status-warn{% endif %}">{{ 'Ready' if setup_total and setup_done == setup_total else 'In progress' }}</span>
+  </div>
+  <div class="card-body">
+    <progress max="{{ setup_total }}" value="{{ setup_done }}" aria-label="Setup progress">{{ setup_done }} of {{ setup_total }} complete</progress>
+    <div class="stack mt-3">
+      {% for item in setup_items %}
+      <a class="check-row" href="{{ item.href }}">
+        <span class="status-dot {% if item.done %}status-active{% else %}status-sleeping{% endif %}" aria-hidden="true"></span>
+        <span class="list-main--grow">
+          <strong>{{ item.label }}</strong>
+          <span class="quiet-note">{{ item.hint }}</span>
+        </span>
+        <span class="status-label {% if item.done %}status-ok{% else %}status-warn{% endif %}">{{ 'Done' if item.done else 'Open' }}</span>
+      </a>
+      {% endfor %}
+    </div>
   </div>
 </section>
 
-{% if counts.error %}
-<div class="card card-danger">
+<section class="card" aria-labelledby="shortcuts-title">
+  <div class="card-head"><div><p class="eyebrow" id="shortcuts-title">Shortcuts</p><p>Everything else in this project, one click away.</p></div></div>
   <div class="card-body">
-    <div class="status-line">
-      <span class="status-dot status-error"></span>
-      <div><strong>{{ counts.error }} workspace{% if counts.error != 1 %}s{% endif %} need attention</strong><small class="quiet-note">Open Sandboxes to review the last error and retry.</small></div>
+    <div class="quick-grid">
+      <a class="quick" href="/connections">{{ icon('users') }}<span><strong>Connected accounts</strong><small>Google &amp; GitHub</small></span></a>
+      <a class="quick" href="/sandboxes">{{ icon('server') }}<span><strong>Sandboxes</strong><small>Run and inspect</small></span></a>
+      <a class="quick" href="/orchestration">{{ icon('activity') }}<span><strong>Orchestration</strong><small>Parallel batches</small></span></a>
+      <a class="quick" href="/files">{{ icon('cloud-upload') }}<span><strong>Files</strong><small>Upload &amp; share</small></span></a>
+      <a class="quick" href="/integrations">{{ icon('link') }}<span><strong>Integrations</strong><small>Services &amp; status</small></span></a>
+      <a class="quick" href="/mcp">{{ icon('terminal') }}<span><strong>MCP connections</strong><small>Agent links &amp; tools</small></span></a>
+      <a class="quick" href="/github">{{ icon('branch') }}<span><strong>GitHub controls</strong><small>Search 117 tools</small></span></a>
+      <a class="quick" href="/security">{{ icon('shield') }}<span><strong>Security</strong><small>Review access</small></span></a>
     </div>
-    <div class="list-actions mt-3"><a class="btn btn-sm" href="/sandboxes">Review workspaces</a></div>
   </div>
-</div>
-{% endif %}
+</section>
 
 <section class="card" aria-labelledby="workspaces-title">
-  <div class="card-head"><div><h2 id="workspaces-title">Workspaces</h2><p>Compute profiles in this project.</p></div><a class="btn btn-sm" href="/sandboxes">Manage all</a></div>
+  <div class="card-head"><div><h2 id="workspaces-title">Sandbox profiles</h2><p>Compute profiles in this project.</p></div><a class="btn btn-sm" href="/sandboxes">Manage all</a></div>
   {% if profiles %}
   <div class="list">
     {% for profile in profiles %}
     <article class="list-item">
       <div class="list-main"><span class="status-dot status-{{ profile.status if profile.status in ['active', 'sleeping', 'error'] else 'error' }}"></span><div><strong>{{ profile.name }}</strong><code>{{ profile.csb_sandbox_id }}</code><div class="list-meta"><span>{{ profile.status }}</span>{% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}{% if active_task_counts.get(profile.id) %}<span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>{% endif %}</div>{% if profile.last_error %}<p class="hint text-danger inline-note">{{ profile.last_error }}</p>{% endif %}</div></div>
-      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/sandboxes">Open</a></div>
+      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/sandboxes#profile-{{ profile.id }}">Open</a></div>
     </article>
     {% endfor %}
   </div>
   {% else %}
-  <div class="empty">{{ icon('server', 'icon') }}<strong>No workspaces yet</strong><p>Add a workspace to give your agents somewhere to run.</p><a class="btn btn-sm btn-primary mt-2" href="/sandboxes#add-sandbox">Add workspace</a></div>
+  <div class="empty">{{ icon('server', 'icon') }}<strong>No sandbox profiles yet</strong><p>Add a sandbox profile to give your agents somewhere to run.</p><a class="btn btn-sm btn-primary mt-2" href="/sandboxes#add-sandbox">Add sandbox profile</a></div>
   {% endif %}
-</section>
-
-<section class="card" data-poll-url="/dashboard/partials/tasks" data-poll-interval="5000">
-  {% include "partials/tasks.html" %}
 </section>
 {% endblock %}

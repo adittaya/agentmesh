@@ -11,9 +11,9 @@
 {% block content %}
 <header class="page-head">
   <div>
-    <p class="eyebrow">Workspace</p>
+    <p class="eyebrow">Project</p>
     <h1>Projects</h1>
-    <p class="page-subtitle">Each project isolates its accounts, keys, files, tasks and tool settings. Switch projects from the top bar at any time.</p>
+    <p class="page-subtitle">Each Project is an isolation boundary for its connected accounts, access keys, files, tasks and tool settings. Switch projects from the top bar at any time.</p>
   </div>
   <div class="action-row"><a class="btn" href="/security">{{ icon('shield') }} Review access</a></div>
 </header>
@@ -25,7 +25,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
         <div class="field"><label for="project-name">Project name</label><input id="project-name" name="name" class="input" placeholder="Mobile app" required></div>
-        <div class="field"><label for="project-id">Project ID <span class="muted">(optional)</span></label><input id="project-id" name="project_id" class="input mono" placeholder="mobile-app"></div>
+        <div class="field"><label for="project-id">Project ID <span class="muted">(optional)</span></label><input id="project-id" name="project_id" class="input mono" placeholder="mobile-app"><p class="hint mt-1">Used in machine-facing MCP links, for example <code>{{ base_url }}/mobile-app/MCP</code>. Pick something short your agents will recognize.</p></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create project</button>
     </form>
@@ -33,7 +33,7 @@
 </section>
 
 <section class="card" data-search-scope aria-labelledby="project-list-title">
-  <div class="card-head"><div><h2 id="project-list-title">Your projects</h2><p>{{ projects|length }} workspace{{ '' if projects|length == 1 else 's' }} available to this account.</p></div></div>
+  <div class="card-head"><div><h2 id="project-list-title">Your projects</h2><p>{{ projects|length }} project{{ '' if projects|length == 1 else 's' }} available to this account.</p></div></div>
   <div class="toolbar">
     <label class="search-field">
       <span class="sr-only">Search projects</span>
@@ -97,7 +97,7 @@
   </div>
   <p class="search-empty" data-search-empty hidden>No projects match your search or filter.</p>
   {% else %}
-  <div class="empty" data-search-empty>{{ icon('server', 'icon') }}<strong>No projects yet</strong><p>Create one above to isolate a new workspace.</p></div>
+  <div class="empty" data-search-empty>{{ icon('server', 'icon') }}<strong>No projects yet</strong><p>Create one above to isolate a new project.</p></div>
   {% endif %}
 </section>
 {% endblock %}

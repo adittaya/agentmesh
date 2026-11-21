@@ -50,19 +50,19 @@
           {% endfor %}
         </select>
       </div>
-      <details class="panel">
-        <summary>Access level</summary>
+      <details class="panel" open>
+        <summary>Access level <span class="muted">— least privilege by default</span></summary>
         <div class="details-body">
           <input type="hidden" name="scopes" value="">
           <div class="scope-grid">
             {% for value, label in scope_options %}
             <label class="check-row">
-              <input type="checkbox" name="scopes" value="{{ value }}" {% if value == '*' %}checked{% endif %}>
+              <input type="checkbox" name="scopes" value="{{ value }}" {% if value in ['sandbox', 'files'] %}checked{% endif %}>
               <span><strong>{{ label }}</strong><br><small class="hint"><code>{{ value }}</code></small></span>
             </label>
             {% endfor %}
           </div>
-          <p class="hint mt-2">Full access is selected by default. Choose specific tools only if you want to limit this key.</p>
+          <p class="hint mt-2">Sandbox and file scopes are preselected to keep new keys least-privilege. Add only the other scopes this agent needs; selecting <code>Full access</code> overrides all others.</p>
         </div>
       </details>
       <button type="submit" class="btn btn-primary mt-3">{{ icon("key", "icon icon-sm") }} Create key</button>

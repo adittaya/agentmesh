@@ -1,10 +1,12 @@
 {% from "macros/icons.html" import icon %}
+{% set first_task = active_tasks[0] if active_tasks else (recent_tasks[0] if recent_tasks else none) %}
+{% set first_profile_id = first_task.sandbox_id if first_task else none %}
 <div class="card-head">
   <div>
-    <h2>Task activity</h2>
-    <p>Real task records from this project.</p>
+    <h2 id="task-activity-title">Task activity</h2>
+    <p>Real task records from this project. Failed tasks include their error message.</p>
   </div>
-  <a class="btn btn-sm btn-ghost" href="/sandboxes">Open workspaces</a>
+  <a class="btn btn-sm btn-ghost" href="/sandboxes{% if first_profile_id %}#profile-{{ first_profile_id }}{% endif %}">Open workspaces</a>
 </div>
 
 <div class="card-body">
@@ -17,8 +19,8 @@
       <tbody>
         {% for task in active_tasks %}
         <tr>
-          <td data-label="Task"><code>{{ task.summary[:80] or 'Working…' }}</code></td>
-          <td data-label="Profile">{{ task.sandbox_name }}</td>
+          <td data-label="Task"><code>{{ task.summary[:80] or 'Working…' }}</code>{% if task.error_message %}<p class="hint text-danger inline-note">{{ task.error_message }}</p>{% endif %}</td>
+          <td data-label="Profile">{{ task.sandbox_name }}{% if task.sandbox_id %}<div class="quiet-note"><a href="/sandboxes#profile-{{ task.sandbox_id }}">Open workspaces</a></div>{% else %}<div class="quiet-note">Workspaces</div>{% endif %}</td>
           <td data-label="Type">{{ task.kind|replace('_', ' ') }}</td>
           <td data-label="Status"><span class="status-label status-warn"><span class="spinner" aria-hidden="true"></span>{{ task.status|title }}</span></td>
           <td data-label="Started">{{ task.started_at|timeago }}</td>
@@ -38,10 +40,10 @@
       <tbody>
         {% for task in recent_tasks[:8] %}
         <tr>
-          <td data-label="Task"><code>{{ task.summary[:80] or '—' }}</code></td>
-          <td data-label="Profile">{{ task.sandbox_name }}</td>
+          <td data-label="Task"><code>{{ task.summary[:80] or '—' }}</code>{% if task.error_message %}<p class="hint text-danger inline-note">{{ task.error_message }}</p>{% elif task.status in ['error', 'failed', 'interrupted'] %}<p class="hint text-danger inline-note">Failed without a detailed error message.</p>{% endif %}</td>
+          <td data-label="Profile">{{ task.sandbox_name }}{% if task.sandbox_id %}<div class="quiet-note"><a href="/sandboxes#profile-{{ task.sandbox_id }}">Open workspaces</a></div>{% else %}<div class="quiet-note">Workspaces</div>{% endif %}</td>
           <td data-label="Type">{{ task.kind|replace('_', ' ') }}</td>
-          <td data-label="Status"><span class="status-label {% if task.status == 'success' %}status-ok{% elif task.status == 'error' %}status-bad{% else %}status-warn{% endif %}">{{ task.status|title }}</span></td>
+          <td data-label="Status"><span class="status-label {% if task.status == 'success' %}status-ok{% elif task.status in ['error', 'failed', 'interrupted'] %}status-bad{% else %}status-warn{% endif %}">{{ task.status|title }}</span></td>
           <td data-label="Exit">{{ task.exit_code if task.exit_code is not none else '—' }}</td>
           <td data-label="Duration">{{ (task.duration_ms / 1000)|round(2) if task.duration_ms is not none else '—' }}{{ ' s' if task.duration_ms is not none else '' }}</td>
           <td data-label="Time">{{ task.finished_at|timeago }}</td>

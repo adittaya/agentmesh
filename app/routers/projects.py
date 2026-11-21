@@ -60,6 +60,7 @@ async def projects_page(request: Request, db: DbDep) -> Any:
         "projects.html",
         projects=projects,
         selected_project=_selected_project(request),
+        base_url=base_url,
         current_page="projects",
     )
 
@@ -78,6 +79,9 @@ async def create_project_action(
     except AppError as exc:
         flash(request, exc.message, "error")
         return RedirectResponse("/projects", status_code=303)
+    # create_project() already calls seed_project_records() for the new project,
+    # so its integrations and tool permissions exist before we activate it.
+    request.session["project_id"] = project.id
     flash(request, f"Project '{project.name}' created. Its accounts and settings are isolated.")
     return RedirectResponse("/projects", status_code=303)
 
@@ -87,12 +91,15 @@ async def select_project(
     project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    available = {item.id for item in await list_projects(db)}
-    if project_id not in available:
+    requested = str(project_id or "").strip()
+    projects = await list_projects(db)
+    available = {item.id: item.name for item in projects}
+    if not requested or requested not in available:
         flash(request, "That project is no longer available.", "error")
         return RedirectResponse("/projects", status_code=303)
-    request.session["project_id"] = project_id
-    flash(request, "Active project switched.")
+    # Only persist an id that exists in the project catalogue for this owner.
+    request.session["project_id"] = requested
+    flash(request, f"Active project switched to '{available[requested]}'.")
     return RedirectResponse("/projects", status_code=303)
 
 

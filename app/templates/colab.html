@@ -17,15 +17,17 @@
   </div>
   <div class="action-row">
     <a class="btn" href="/connections">{{ icon('users') }} Connected accounts</a>
-    {% if integration and integration.enabled and integration.configured %}<span class="status-label status-ok">Ready</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure Colab</a>{% endif %}
+    <a class="btn" href="/integrations">{{ icon('settings') }} Advanced integration settings</a>
+    {% if integration and integration.enabled and integration.configured %}<span class="status-label status-ok">Bridge ready</span>{% else %}<a class="btn btn-primary" href="/integrations">Configure Colab bridge</a>{% endif %}
   </div>
 </header>
 
 <section class="card" aria-labelledby="colab-status-title">
   <div class="card-head"><div><h2 id="colab-status-title">Connection status</h2><p class="muted">Read from the active project's integration record.</p></div><span class="tier-label">Basic</span></div>
   <div class="health-grid">
-    <div class="health-row"><span class="status-dot {% if integration and integration.enabled %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span><div><strong>Service: {{ 'Enabled' if integration and integration.enabled else 'Disabled' }}</strong><small>{{ integration.description if integration else 'No Colab integration record.' }}</small></div></div>
-    <div class="health-row"><span class="status-dot {% if integration and integration.configured %}status-active{% else %}status-warn{% endif %}" aria-hidden="true"></span><div><strong>Account: {{ 'Connected' if integration and integration.configured else 'Not connected' }}</strong><small>{{ integration.tools|length if integration else 0 }} tools are exposed to agents.</small></div></div>
+    <div class="health-row"><span class="status-dot {% if integration and integration.enabled %}status-active{% else %}status-error{% endif %}" aria-hidden="true"></span><div><strong>Bridge service: {{ 'Enabled' if integration and integration.enabled else 'Disabled' }}</strong><small>{{ integration.description if integration else 'No Colab integration record.' }}</small></div></div>
+    <div class="health-row"><span class="status-dot {% if integration and integration.configured %}status-active{% else %}status-warn{% endif %}" aria-hidden="true"></span><div><strong>Legacy bridge config: {{ 'Configured' if integration and integration.configured else 'Not configured' }}</strong><small>{{ integration.tools|length if integration else 0 }} tools are exposed to agents. This is the server-side integration config, not your website Google connection.</small></div></div>
+    <div class="health-row"><div><strong>Website Google connection</strong><small>Google sign-in and its PAT/token are managed in <a href="/connections">Connected accounts</a>. Connect there to use your own Colab quota.</small></div></div>
     {% if integration and integration.last_error %}<div class="health-row"><span class="status-dot status-error" aria-hidden="true"></span><div><strong>Last error</strong><small class="danger-text">{{ integration.last_error }}</small></div></div>{% endif %}
   </div>
 </section>
@@ -51,13 +53,14 @@
 </section>
 
 <section class="card" aria-labelledby="colab-tools-title">
-  <div class="card-head"><div><h2 id="colab-tools-title">Available tools</h2><p class="muted">Permissions are shared with MCP and agent access.</p></div><span class="tier-label tier-expert">Expert</span></div>
+  <div class="card-head"><div><h2 id="colab-tools-title">Available tools</h2><p class="muted">Current gate state is shown below; permissions are managed in <a href="/connections">Connected accounts</a>.</p></div><span class="tier-label tier-expert">Expert</span></div>
   {% for tool in tools %}
   <div class="tool-row">
     <div class="tool-copy"><strong><code>{{ tool.name }}</code></strong></div>
-    <button type="button" class="switch {% if tool.enabled %}is-on{% endif %}" role="switch" aria-checked="{{ 'true' if tool.enabled else 'false' }}" aria-label="{{ tool.name }} {{ 'enabled' if tool.enabled else 'disabled' }}" data-action-url="/ui/tools/permission" data-action-body='{{ {"integration":"colab_gpu","tool":tool.name,"enabled": not tool.enabled}|tojson }}' data-success="Permission updated."></button>
+    <span class="status-label {% if tool.enabled %}status-ok{% else %}status-warn{% endif %}">{{ 'Allowed' if tool.enabled else 'Blocked' }}</span>
   </div>
   {% endfor %}
+  <p class="hint mt-3">Managed in <a href="/connections">Connected accounts</a>; the same gates apply to MCP and agents.</p>
 </section>
 
 <p class="hint mt-3">GPU availability depends on your Colab plan and current capacity. Work runs in Colab, not in AgentMesh.</p>

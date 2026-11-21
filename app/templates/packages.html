@@ -25,9 +25,10 @@
   <div class="card-head"><div><h2 id="workflow-title">Approval workflow</h2><p class="muted">Installation never happens until a plan is reviewed and an approval token is supplied.</p></div><span class="tier-label">Basic</span></div>
   <ol class="stepper" data-stepper="packages">
     {% for label in ['Target', 'Resolve', 'Review', 'Download', 'Verify', 'Plan', 'Approve', 'Install'] %}
-    <li class="stepper-item" data-step="{{ loop.index0 }}" data-index="{{ loop.index }}">{{ label }}</li>
+    <li class="stepper-item" data-step="{{ loop.index0 }}" data-index="{{ loop.index }}" data-state="{{ 'current' if loop.first else 'todo' }}">{{ label }}</li>
     {% endfor %}
   </ol>
+  <p class="hint">Choose the target once here; every action below reuses this profile, your package list and the package manager selection.</p>
 
   <div class="form-grid two">
     <div class="field">
@@ -125,14 +126,27 @@
   </div>
 
   <div class="workflow-step">
-    <h3><span>8</span> Install and inspect</h3>
+    <h3><span>8</span> Approve and install</h3>
     <form class="stack" data-async data-async-target="#install-result" data-success="Installation finished." data-step="7" data-stepper="packages" data-package-form action="/ui/packages/install">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="approval-gate" role="note">
+        {{ icon('key', 'icon') }}
+        <div>
+          <strong>Approval gate</strong>
+          <p>Installation is blocked until a plan ID and its one-time approval token are supplied. The token is issued by the plan result above and is never stored by AgentMesh.</p>
+        </div>
+      </div>
       <div class="form-grid two">
         <div class="field"><label for="install-plan">Plan ID</label><input class="input mono" id="install-plan" name="plan_id" required placeholder="plan_…"></div>
-        <div class="field"><label for="approval-token">Approval token</label><input class="input mono" id="approval-token" name="approval_token" placeholder="From approval response"></div>
+        <div class="field">
+          <label for="approval-token">Approval token</label>
+          <div class="copy-field">
+            <input class="input mono" id="approval-token" name="approval_token" inputmode="text" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="Paste the token from the plan result" aria-describedby="approval-token-hint">
+            <button type="button" class="btn btn-sm" data-copy data-copy-source="#approval-token" data-copy-label="Token copied." aria-label="Copy approval token">{{ icon('copy', 'icon icon-sm') }} Copy</button>
+          </div>
+          <p class="hint" id="approval-token-hint">Paste the approval token from the plan result above.</p>
+        </div>
         <div class="field"><label for="install-timeout">Timeout (seconds)</label><input class="input" id="install-timeout" type="number" name="timeout_seconds" value="600" min="60" max="1800"></div>
-        <div class="field"><label for="install-sandbox">Target sandbox</label><select class="input" id="install-sandbox" data-package-sandbox name="sandbox_id" required><option value="">Choose a profile</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></div>
       </div>
       <div class="form-grid two">
         <label class="check-row"><input type="checkbox" name="verify_checksums" value="true" checked> Verify checksums</label>
@@ -148,11 +162,11 @@
     <form class="stack" data-async data-async-target="#status-result" data-success="Package status retrieved." data-package-form action="/ui/packages/status">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="status-sandbox">Sandbox</label><select class="input" id="status-sandbox" data-package-sandbox name="sandbox_id" required><option value="">Choose a profile</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="status-package">Package name</label><input class="input" id="status-package" name="package" required placeholder="curl"></div>
         <div class="field"><label for="status-manager">Manager</label><select class="input" id="status-manager" name="manager"><option value="">Auto-detect</option>{% for manager in managers %}<option value="{{ manager }}">{{ manager|upper }}</option>{% endfor %}</select></div>
         <div class="field"><label for="status-plan">Plan ID <span class="muted">(optional)</span></label><input class="input mono" id="status-plan" name="plan_id" placeholder="plan_…"></div>
       </div>
+      <p class="hint">Queries the shared target sandbox selected at the top of the workflow.</p>
       <button type="submit" class="btn">Check status</button>
     </form>
     <div id="status-result" data-action-result aria-live="polite"></div>

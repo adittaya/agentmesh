@@ -11,6 +11,7 @@
 
 <section class="card">
   <div class="card-head"><div><h2>Available services</h2><p>{{ integrations|length }} in your account</p></div></div>
+  <p class="hint">Secret config fields show <code>***configured***</code>; leave that value in place to keep the saved secret. “Check configuration” verifies config presence rather than making a live call.</p>
   <div class="list">
     {% for item in integrations %}
     <article class="list-item">
@@ -30,7 +31,7 @@
         <div class="list-actions">
           <form method="post" action="/dashboard/integrations/{{ item.key }}/test">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn btn-sm btn-ghost">Test</button>
+            <button type="submit" class="btn btn-sm btn-ghost">Check configuration</button>
           </form>
           <form method="post" action="/dashboard/integrations/{{ item.key }}/toggle">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

@@ -53,13 +53,13 @@
   {% if profiles %}
   <div class="grid-2">
     {% for profile in profiles %}
-    <article class="item-card" data-search-row data-category="{{ profile.status }}" data-search-text="{{ profile.name }} {{ profile.csb_sandbox_id }} {{ profile.status }}">
+    <article class="item-card" id="profile-{{ profile.id }}" data-status-card data-search-row data-category="{{ profile.status }}" data-search-text="{{ profile.name }} {{ profile.csb_sandbox_id }} {{ profile.status }}">
       <div class="item-card-head">
         <div>
           <h3>{{ profile.name }}</h3>
           <code>{{ profile.csb_sandbox_id }}</code>
         </div>
-        <span class="status-label {% if profile.status == 'active' %}status-ok{% elif profile.status == 'sleeping' %}status-warn{% else %}status-bad{% endif %}">
+        <span class="status-label {% if profile.status == 'active' %}status-ok{% elif profile.status == 'sleeping' %}status-warn{% else %}status-bad{% endif %}" data-status-label>
           {{ 'Active' if profile.status == 'active' else ('Sleeping' if profile.status == 'sleeping' else 'Needs attention') }}
         </span>
       </div>
@@ -76,7 +76,7 @@
       </div>
       <div id="sandbox-{{ loop.index }}-result" data-action-result aria-live="polite"></div>
 
-      <details class="disclosure">
+      <details class="disclosure" open>
         <summary>Execution workspace <span class="tier-label tier-advanced">Advanced</span></summary>
         <div class="disclosure-body">
           <form class="stack" data-async data-async-target="#sandbox-{{ loop.index }}-result" data-success="Command executed." action="/ui/sandbox/{{ profile.id }}/run" method="post">

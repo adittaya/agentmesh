@@ -88,7 +88,7 @@ async def toggle_integration(
     _csrf_guard(request, csrf_token)
     rec = await set_integration_enabled(db, key, enabled.lower() in {"1", "true", "on", "yes"})
     if rec is None:
-        flash(request, "Integration not found.", "error")
+        flash(request, f"Integration {key} not found.", "error")
     else:
         flash(request, f"{rec.name} {'enabled' if rec.enabled else 'disabled'}.")
     return RedirectResponse("/integrations", status_code=303)
@@ -112,9 +112,9 @@ async def configure_integration(
         return RedirectResponse("/integrations", status_code=303)
     rec = await update_integration_config(db, key, cfg)
     if rec is None:
-        flash(request, "Integration not found.", "error")
+        flash(request, f"Integration {key} not found.", "error")
     else:
-        flash(request, f"Saved configuration for {rec.name}.")
+        flash(request, f"{rec.name} configuration updated.")
     return RedirectResponse("/integrations", status_code=303)
 
 
@@ -138,7 +138,7 @@ async def configure_github_controls(
     _csrf_guard(request, csrf_token)
     rec = await get_integration(db, "github_mcp")
     if rec is None:
-        flash(request, "GitHub integration is not registered.", "error")
+        flash(request, "GitHub MCP integration is not registered.", "error")
         return RedirectResponse("/integrations", status_code=303)
 
     headers: dict[str, str] = {}
@@ -161,7 +161,7 @@ async def configure_github_controls(
     if rest_endpoint.strip():
         patch["rest_endpoint"] = rest_endpoint.strip()
     await update_integration_config(db, "github_mcp", patch)
-    flash(request, "GitHub controls saved.")
+    flash(request, "GitHub controls updated.")
     return RedirectResponse("/integrations", status_code=303)
 
 
@@ -175,11 +175,11 @@ async def test_integration_action(
     _csrf_guard(request, csrf_token)
     rec = await test_integration(db, key)
     if rec is None:
-        flash(request, "Integration not found.", "error")
+        flash(request, f"Integration {key} not found.", "error")
     elif rec.last_error:
         flash(request, f"{rec.name}: {rec.last_error}", "error")
     else:
-        flash(request, f"{rec.name} configuration/status check completed.")
+        flash(request, f"{rec.name} configuration check completed.")
     return RedirectResponse("/integrations", status_code=303)
 
 

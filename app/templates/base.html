@@ -30,15 +30,17 @@
     <div class="project-selector" data-project-selector>
       <button type="button" class="project-chip" data-project-toggle aria-haspopup="listbox" aria-expanded="false" aria-controls="project-menu">
         <span class="project-name">{{ current_project.name if current_project else 'Select project' }}</span>
-        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <div class="project-menu" id="project-menu" data-project-menu role="listbox" aria-label="Switch project" hidden>
         <p>Active project</p>
         {% for choice in project_choices %}
-        <a href="/projects/{{ choice.id }}/select" class="project-option" data-project-option="/projects/{{ choice.id }}/select" role="option" aria-selected="{{ 'true' if choice.active else 'false' }}">
-          <span>{{ choice.name }}</span>
-          {% if choice.active %}{{ icon('check', 'icon icon-sm') }}{% else %}<small>{{ choice.id }}</small>{% endif %}
-        </a>
+        <form method="post" action="/projects/{{ choice.id }}/select" data-project-switch data-project-name="{{ choice.name }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="project-option" data-project-option="/projects/{{ choice.id }}/select" role="option" aria-selected="{{ 'true' if choice.active else 'false' }}">
+            <span>{{ choice.name }}</span>
+            {% if choice.active %}{{ icon('check', 'icon icon-sm') }}{% else %}<small>{{ choice.id }}</small>{% endif %}
+          </button>
+        </form>
         {% else %}
         <p>No projects configured.</p>
         {% endfor %}
@@ -54,7 +56,7 @@
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
     </a>
 
-    <nav class="desktop-nav" aria-label="Main">
+    <nav class="desktop-nav" aria-label="Primary">
       <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}" {% if current_page == 'dashboard' %}aria-current="page"{% endif %}>Overview</a>
       <a href="/projects" class="{% if current_page == 'projects' %}active{% endif %}" {% if current_page == 'projects' %}aria-current="page"{% endif %}>Projects</a>
       <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}" {% if current_page == 'integrations' %}aria-current="page"{% endif %}>Integrations</a>
@@ -88,7 +90,7 @@
     <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a>
   </footer>
 
-  <nav class="bottom-nav" aria-label="Main">
+  <nav class="bottom-nav" aria-label="Mobile primary">
     <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}" {% if current_page == 'dashboard' %}aria-current="page"{% endif %}>
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg>
       <span>Overview</span>
@@ -112,9 +114,13 @@
         <span>More</span>
       </summary>
       <div class="more-panel" role="dialog" aria-label="More pages">
-        <div class="sheet-handle" aria-hidden="true"></div>
-        <button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close more pages">✕</button>
-        {% include "partials/more_links.html" %}
+        <div class="sheet-top">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <button type="button" class="icon-btn sheet-close" data-menu-close aria-label="Close more pages">✕</button>
+        </div>
+        <div class="sheet-scroll">
+          {% include "partials/more_links.html" %}
+        </div>
       </div>
     </details>
   </nav>
