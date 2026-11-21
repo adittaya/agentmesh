@@ -1,30 +1,44 @@
-{# Shared links for the desktop "More" menu and the mobile "More" sheet. #}
-{% macro nav_link(href, label, key) -%}
-<a href="{{ href }}" class="{% if current_page == key %}active{% endif %}" {% if current_page == key %}aria-current="page"{% endif %}>{{ label }}</a>
+{# Shared navigation for the desktop "More" menu and the full-screen mobile More page. #}
+{% from "macros/icons.html" import icon %}
+{% macro nav_item(href, label, hint, key, icon_name) -%}
+<a href="{{ href }}" class="more-nav-item {% if current_page == key %}active{% endif %}" {% if current_page == key %}aria-current="page"{% endif %}>
+  <span class="more-nav-icon">{{ icon(icon_name) }}</span>
+  <span class="more-nav-copy"><strong>{{ label }}</strong><small>{{ hint }}</small></span>
+  <span class="more-nav-chevron">{{ icon('chevron-right') }}</span>
+</a>
 {%- endmacro %}
 
-<div class="more-group">
-  <p class="more-label">Workspace</p>
-  {{ nav_link('/connections', 'Connected accounts', 'connections') }}
-  {{ nav_link('/sandboxes', 'Sandboxes', 'sandboxes') }}
-  {{ nav_link('/orchestration', 'Orchestration', 'orchestration') }}
-  {{ nav_link('/developer', 'Developer tools', 'developer') }}
-  {{ nav_link('/colab', 'Colab', 'colab') }}
-  {{ nav_link('/integrations', 'Integrations', 'integrations') }}
-</div>
+<section class="more-section">
+  <div class="more-section-head">
+    <h3>Workspace</h3>
+    <span class="more-section-note">6 destinations</span>
+  </div>
+  {{ nav_item('/connections', 'Connected accounts', 'Google and GitHub sign-ins', 'connections', 'users') }}
+  {{ nav_item('/sandboxes', 'Sandboxes', 'Environments where agents run', 'sandboxes', 'server') }}
+  {{ nav_item('/orchestration', 'Orchestration', 'Tasks, batches and workflows', 'orchestration', 'activity') }}
+  {{ nav_item('/integrations', 'Integrations', 'Services and connection status', 'integrations', 'link') }}
+  {{ nav_item('/developer', 'Developer tools', 'Addresses, tools and diagnostics', 'developer', 'code') }}
+  {{ nav_item('/colab', 'Colab', 'Notebook GPU sessions', 'colab', 'sparkles') }}
+</section>
 
-<div class="more-group">
-  <p class="more-label">Agent &amp; API</p>
-  {{ nav_link('/github', 'GitHub controls', 'github') }}
-  {{ nav_link('/universal-api', 'Universal API', 'universal-api') }}
-  {{ nav_link('/packages', 'Packages', 'packages') }}
-  {{ nav_link('/mcp', 'MCP connections', 'mcp') }}
-  {{ nav_link('/keys', 'Access keys', 'keys') }}
-  {{ nav_link('/agent-guide', 'Agent guide', 'guide') }}
-</div>
+<section class="more-section">
+  <div class="more-section-head">
+    <h3>Agent &amp; API</h3>
+    <span class="more-section-note">6 destinations</span>
+  </div>
+  {{ nav_item('/agent-guide', 'Agent guide', 'Set up your first agent', 'guide', 'rocket') }}
+  {{ nav_item('/github', 'GitHub controls', 'Search and run 117 tools', 'github', 'branch') }}
+  {{ nav_item('/universal-api', 'Universal API', 'One API for every tool', 'universal-api', 'terminal') }}
+  {{ nav_item('/packages', 'Packages', 'Approve and install packages', 'packages', 'package') }}
+  {{ nav_item('/mcp', 'MCP connections', 'Agent links and tools', 'mcp', 'link') }}
+  {{ nav_item('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key') }}
+</section>
 
-<div class="more-group">
-  <p class="more-label">Settings</p>
-  {{ nav_link('/security', 'Security', 'security') }}
-  {{ nav_link('/account', 'Account', 'account') }}
-</div>
+<section class="more-section">
+  <div class="more-section-head">
+    <h3>Settings</h3>
+    <span class="more-section-note">2 destinations</span>
+  </div>
+  {{ nav_item('/security', 'Security', 'Revoke and review access', 'security', 'shield') }}
+  {{ nav_item('/account', 'Account', 'Profile and password', 'account', 'settings') }}
+</section>

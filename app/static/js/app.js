@@ -328,8 +328,12 @@
       const owner = closeControl.closest("[data-menu]");
       if (owner) {
         owner.open = false;
-        const summary = owner.querySelector("summary");
-        if (summary) summary.focus();
+        // The full-screen sheet restores focus in its toggle handler, after
+        // the background's inert state has been cleared.
+        if (!owner.classList.contains("more-sheet")) {
+          const summary = owner.querySelector("summary");
+          if (summary) summary.focus();
+        }
       }
       return;
     }
@@ -351,11 +355,108 @@
     closeProjectMenu(true);
   });
 
-  // Keep the nav (and its scrim) above toasts only while the sheet is open.
+  // The full-screen "More" sheet is a modal: lock the page behind it, keep
+  // keyboard focus inside the dialog, and return focus to the trigger on close.
+  const SHEET_INERT_SELECTORS = [".topbar", "main.page", "footer", ".bottom-nav"];
+  const SHEET_FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), " +
+    "select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+  let activeSheet = null;
+  let sheetOverflow = "";
+  let sheetInertTargets = [];
+  let sheetInertState = [];
+  let sheetNavClick = false;
+
+  function sheetFocusable(panel) {
+    return Array.from(panel.querySelectorAll(SHEET_FOCUSABLE))
+      .filter((node) => !node.closest("[hidden]") && node.getAttribute("aria-hidden") !== "true");
+  }
+
+  function openSheetModal(sheet) {
+    if (activeSheet === sheet) return;
+    if (activeSheet) {
+      // Only one sheet may own the scroll lock and inert bookkeeping.
+      sheet.open = false;
+      return;
+    }
+    const panel = sheet.querySelector(".more-panel");
+    if (!panel) return;
+    activeSheet = sheet;
+    sheetNavClick = false;
+    panel.setAttribute("aria-modal", "true");
+    sheetOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    sheetInertTargets = SHEET_INERT_SELECTORS
+      .map((selector) => document.querySelector(selector))
+      // A sheet nested in .bottom-nav must not inert its own panel.
+      .filter((node) => node && !node.contains(sheet));
+    sheetInertState = sheetInertTargets.map((node) => node.hasAttribute("inert"));
+    sheetInertTargets.forEach((node) => node.setAttribute("inert", ""));
+    const entry = panel.querySelector(".sheet-close") || panel.querySelector(".more-nav-item");
+    if (entry) entry.focus({ preventScroll: true });
+  }
+
+  function closeSheetModal(sheet) {
+    if (activeSheet !== sheet) return;
+    activeSheet = null;
+    document.documentElement.style.overflow = sheetOverflow;
+    sheetOverflow = "";
+    sheetInertTargets.forEach((node, index) => {
+      if (sheetInertState[index]) node.setAttribute("inert", "");
+      else node.removeAttribute("inert");
+    });
+    sheetInertTargets = [];
+    sheetInertState = [];
+    const navigating = sheetNavClick;
+    sheetNavClick = false;
+    if (!navigating) {
+      const summary = sheet.querySelector("summary");
+      if (summary) summary.focus({ preventScroll: true });
+    }
+  }
+
   document.querySelectorAll(".more-sheet[data-menu]").forEach((sheet) => {
     sheet.addEventListener("toggle", () => {
       document.body.classList.toggle("sheet-open", sheet.open);
+      if (sheet.open) openSheetModal(sheet);
+      else closeSheetModal(sheet);
     });
+  });
+
+  // A nav link click means the page is about to change; leave focus alone.
+  document.addEventListener("click", (event) => {
+    if (!activeSheet) return;
+    const link = event.target.closest(".more-panel .more-nav-item");
+    if (!link || !activeSheet.contains(link)) return;
+    sheetNavClick = true;
+    // If navigation was cancelled and the sheet stays open, don't let this
+    // leak into a later, unrelated close.
+    window.setTimeout(() => { sheetNavClick = false; }, 1000);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (!activeSheet) return;
+    if (event.key === "Escape") {
+      // The menu handler above closes the sheet; Escape is not link navigation.
+      sheetNavClick = false;
+      return;
+    }
+    if (!activeSheet.open || event.key !== "Tab") return;
+    const panel = activeSheet.querySelector(".more-panel");
+    if (!panel) return;
+    const items = sheetFocusable(panel);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!panel.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
 
   // Sheets track the pointer 1:1 and hand its velocity to the dismiss spring.

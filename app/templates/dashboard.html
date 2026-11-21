@@ -2,65 +2,104 @@
 {% from "macros/icons.html" import icon %}
 {% block title %}Overview · AgentMesh{% endblock %}
 
-{% block breadcrumbs %}
-<nav class="breadcrumbs" aria-label="Breadcrumb">
-  <span aria-current="page">Overview</span>
-</nav>
-{% endblock %}
-
 {% block content %}
-<header class="page-head">
-  <div>
-    <p class="eyebrow">Project</p>
-    <h1>Overview</h1>
-    <p class="page-subtitle">Live state of {{ current_project.name if current_project else 'this project' }}. All numbers and statuses come from the active project's real records.</p>
-  </div>
-  <div class="action-row">
-    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add sandbox profile</a>
-    <a class="btn btn-primary" href="/agent-guide">{{ icon('terminal') }} Set up an agent</a>
-  </div>
-</header>
-
 {% set sandbox_issues = counts.error|default(0)|int %}
 {% set task_issues = failed_task_count|default(0)|int %}
 {% set account_issues = (connection_issue_count|default(0)|int) + (integration_issue_count|default(0)|int) %}
 {% set attention_total = sandbox_issues + task_issues + account_issues %}
-{% if attention_total %}
-<section class="card card-danger" aria-label="Needs attention">
-  <div class="card-body">
-    <div class="status-line">
-      <span class="status-dot status-error"></span>
-      <div><strong>{{ attention_total }} item{{ '' if attention_total == 1 else 's' }} need attention</strong><small class="quiet-note">Review these before handing work to an agent.</small></div>
-    </div>
-    <div class="list mt-3">
-      {% if sandbox_issues %}
-      <div class="list-item">
-        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ sandbox_issues }} sandbox profile{{ '' if sandbox_issues == 1 else 's' }} with errors</strong><p class="hint">Open the profile to read its last error and retry.</p></div></div>
-        <div class="list-actions"><a class="btn btn-sm" href="/sandboxes{% if error_profile_id %}#profile-{{ error_profile_id }}{% endif %}">Review profiles</a></div>
-      </div>
-      {% endif %}
-      {% if task_issues %}
-      <div class="list-item">
-        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ task_issues }} failed task{{ '' if task_issues == 1 else 's' }}</strong><p class="hint">Failed rows in Task activity show the error message.</p></div></div>
-        <div class="list-actions"><a class="btn btn-sm" href="#task-activity">Review tasks</a></div>
-      </div>
-      {% endif %}
-      {% if account_issues %}
-      <div class="list-item">
-        <div class="list-main"><span class="status-dot status-error"></span><div><strong>{{ account_issues }} connection or integration issue{{ '' if account_issues == 1 else 's' }}</strong><p class="hint">Reconnect an account or check a service status.</p></div></div>
-        <div class="list-actions"><a class="btn btn-sm" href="/connections">Review connections</a></div>
-      </div>
-      {% endif %}
+{% set has_agents = counts.total|default(0)|int > 0 %}
+
+<header class="context-head">
+  <div class="context-copy">
+    <p class="context-eyebrow">Project dashboard</p>
+    <h1>{{ current_project.name if current_project else 'Project' }}</h1>
+    <p class="context-subtitle">Monitor your agents, environments and integrations.</p>
+    <div class="context-meta">
+      <span class="context-live"><span class="status-dot status-active" aria-hidden="true"></span> Live</span>
+      <span class="context-divider" aria-hidden="true"></span>
+      <span>Workspace health <strong>{{ 'Operational' if overall_ok|default(false) else 'Degraded' }}</strong></span>
     </div>
   </div>
+  <div class="action-row cta-row">
+    {% if has_agents %}
+    <a class="btn btn-primary" href="/sandboxes">{{ icon('server') }} Open agents</a>
+    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add environment</a>
+    {% else %}
+    <a class="btn btn-primary" href="/agent-guide">{{ icon('rocket') }} Set up an agent</a>
+    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add sandbox profile</a>
+    {% endif %}
+  </div>
+</header>
+
+{% if attention_total %}
+{% if account_issues %}
+  {% set attention_title = 'GitHub connection needs attention' if connection_issue_count|default(0)|int > 0 else 'An integration needs attention' %}
+  {% set attention_description = 'Reconnect your GitHub account to restore integration functionality.' if connection_issue_count|default(0)|int > 0 else 'Check the affected service and reconnect it to restore functionality.' %}
+  {% set attention_tag = 'Integration issue' %}
+  {% set attention_href = '/connections' %}
+  {% set attention_action = 'Review connection' %}
+{% elif sandbox_issues %}
+  {% set attention_title = 'A sandbox profile has an error' %}
+  {% set attention_description = 'Open the profile to read its last error, then retry the environment.' %}
+  {% set attention_tag = 'Environment issue' %}
+  {% set attention_href = '/sandboxes' ~ ('#profile-' ~ error_profile_id if error_profile_id else '') %}
+  {% set attention_action = 'Review profile' %}
+{% else %}
+  {% set attention_title = 'A task failed' %}
+  {% set attention_description = 'Open Task activity to read the failure reason, then retry the task.' %}
+  {% set attention_tag = 'Task issue' %}
+  {% set attention_href = '#task-activity' %}
+  {% set attention_action = 'Review task' %}
+{% endif %}
+<section class="attention-card" aria-label="Action required">
+  <div class="attention-header">
+    <span class="attention-icon" aria-hidden="true">{{ icon('alert') }}</span>
+    <div class="attention-heading">
+      <p class="attention-eyebrow">Action required</p>
+      <h2 class="attention-title">{{ attention_title }}</h2>
+    </div>
+    <span class="attention-count">{{ attention_total }} issue{{ '' if attention_total == 1 else 's' }}</span>
+  </div>
+  <p class="attention-description">{{ attention_description }}</p>
+  <div class="attention-footer">
+    <span class="attention-tag">{{ attention_tag }}</span>
+    <a class="btn btn-primary btn-sm attention-action" href="{{ attention_href }}">{{ attention_action }} {{ icon('arrow-right') }}</a>
+  </div>
+  {% if attention_total > 1 %}
+  <div class="attention-others" aria-label="Other issues">
+    {% if sandbox_issues %}<a class="attention-chip" href="/sandboxes{% if error_profile_id %}#profile-{{ error_profile_id }}{% endif %}">{{ sandbox_issues }} environment issue{{ '' if sandbox_issues == 1 else 's' }}</a>{% endif %}
+    {% if task_issues %}<a class="attention-chip" href="#task-activity">{{ task_issues }} failed task{{ '' if task_issues == 1 else 's' }}</a>{% endif %}
+    {% if account_issues %}<a class="attention-chip" href="/connections">{{ account_issues }} connection issue{{ '' if account_issues == 1 else 's' }}</a>{% endif %}
+  </div>
+  {% endif %}
 </section>
 {% endif %}
 
-<section class="stat-grid" aria-label="Project summary">
-  <div class="stat"><span>Sandbox profiles</span><strong>{{ counts.total }}</strong><small>{{ counts.active }} running · {{ counts.sleeping }} asleep</small></div>
-  <div class="stat"><span>Integrations</span><strong>{{ integration_enabled_count|default(0) }}</strong><small>{{ integration_configured_count|default(0) }} ready · {{ integration_issue_count|default(0) }} need attention</small></div>
-  <div class="stat"><span>Running tasks</span><strong>{{ active_tasks|length }}</strong><small>queued or executing</small></div>
-  <div class="stat"><span>Files</span><strong>{{ file_count }}</strong><small>{{ storage_bytes|filesizeformat }} stored</small></div>
+<section class="metric-grid" aria-label="Project summary">
+  <a class="metric-card" href="/sandboxes">
+    <span class="metric-top"><span class="metric-icon">{{ icon('server') }}</span><span class="metric-label">Environments</span></span>
+    <strong class="metric-value">{{ counts.total }}</strong>
+    <span class="metric-context">{% if has_agents %}{{ counts.active }} running · {{ counts.sleeping }} asleep{% else %}No sandbox profiles created{% endif %}</span>
+    <span class="metric-link">{% if has_agents %}Open environments{% else %}Create environment{% endif %} {{ icon('chevron-right') }}</span>
+  </a>
+  <a class="metric-card {% if attention_total %}is-attention{% else %}is-ok{% endif %}" href="{{ attention_href if attention_total else '/integrations' }}">
+    <span class="metric-top"><span class="metric-icon">{{ icon('alert' if attention_total else 'shield') }}</span><span class="metric-label">Attention</span></span>
+    <strong class="metric-value">{{ attention_total }}</strong>
+    <span class="metric-context">{% if attention_total %}{{ attention_title }}{% else %}Everything is healthy{% endif %}</span>
+    <span class="metric-link">{% if attention_total %}Review issue{% else %}View status{% endif %} {{ icon('chevron-right') }}</span>
+  </a>
+  <a class="metric-card" href="/orchestration">
+    <span class="metric-top"><span class="metric-icon">{{ icon('activity') }}</span><span class="metric-label">Running tasks</span></span>
+    <strong class="metric-value">{{ active_tasks|length }}</strong>
+    <span class="metric-context">{% if active_tasks %}Queued or executing now{% else %}No tasks running{% endif %}</span>
+    <span class="metric-link">Open orchestration {{ icon('chevron-right') }}</span>
+  </a>
+  <a class="metric-card" href="/files">
+    <span class="metric-top"><span class="metric-icon">{{ icon('file') }}</span><span class="metric-label">Files</span></span>
+    <strong class="metric-value">{{ file_count }}</strong>
+    <span class="metric-context">{{ storage_bytes|filesizeformat }} stored in this project</span>
+    <span class="metric-link">Browse files {{ icon('chevron-right') }}</span>
+  </a>
 </section>
 
 <section class="card" aria-label="System health">

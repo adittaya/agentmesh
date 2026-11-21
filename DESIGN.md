@@ -108,3 +108,22 @@ Canvas `#0b0f14`, surface `#151a20`, surface 2 `#1e232b`, surface 3 `#293038`, l
 - The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; clearing it returns to OS preference.
 - Never introduce raw hex/rgba literals in templates or component CSS — add a role token instead. Palette was generated in OKLCH and emitted as hex for browser compatibility; keep the established hex notation.
 - Keep `DESIGN.md` in sync with the app and upload updates to the linked Stitch design system.
+
+## 9. Mobile-first information architecture
+
+The phone is the primary canvas, not a shrunken desktop. The mobile shell uses six persistent destinations, ordered by operator frequency: **Overview → Agents → Tasks → Connect → Files → More**.
+
+- **Overview** — project health, attention, live work and next actions.
+- **Agents** — sandbox profiles and the agent setup guide.
+- **Tasks** — orchestration, batches and failure reasons.
+- **Connect** — integrations, connected accounts and MCP links.
+- **Files** — workspace files and packages.
+- **More** — a **full-screen navigation page**, not a floating sheet. It hides the tab bar while open, has its own title and close control, and groups every remaining destination into three labelled sections: **Workspace**, **Agent & API**, **Settings**. Each row has an icon, a plain-language description and a chevron; only one column is ever scanned.
+
+The attention-first order is unchanged, but the dashboard now opens with a single context header: eyebrow **Project dashboard**, the project name as `h1`, one short description, and a **Live · Workspace health** line. The project name is the title — no repeated "Overview" breadcrumb. The primary CTA is the next best action ("Set up an agent" for a new project, "Open agents" once one exists); the secondary CTA is always visible underneath on phones.
+
+Problems use one compact **attention card**: `Action required`, issue count, a specific title, the impact in one sentence, a semantic tag, and a single next-action button. Additional issues appear as small chips, never as a second nested list.
+
+Summary tiles are **metric cards**, not number containers: each is a link with an icon, label, large tabular value, one line of real context and an explicit destination. All four share one height and the same internal rhythm.
+
+Spacing follows an 8px rhythm with 14–16px card padding, 44–48px touch targets, 14px page gutters and `108px + safe-area` bottom padding so the floating tab bar never covers content. Headers collapse to a 56px glass bar on phones (brand wordmark hidden, project chip retained). Secondary text uses measured AA contrast. The same components and IA are available on desktop; only the density changes.
