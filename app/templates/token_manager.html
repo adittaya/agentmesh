@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Google Token Manager · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/connections">Connected accounts</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Token Manager</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h1>Google Token Manager</h1>
+    <p class="page-subtitle">Generate a refresh token or mint a fresh access token for this project's connected Google account. Each project keeps its own encrypted connection.</p>
+  </div>
+  <nav class="action-row" aria-label="Token sections">
+    <a class="btn btn-ghost" href="/connections">{{ icon('users') }} Connected accounts</a>
+    <a class="btn btn-ghost" href="/colab/token">{{ icon('key') }} Colab access token</a>
+  </nav>
+</header>
+
+<section class="card" aria-labelledby="token-account-title">
+  <div class="card-head"><div><h2 id="token-account-title">Connected Google account</h2><p class="muted">Identity and token readiness for the active project.</p></div><span class="tier-label">{{ token_status.status }}</span></div>
+  <div class="card-body stack">
+    <div class="panel" role="group" aria-label="Google account details">
+      <div class="list-meta">
+        <span>Account: <strong>{{ token_status.account or 'Not connected' }}</strong></span>
+        <span>Google account ID: {% if token_status.account_id %}<code>{{ token_status.account_id }}</code>{% else %}<em>Not captured — reconnect to show it</em>{% endif %}</span>
+        <span>Connection: <strong>{{ token_status.status }}</strong></span>
+        <span>Access token expiry: <time datetime="{{ token_status.expires_at }}">{{ token_status.expires_label }}</time></span>
+      </div>
+      <p class="hint mt-2">{{ token_status.detail }}</p>
+      {% if token_status.expired %}
+      <p class="notice notice-warn mt-2">{{ icon('clock') }} The displayed access token has expired. Generate a new one, or let an MCP request refresh it automatically.</p>
+      {% endif %}
+      {% if not token_status.scope_ok and token_status.connected %}
+      <p class="notice notice-warn mt-2">{{ icon('alert') }} This connection is missing the Colab scope. Reconnect it in <a href="/connections">Connected accounts</a> before calling the Colab MCP endpoint.</p>
+      {% endif %}
+    </div>
+    <p class="hint">Refresh tokens and the OAuth client secret are encrypted on the server. Access tokens are refreshed automatically when they expire; manually generated tokens are shown only in the response that creates them.</p>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="refresh-token-title">
+  <div class="card-head"><div><h2 id="refresh-token-title">Generate Google Refresh Token</h2><p class="muted">Re-authorize with Google using offline access and copy the new refresh token once.</p></div><span class="tier-label">Basic</span></div>
+  <div class="card-body stack">
+    <form method="post" action="/dashboard/google/token/refresh-token/start" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-primary" {% if not oauth_config.configured %}disabled title="Save your Google OAuth client ID and secret first"{% endif %}>{{ icon('refresh') }} Generate Google Refresh Token</button>
+    </form>
+    {% if not oauth_config.configured %}
+    <p class="notice notice-warn">{{ icon('alert') }} Save the Google OAuth client ID and secret in <a href="/connections">Connected accounts</a> first.</p>
+    {% endif %}
+
+    {% if refresh_token %}
+    <div class="panel" role="group" aria-label="New Google refresh token">
+      <div class="field">
+        <span class="field-label">New Google refresh token</span>
+        <div class="input-with-action">
+          <input id="google-refresh-token" class="input mono" type="password" value="{{ refresh_token }}" readonly autocomplete="off" spellcheck="false" aria-label="Newly generated Google refresh token">
+          <button type="button" class="token-toggle" data-token-toggle aria-label="Show refresh token" aria-pressed="false">
+            <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
+          </button>
+        </div>
+        <p class="hint mt-1">Copy this now. It is shown once and is not written to browser storage, flash messages, URLs or logs. AgentMesh keeps an encrypted copy for automatic refresh.</p>
+      </div>
+      <div class="list-actions mt-3">
+        <button type="button" class="btn btn-sm" data-copy="" data-copy-source="#google-refresh-token" data-copy-label="Refresh token copied.">{{ icon('copy') }} Copy refresh token</button>
+      </div>
+      <div class="list-meta mt-3">
+        <span>Account: <strong>{{ token_status.account or 'Google account' }}</strong></span>
+        {% if token_status.account_id %}<span>Google account ID: <code>{{ token_status.account_id }}</code></span>{% endif %}
+      </div>
+    </div>
+    {% else %}
+    <p class="hint">Your current refresh token stays encrypted on the server. Use this when you need to rotate it after revoking an older token in Google.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="access-token-title">
+  <div class="card-head"><div><h2 id="access-token-title">Generate New Google Access Token</h2><p class="muted">Exchange the encrypted refresh token for a fresh Google OAuth bearer token.</p></div><span class="tier-label">Basic</span></div>
+  <div class="card-body stack">
+    <form method="post" action="/dashboard/google/token/access" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-primary">{{ icon('refresh') }} Generate New Google Access Token</button>
+    </form>
+
+    {% if access_token %}
+    <div class="panel" role="group" aria-label="New Google access token">
+      <div class="field">
+        <span class="field-label">New Google access token</span>
+        <div class="input-with-action">
+          <input id="google-access-token" class="input mono" type="password" value="{{ access_token.access_token }}" readonly autocomplete="off" spellcheck="false" aria-label="Newly generated Google access token">
+          <button type="button" class="token-toggle" data-token-toggle aria-label="Show access token" aria-pressed="false">
+            <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
+          </button>
+        </div>
+        <p class="hint mt-1">Send this as <code>Authorization: Bearer &lt;token&gt;</code> to <code>https://colaboratory.googleapis.com/mcp</code>. It is hidden by default and never written to browser storage.</p>
+      </div>
+      <div class="list-actions mt-3">
+        <button type="button" class="btn btn-sm" data-copy="" data-copy-source="#google-access-token" data-copy-label="Access token copied.">{{ icon('copy') }} Copy access token</button>
+        <form method="post" action="/dashboard/google/token/access">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Generate another</button>
+        </form>
+      </div>
+      <div class="list-meta mt-3">
+        <span>Account: <strong>{{ access_token.account }}</strong></span>
+        {% if access_token.account_id %}<span>Google account ID: <code>{{ access_token.account_id }}</code></span>{% endif %}
+        {% if access_token.expires_at %}<span>Expires: <time datetime="{{ access_token.expires_at }}">{{ access_token.expires_label }}</time></span>{% endif %}
+      </div>
+      {% if not access_token.scope_ok %}
+      <p class="notice notice-warn mt-3">{{ icon('alert') }} This connection was authorized without the Colab scope. Reconnect it in <a href="/connections">Connected accounts</a> so the token can call the Colab MCP endpoint.</p>
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="hint">No access token is shown until you generate one. Expired tokens refresh automatically for MCP requests without displaying or storing them in your browser.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

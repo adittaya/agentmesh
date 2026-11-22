@@ -212,3 +212,12 @@ Every project, including the **Default** project, owns its integration toggles a
 - Connecting a Google account enables that project's Colab bridge automatically; connecting a GitHub token enables the GitHub bridge. Explicit disables remain authoritative and can be undone with the new **Enable this bridge** button on `/mcp`.
 - Each endpoint card shows either the connected account or a direct link to the exact setup page, so the user never has to guess whether the missing piece is a toggle or an authorization.
 - The Default project behaves exactly like any other project; its dedicated paths have no prefix, while other projects use `/{project_id}/…`.
+
+## 16. Google Token Manager
+
+`/token-manager` is the project-level home for Google credential lifecycle actions. It reuses the existing Google OAuth client, callbacks, encrypted project connection and Colab minting service; it does not create a second OAuth app or a global credential store.
+
+- **Generate Google Refresh Token** is a CSRF-protected POST that starts the existing authorization-code flow with `access_type=offline` and `prompt=consent`. The callback stores the encrypted refresh token on the active project's connection and renders it once in a `no-store`, `no-referrer` response with masked reveal and `data-copy-source` copy controls.
+- **Generate New Google Access Token** is a separate CSRF-protected POST that calls the same `mint_colab_access_token()` path as the Colab tab. The fresh access token appears in one `no-store` response with the owning account, Google account ID, expiry, scope status and copy control.
+- The status panel shows the connected email, stable Google account ID (`sub`, captured from Google's ID token), connection state and access-token expiry. It reports that expired access tokens refresh automatically through the existing `resolve_active_token()` path.
+- Secrets survive in only two places: the encrypted database credential and the single DOM node in the response that created them. They are never placed in a URL, session, flash message, log, static asset or browser storage. The OAuth client secret is never sent to the browser.

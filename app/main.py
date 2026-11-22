@@ -209,6 +209,7 @@ async def security_headers(request: Request, call_next: Any) -> Any:
             "agent.md",
             "connections",
             "projects",
+            "token-manager",
             "account",
         }
     )
@@ -222,6 +223,7 @@ async def security_headers(request: Request, call_next: Any) -> Any:
         or path.startswith("/files")
         or path.startswith("/integrations")
         or path.startswith("/connections")
+        or path.startswith("/token-manager")
         or path.startswith("/account")
         or path.startswith("/projects")
         or path.startswith("/developer")

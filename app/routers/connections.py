@@ -25,8 +25,10 @@ from app.services.accounts import (
     exchange_google_code,
     get_connection,
     get_oauth_config,
+    google_token_status,
     list_connections,
     list_tool_permissions,
+    mint_colab_access_token,
     save_oauth_config,
     set_connection_active,
     set_connection_enabled,
@@ -41,10 +43,46 @@ public_router = APIRouter(include_in_schema=False)
 dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_site_auth)])
 
 OAUTH_STATE_KEY = "_google_oauth_state"
+TOKEN_MANAGER_PATH = "/token-manager"
+OAUTH_INTENT_CONNECT = "connect"
+OAUTH_INTENT_REFRESH_TOKEN = "refresh_token"
 
 
 def _oauth_state_key(project_id: str) -> str:
     return f"{OAUTH_STATE_KEY}:{project_id}"
+
+
+def _oauth_return_path(intent: str) -> str:
+    return TOKEN_MANAGER_PATH if intent == OAUTH_INTENT_REFRESH_TOKEN else "/connections"
+
+
+def _no_store(response: Any) -> Any:
+    """Keep one-time token responses out of browser and CDN caches."""
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+def _start_google_authorization(
+    request: Request, db: Any, config: dict[str, Any], intent: str
+) -> str:
+    """Create the existing per-project OAuth state and return Google's URL."""
+
+    project_id = get_project_id(db)
+    state_key = _oauth_state_key(project_id)
+    state = request.session.get(state_key)
+    if not isinstance(state, dict) or time.time() - float(state.get("at", 0)) > 600:
+        state = {"value": "", "at": time.time()}
+    state["value"] = secrets.token_urlsafe(32)
+    state["at"] = time.time()
+    state["project_id"] = project_id
+    state["intent"] = intent
+    request.session[state_key] = state
+    return build_google_authorize_url(
+        config["client_id"], config["redirect_uri"], state["value"], config["scopes"]
+    )
 
 
 def _csrf_guard(request: Request, token: str) -> None:
@@ -112,22 +150,11 @@ async def save_google_oauth_config(
 
 @dashboard_router.get("/auth/google/start")
 async def google_oauth_start(request: Request, db: DbDep) -> Any:
-    project_id = get_project_id(db)
     config = await get_oauth_config(db, get_base_url(request))
     if not config["configured"]:
         flash(request, "Add your Google OAuth client ID and secret first.", "error")
         return RedirectResponse("/connections", status_code=303)
-    state_key = _oauth_state_key(project_id)
-    state = request.session.get(state_key)
-    if not isinstance(state, dict) or time.time() - float(state.get("at", 0)) > 600:
-        state = {"value": "", "at": time.time()}
-    state["value"] = secrets.token_urlsafe(32)
-    state["at"] = time.time()
-    state["project_id"] = project_id
-    request.session[state_key] = state
-    url = build_google_authorize_url(
-        config["client_id"], config["redirect_uri"], state["value"], config["scopes"]
-    )
+    url = _start_google_authorization(request, db, config, OAUTH_INTENT_CONNECT)
     return RedirectResponse(url, status_code=303)
 
 
@@ -139,12 +166,20 @@ async def google_oauth_callback(
     state: str | None = None,
     error: str | None = None,
 ) -> Any:
-    if error:
-        flash(request, f"Google authorization was cancelled: {error}", "error")
-        return RedirectResponse("/connections", status_code=303)
     project_id = str(request.path_params.get("project_id") or get_project_id(db))
     state_key = _oauth_state_key(project_id)
     saved = request.session.get(state_key)
+    intent = OAUTH_INTENT_CONNECT
+    if isinstance(saved, dict) and saved.get("intent") in {
+        OAUTH_INTENT_CONNECT,
+        OAUTH_INTENT_REFRESH_TOKEN,
+    }:
+        intent = str(saved["intent"])
+    return_path = _oauth_return_path(intent)
+    if error:
+        request.session.pop(state_key, None)
+        flash(request, f"Google authorization was cancelled: {error}", "error")
+        return RedirectResponse(return_path, status_code=303)
     request.session.pop(state_key, None)
     if (
         not isinstance(saved, dict)
@@ -153,20 +188,96 @@ async def google_oauth_callback(
         or (saved.get("project_id") and saved["project_id"] != project_id)
     ):
         flash(request, "Invalid Google OAuth state. Try connecting again.", "error")
-        return RedirectResponse("/connections", status_code=303)
+        return RedirectResponse(return_path, status_code=303)
     if not code:
         flash(request, "Google did not return an authorization code.", "error")
-        return RedirectResponse("/connections", status_code=303)
+        return RedirectResponse(return_path, status_code=303)
     try:
         config = await get_oauth_config(db, get_base_url(request))
         token_data = await exchange_google_code(db, code, config["redirect_uri"])
         connection = await add_google_connection(db, token_data)
     except AppError as exc:
         flash(request, exc.message, "error")
-        return RedirectResponse("/connections", status_code=303)
+        return RedirectResponse(return_path, status_code=303)
     request.session["project_id"] = project_id
+    if intent == OAUTH_INTENT_REFRESH_TOKEN:
+        refresh_token = str(token_data.get("refresh_token") or "")
+        if not refresh_token:
+            flash(
+                request,
+                "Google did not return a refresh token. Revoke this app's access in your "
+                "Google account, then generate the refresh token again.",
+                "error",
+            )
+            return RedirectResponse(TOKEN_MANAGER_PATH, status_code=303)
+        # The refresh token is rendered once in this response. It is never
+        # flashed, stored in the session, logged or placed in a URL.
+        return await _render_token_manager(request, db, refresh_token=refresh_token)
     flash(request, f"Connected Google account {connection.account or connection.label}.")
     return RedirectResponse("/connections", status_code=303)
+
+
+async def _render_token_manager(
+    request: Request,
+    db: Any,
+    *,
+    refresh_token: str = "",
+    access_token: dict[str, Any] | None = None,
+) -> Any:
+    """Render the project Token Manager, with a secret in at most one response."""
+
+    response = render(
+        request,
+        "token_manager.html",
+        token_status=await google_token_status(db),
+        oauth_config=await get_oauth_config(db, get_base_url(request)),
+        refresh_token=refresh_token,
+        access_token=access_token,
+        current_page="token_manager",
+    )
+    return _no_store(response)
+
+
+@dashboard_router.get(TOKEN_MANAGER_PATH)
+async def token_manager_page(request: Request, db: DbDep) -> Any:
+    return await _render_token_manager(request, db)
+
+
+@dashboard_router.post("/dashboard/google/token/refresh-token/start")
+async def start_google_refresh_token(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+) -> Any:
+    """Start the existing OAuth flow again to obtain a fresh refresh token."""
+
+    _csrf_guard(request, csrf_token)
+    config = await get_oauth_config(db, get_base_url(request))
+    if not config["configured"]:
+        flash(request, "Add your Google OAuth client ID and secret first.", "error")
+        return RedirectResponse("/connections", status_code=303)
+    url = _start_google_authorization(request, db, config, OAUTH_INTENT_REFRESH_TOKEN)
+    return RedirectResponse(url, status_code=303)
+
+
+@dashboard_router.post("/dashboard/google/token/access")
+async def generate_google_access_token(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+) -> Any:
+    """Mint a fresh access token with the encrypted per-project refresh token."""
+
+    _csrf_guard(request, csrf_token)
+    try:
+        minted = await mint_colab_access_token(db)
+    except AppError as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse(TOKEN_MANAGER_PATH, status_code=303)
+    if minted is None:
+        flash(request, "Connect an active Google account before generating a token.", "error")
+        return RedirectResponse("/connections", status_code=303)
+    return await _render_token_manager(request, db, access_token=minted)
 
 
 @dashboard_router.post("/dashboard/connections/github")

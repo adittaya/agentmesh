@@ -282,6 +282,23 @@ async def fetch_google_profile(access_token: str) -> str:
     return str(data.get("email") or data.get("sub") or "") if isinstance(data, dict) else ""
 
 
+def _google_account_id(token_data: dict[str, Any]) -> str:
+    """Read the stable Google account ID from a token-endpoint ID token.
+
+    The ID token arrives directly from Google's HTTPS token endpoint. Its
+    payload is decoded only to display ``sub``; it is not used for auth.
+    """
+
+    raw = token_data.get("id_token")
+    if not isinstance(raw, str) or raw.count(".") < 2:
+        return ""
+    try:
+        payload = json.loads(_unb64(raw.split(".")[1]))
+    except Exception:
+        return ""
+    return str(payload.get("sub") or "") if isinstance(payload, dict) else ""
+
+
 def _expiry_from(token_data: dict[str, Any]) -> datetime | None:
     expires_in = token_data.get("expires_in")
     if not isinstance(expires_in, (int, float)):
@@ -294,19 +311,27 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
     if not access_token:
         raise AppError("Google access token missing.", status_code=502, code="google_token_missing")
     email = await fetch_google_profile(access_token)
+    account_id = str(
+        token_data.get("account_id")
+        or token_data.get("sub")
+        or _google_account_id(token_data)
+        or email
+        or ""
+    )
     expires_at = _expiry_from(token_data)
     stored = {
         "access_token": access_token,
         "refresh_token": token_data.get("refresh_token") or "",
         "token_type": token_data.get("token_type") or "Bearer",
         "scope": token_data.get("scope") or GOOGLE_SCOPES,
+        "account_id": account_id,
         "expires_at": expires_at.isoformat() if expires_at else "",
     }
     connection = ProviderConnection(
         project_id=get_project_id(db),
         provider="colab",
-        label=email or "Google account",
-        account=email,
+        label=email or account_id or "Google account",
+        account=email or account_id,
         credential_encrypted=encrypt_secret(json.dumps(stored)),
         is_active=True,
         is_enabled=True,
@@ -510,7 +535,80 @@ async def mint_colab_access_token(db: AsyncSession) -> dict[str, Any] | None:
         "expires_at": expires_at.isoformat() if expires_at else "",
         "expires_label": expires_at.strftime("%Y-%m-%d %H:%M UTC") if expires_at else "",
         "account": str(connection.account or connection.label or "Google account"),
+        "account_id": str(stored.get("account_id") or ""),
         "scope_ok": COLAB_OAUTH_SCOPE in scopes,
+    }
+
+
+async def google_token_status(db: AsyncSession) -> dict[str, Any]:
+    """Return display-safe metadata for this project's Google connection.
+
+    No access token, refresh token or OAuth client secret is included. The
+    result is intended only for the Token Manager page.
+    """
+
+    connections = await list_connections(db, "colab")
+    connection = next(
+        (item for item in connections if item.is_active and item.is_enabled), None
+    )
+    if connection is None and connections:
+        connection = connections[0]
+    if connection is None:
+        return {
+            "connected": False,
+            "active": False,
+            "enabled": False,
+            "account": "",
+            "account_id": "",
+            "has_refresh_token": False,
+            "scope_ok": False,
+            "expires_at": "",
+            "expires_label": "",
+            "expired": False,
+            "auto_refresh": False,
+            "status": "Not connected",
+            "detail": "Connect a Google account for this project before generating tokens.",
+        }
+
+    try:
+        stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    except Exception:
+        stored = {}
+    expires_at = as_utc(connection.expires_at) if connection.expires_at is not None else None
+    if expires_at is None and stored.get("expires_at"):
+        try:
+            expires_at = as_utc(datetime.fromisoformat(str(stored["expires_at"])))
+        except ValueError:
+            expires_at = None
+    has_refresh_token = bool(stored.get("refresh_token"))
+    scope_ok = COLAB_OAUTH_SCOPE in str(stored.get("scope") or "").split()
+    auto_refresh = has_refresh_token and connection.is_active and connection.is_enabled
+    if not connection.is_enabled:
+        status, detail = "Turned off", "Turn this Google connection on to generate tokens."
+    elif not connection.is_active:
+        status, detail = "Saved", "Select this Google account as the active account to generate tokens."
+    elif not has_refresh_token:
+        status, detail = "Needs attention", "Google did not return a refresh token. Reconnect the account and grant offline access."
+    elif not scope_ok:
+        status, detail = "Needs attention", "This connection is missing the Colab scope. Reconnect it to call the Colab MCP endpoint."
+    else:
+        status = "Ready"
+        detail = "Access tokens refresh automatically from the encrypted refresh token when they expire."
+
+    return {
+        "connected": True,
+        "active": bool(connection.is_active),
+        "enabled": bool(connection.is_enabled),
+        "account": str(connection.account or connection.label or "Google account"),
+        "account_id": str(stored.get("account_id") or ""),
+        "has_refresh_token": has_refresh_token,
+        "scope_ok": scope_ok,
+        "expires_at": expires_at.isoformat() if expires_at else "",
+        "expires_label": expires_at.strftime("%Y-%m-%d %H:%M UTC") if expires_at else "Unknown",
+        "expired": bool(expires_at is not None and expires_at <= utcnow()),
+        "auto_refresh": auto_refresh,
+        "status": status,
+        "detail": detail,
     }
 
 
