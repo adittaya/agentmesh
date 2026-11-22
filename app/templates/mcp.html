@@ -178,6 +178,16 @@
           <code>{{ endpoint.url }}</code>
           <button type="button" class="btn btn-sm" data-copy="{{ endpoint.url }}">{{ icon("copy", "icon icon-sm") }} Copy</button>
         </div>
+        {% if not endpoint.enabled %}
+        <form method="post" action="/dashboard/mcp/enable/{{ endpoint.integration }}" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm btn-primary">Enable this bridge</button>
+        </form>
+        {% elif not endpoint.configured %}
+        <p class="hint mt-2">Authorize this project in <a href="{{ endpoint.setup_href }}">{{ endpoint.setup_label }}</a> to make the endpoint ready.</p>
+        {% else %}
+        <p class="hint mt-2">{% if endpoint.account %}Using {{ endpoint.account }}. {% endif %}Ready for agents and MCP clients.</p>
+        {% endif %}
       </article>
       {% endfor %}
     </div>

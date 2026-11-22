@@ -29,7 +29,7 @@ from app.models import (
 )
 from app.project_context import DEFAULT_PROJECT_ID, get_project_id
 from app.security import decrypt_secret, encrypt_secret
-from app.services.integrations import BUILTIN_INTEGRATIONS
+from app.services.integrations import BUILTIN_INTEGRATIONS, set_integration_enabled
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -286,6 +286,10 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
     db.add(connection)
     await db.commit()
     await db.refresh(connection)
+    # A website Google connection is the credential for this project's Colab
+    # bridge. Enable the bridge so its MCP endpoint is ready immediately;
+    # the owner can still disable it explicitly in MCP Connections.
+    await set_integration_enabled(db, "colab_gpu", True)
     return connection
 
 
@@ -336,6 +340,7 @@ async def add_github_connection(db: AsyncSession, label: str, token: str) -> Pro
     db.add(connection)
     await db.commit()
     await db.refresh(connection)
+    await set_integration_enabled(db, "github_mcp", True)
     return connection
 
 

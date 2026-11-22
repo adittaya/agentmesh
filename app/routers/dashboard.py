@@ -27,7 +27,11 @@ from app.security import (
     require_site_auth,
     validate_csrf,
 )
-from app.services.accounts import list_tool_permissions
+from app.services.accounts import (
+    PROVIDER_BY_INTEGRATION,
+    active_connection,
+    list_tool_permissions,
+)
 from app.services.api_keys import (
     EXPIRY_OPTIONS,
     SCOPE_OPTIONS,
@@ -54,7 +58,7 @@ from app.services.files import (
     safe_original_name,
     store_upload_stream,
 )
-from app.services.integrations import integration_public, list_integrations
+from app.services.integrations import integration_public, list_integrations, set_integration_enabled
 from app.templating import flash, get_project_base_url, render, render_partial, timeago
 
 logger = logging.getLogger(__name__)
@@ -766,6 +770,8 @@ async def _mcp_context(request: Request, db: AsyncSession, **extra: Any) -> dict
         if path == "/MCP":
             continue
         item = integrations.get(endpoint.integration_key, {})
+        provider = PROVIDER_BY_INTEGRATION.get(endpoint.integration_key)
+        connection = await active_connection(db, provider) if provider else None
         endpoints.append(
             {
                 "path": path,
@@ -773,7 +779,12 @@ async def _mcp_context(request: Request, db: AsyncSession, **extra: Any) -> dict
                 "integration": endpoint.integration_key,
                 "name": item.get("name", endpoint.integration_key),
                 "enabled": bool(item.get("enabled")),
-                "configured": bool(item.get("configured")),
+                # A connected website account is a real credential even when
+                # the legacy integration registry has no server-side config.
+                "configured": bool(item.get("configured")) or connection is not None,
+                "account": (connection.account or connection.label) if connection else "",
+                "setup_href": "/connections" if provider else "/integrations",
+                "setup_label": "Connected accounts" if provider else "MCP Connections",
                 "tools": item.get("tools", []),
             }
         )
@@ -808,6 +819,22 @@ async def _mcp_context(request: Request, db: AsyncSession, **extra: Any) -> dict
 @router.get("/mcp")
 async def mcp_page(request: Request, db: DbDep) -> Any:
     return render(request, "mcp.html", **(await _mcp_context(request, db)))
+
+
+@router.post("/dashboard/mcp/enable/{key}")
+async def enable_mcp_endpoint(
+    key: str,
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    record = await set_integration_enabled(db, key, True)
+    if record is None:
+        flash(request, f"Integration {key} not found.", "error")
+    else:
+        flash(request, f"{record.name} enabled for this project.")
+    return _redirect("/mcp")
 
 
 @router.post("/dashboard/mcp/create")

@@ -202,3 +202,12 @@ The website and its MCP endpoints expose every current official Colab MCP tool: 
 - `colab_install_packages` is implemented as a guarded `execute_code` pip call, and `colab_get_execution` resolves to the live `execute_code` result.
 - Native tool names and their legacy aliases share one permission row, so disabling a tool in Connected accounts blocks both spellings.
 - MCP responses are decoded from JSON or Server-Sent Events, matching the shapes returned by the live endpoint.
+
+## 15. Project-scoped MCP endpoint readiness
+
+Every project, including the **Default** project, owns its integration toggles and provider connections. The MCP directory now explains and repairs that state in place instead of showing a bare "Not ready" chip:
+
+- A connected Google or GitHub account counts as a configured credential for its MCP endpoint, even when no legacy server-side integration config exists.
+- Connecting a Google account enables that project's Colab bridge automatically; connecting a GitHub token enables the GitHub bridge. Explicit disables remain authoritative and can be undone with the new **Enable this bridge** button on `/mcp`.
+- Each endpoint card shows either the connected account or a direct link to the exact setup page, so the user never has to guess whether the missing piece is a toggle or an authorization.
+- The Default project behaves exactly like any other project; its dedicated paths have no prefix, while other projects use `/{project_id}/…`.
