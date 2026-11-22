@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
+from app.exceptions import AppError
 from app.models import OAuthClientConfig, ProviderConnection, User
 from app.project_context import DEFAULT_PROJECT_ID
 from app.security import decrypt_secret, encrypt_secret
+from app.services.accounts import exchange_google_code, save_oauth_config
 from app.services.integrations import set_integration_enabled
 from app.services.mcp_gateway import load_config as integration_load_config
 
@@ -518,3 +520,56 @@ def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:
     assert 'class="desktop-nav"' not in login.text
     assert 'class="bottom-nav"' not in login.text
     assert "Welcome back" in login.text
+
+
+@pytest.mark.parametrize(
+    ("google_error", "expected_code", "expected_text"),
+    [
+        ("invalid_client", "google_invalid_client", "Re-enter the current"),
+        ("redirect_uri_mismatch", "google_redirect_uri_mismatch", "Authorized redirect URIs"),
+        ("invalid_grant", "google_invalid_grant", "Try connecting the account again"),
+        ("temporarily_unavailable", "google_token_exchange_failed", "temporarily_unavailable"),
+    ],
+)
+def test_google_exchange_errors_are_explained(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    google_error: str,
+    expected_code: str,
+    expected_text: str,
+) -> None:
+    class _Response:
+        status_code = 400
+
+        def json(self) -> dict[str, str]:
+            return {"error": google_error}
+
+    class _Client:
+        def __init__(self, *_: Any, **__: Any) -> None:
+            return None
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+        async def post(self, *_: Any, **__: Any) -> _Response:
+            return _Response()
+
+    monkeypatch.setattr("app.services.accounts.httpx.AsyncClient", _Client)
+
+    async def run() -> None:
+        async with AsyncSessionLocal() as db:
+            await save_oauth_config(
+                db,
+                "client.apps.googleusercontent.com",
+                "client-secret",
+                "https://example.test/auth/google/callback",
+            )
+            with pytest.raises(AppError) as caught:
+                await exchange_google_code(db, "code", "https://example.test/auth/google/callback")
+            assert caught.value.code == expected_code
+            assert expected_text in caught.value.message
+
+    client.portal.call(run)

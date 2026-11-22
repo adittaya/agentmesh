@@ -228,8 +228,39 @@ async def exchange_google_code(db: AsyncSession, code: str, redirect_uri: str) -
             headers={"Accept": "application/json"},
         )
     if response.status_code >= 400:
+        error = ""
+        try:
+            failure = response.json()
+            if isinstance(failure, dict):
+                error = str(failure.get("error") or "")
+        except ValueError:
+            pass
+        if error == "invalid_client":
+            raise AppError(
+                "Google rejected this OAuth client (invalid_client). Re-enter the current "
+                "Client ID and Client secret in Connected accounts for this project, and "
+                "make sure both come from the same Google Cloud project as the redirect "
+                "URI and test users.",
+                status_code=502,
+                code="google_invalid_client",
+            )
+        if error == "redirect_uri_mismatch":
+            raise AppError(
+                "Google rejected the redirect address. Copy the exact address shown in "
+                "Connected accounts into Authorized redirect URIs in Google Cloud.",
+                status_code=502,
+                code="google_redirect_uri_mismatch",
+            )
+        if error == "invalid_grant":
+            raise AppError(
+                "Google rejected the sign-in code. Try connecting the account again.",
+                status_code=502,
+                code="google_invalid_grant",
+            )
         raise AppError(
-            f"Google token exchange failed ({response.status_code}).",
+            f"Google token exchange failed ({response.status_code}"
+            + (f", {error}" if error else "")
+            + ").",
             status_code=502,
             code="google_token_exchange_failed",
         )

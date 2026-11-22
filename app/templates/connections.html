@@ -43,6 +43,7 @@
           <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
         </div>
       </div>
+      <p class="hint mt-1">These settings are per project. Use the same project where you registered this redirect URI and added test users. If you regenerate the client secret in Google, paste the new one here and save again — an old secret causes <code>invalid_client</code>.</p>
       <p class="hint mt-1">Leave the secret as <code>***configured***</code> to keep the one you already saved.</p>
       <button type="submit" class="btn btn-primary mt-2">Save Google settings</button>
     </form>
