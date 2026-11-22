@@ -291,6 +291,30 @@ def test_oauth_redirect_uri_is_project_scoped(client: TestClient) -> None:
         f"https://agentmesh.example/{project_id}/auth/google/callback"
     )
 
+    page = client.get("/projects")
+    assert "http://testserver/auth/google/callback" in page.text
+    assert f"http://testserver/{project_id}/auth/google/callback" in page.text
+
+
+def test_projects_page_uses_saved_redirect_uri(client: TestClient) -> None:
+    project_id = client.portal.call(_create_project, "Project B", "project-b")
+
+    async def _save_custom_redirect() -> None:
+        async with AsyncSessionLocal() as db:
+            set_project_id(db, project_id)
+            await save_oauth_config(
+                db,
+                "client-123.apps.googleusercontent.com",
+                "secret-abc",
+                "https://oauth.example.test/custom/callback",
+            )
+
+    client.portal.call(_save_custom_redirect)
+    page = client.get("/projects")
+    assert "https://oauth.example.test/custom/callback" in page.text
+    assert f"http://testserver/{project_id}/auth/google/callback" not in page.text
+    assert "secret-abc" not in page.text
+
 
 def test_project_scoped_google_oauth_callback(
     client: TestClient, monkeypatch: pytest.MonkeyPatch

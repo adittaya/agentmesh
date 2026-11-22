@@ -6,12 +6,15 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.exceptions import AppError
+from app.models import OAuthClientConfig
 from app.project_context import DEFAULT_PROJECT_ID
 from app.security import require_site_auth, validate_csrf
+from app.services.accounts import default_redirect_uri
 from app.services.projects import (
     create_project,
     delete_project,
@@ -50,11 +53,19 @@ async def projects_page(request: Request, db: DbDep) -> Any:
     await ensure_default_project(db)
     projects = [project_public(item) for item in await list_projects(db)]
     base_url = get_base_url(request)
+    configured = {
+        row.project_id: row.redirect_uri
+        for row in (await db.scalars(select(OAuthClientConfig))).all()
+        if row.redirect_uri
+    }
     for project in projects:
         project["endpoints"] = [
             {"label": label, "url": f"{base_url}/{project['id']}/{path}"}
             for path, label in MCP_PATHS
         ]
+        project["oauth_redirect_uri"] = configured.get(project["id"]) or default_redirect_uri(
+            base_url, project["id"]
+        )
     return render(
         request,
         "projects.html",

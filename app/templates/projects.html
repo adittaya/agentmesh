@@ -75,6 +75,10 @@
         <details class="disclosure">
           <summary>Links &amp; settings</summary>
           <div class="disclosure-body stack">
+            <div class="field"><span class="field-label">Google sign-in redirect for this project</span>
+              <div class="copy-field"><code>{{ project.oauth_redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ project.oauth_redirect_uri }}">{{ icon('copy', 'icon icon-sm') }} Copy</button></div>
+              <p class="hint mt-1">Add this address as an authorized redirect URI in your Google OAuth client, then add the Gmail accounts that should be allowed to sign in as test users. Switch to this project and open <a href="/connections">Connected accounts</a> to save its client ID and secret.</p>
+            </div>
             <div class="field"><span class="field-label">MCP links for this project</span>
               <div class="list">
                 {% for endpoint in project.endpoints %}
