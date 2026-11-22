@@ -11,10 +11,10 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.database import AsyncSessionLocal
-from app.models import ProviderConnection, utcnow
+from app.models import OAuthClientConfig, ProviderConnection, utcnow
 from app.project_context import DEFAULT_PROJECT_ID, set_project_id
 from app.security import decrypt_secret, encrypt_secret
 from app.services.accounts import resolve_active_token
@@ -209,6 +209,32 @@ def test_token_manager_page_shows_account_status_without_secrets(
 
     client.cookies.clear()
     assert client.get("/token-manager").status_code == 401
+
+
+def test_refresh_token_button_always_gives_feedback(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_owner(client)
+
+    async def _remove_oauth_config() -> None:
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(OAuthClientConfig))
+            await db.commit()
+
+    client.portal.call(_remove_oauth_config)
+    page = client.get("/token-manager")
+    assert page.status_code == 200
+    assert "Save the Google OAuth client ID and secret" in page.text
+    assert "disabled title=" not in page.text
+
+    token = _csrf(client, "/token-manager")
+    response = client.post(
+        "/dashboard/google/token/refresh-token/start",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/connections"
 
 
 def test_generate_refresh_token_returns_it_once(
