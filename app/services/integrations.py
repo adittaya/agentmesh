@@ -54,12 +54,13 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
             {"name": "colab_create_session", "description": "Create a Python execution session."},
             {"name": "colab_execute_code", "description": "Execute Python code."},
             {"name": "colab_get_execution", "description": "Retrieve execution status and results."},
-            {"name": "colab_install_packages", "description": "Install Python packages."},
-            {"name": "colab_upload_file", "description": "Upload input files."},
-            {"name": "colab_download_file", "description": "Retrieve output files."},
+            {"name": "colab_install_packages", "description": "Install Python packages in a runtime."},
+            {"name": "colab_upload_file", "description": "Upload a text or base64 file to a runtime."},
+            {"name": "colab_download_file", "description": "Download a file from a runtime as text or base64."},
             {"name": "colab_list_sessions", "description": "List active sessions."},
             {"name": "colab_delete_session", "description": "Delete a session."},
             {"name": "colab_stop_runtime", "description": "Stop a runtime."},
+            {"name": "colab_get_subscription", "description": "Check the connected account's Colab subscription tier."},
         ],
     },
     {
@@ -268,7 +269,7 @@ def _merge_config_preserving_masks(new: Any, existing: Any, key_name: str | None
 async def ensure_builtin_integrations(db: AsyncSession) -> None:
     project_id = get_project_id(db)
     existing = {
-        row.key
+        row.key: row
         for row in (
             await db.scalars(
                 select(Integration).where(Integration.project_id == project_id)
@@ -278,6 +279,32 @@ async def ensure_builtin_integrations(db: AsyncSession) -> None:
     changed = False
     for item in BUILTIN_INTEGRATIONS:
         if item["key"] in existing:
+            # Keep existing credentials, toggles and custom tools, but add any
+            # newly supported built-in tools so old deployments gain them.
+            record = existing[item["key"]]
+            try:
+                permissions = json.loads(record.permissions_json or "{}")
+            except ValueError:
+                permissions = {}
+            if not isinstance(permissions, dict):
+                permissions = {}
+            tools = permissions.get("tools")
+            if not isinstance(tools, list):
+                tools = []
+            known = {
+                str(tool.get("name"))
+                for tool in tools
+                if isinstance(tool, dict) and tool.get("name")
+            }
+            missing = [
+                dict(tool)
+                for tool in item.get("tools", [])
+                if tool.get("name") not in known
+            ]
+            if missing:
+                permissions["tools"] = [*tools, *missing]
+                record.permissions_json = json.dumps(permissions, ensure_ascii=False)
+                changed = True
             continue
         rec = Integration(
             project_id=project_id,

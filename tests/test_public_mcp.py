@@ -174,7 +174,7 @@ def test_colab_tool_through_public_endpoint(
     async def fake_call(_integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
         return {"tool": tool_name, "arguments": arguments}
 
-    monkeypatch.setattr("app.routers.mcp_public.call_colab_mcp", fake_call)
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
     response = client.post(
         "/Collab/MCP", json=_rpc("colab_execute_code", {"code": "print(1)"})
     )
@@ -255,7 +255,7 @@ def test_universal_call_routes_to_toggled_integration(
     async def fake_call(_integration: Any, tool_name: str, _arguments: dict[str, Any]) -> Any:
         return {"tool": tool_name, "via": "universal"}
 
-    monkeypatch.setattr("app.routers.mcp_public.call_colab_mcp", fake_call)
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
     allowed = client.post("/MCP", json=_rpc("colab_check_gpu"))
     assert allowed.json()["result"]["structuredContent"] == {
         "tool": "colab_check_gpu",

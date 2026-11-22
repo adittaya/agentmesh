@@ -52,7 +52,7 @@ from app.services.accounts import (
     resolve_active_token,
 )
 from app.services.bridge import BridgeClient, get_bridge_client
-from app.services.colab import call_colab_mcp
+from app.services.colab import call_colab_tool
 from app.services.github_catalog import github_catalog_tools
 from app.services.github_mcp import call_github_mcp
 from app.services.github_rest import call_github_rest_tool
@@ -205,7 +205,7 @@ async def _colab_tool(
     name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     try:
-        result = await call_colab_mcp(integration, name, args)
+        result = await call_colab_tool(integration, name, args)
     except Exception as exc:
         await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
         raise
@@ -290,6 +290,19 @@ COLAB_TOOL_NAMES = {
     "colab_list_sessions": _colab_tool,
     "colab_delete_session": _colab_tool,
     "colab_stop_runtime": _colab_tool,
+    "colab_get_subscription": _colab_tool,
+    # Native Colab MCP names can also be called directly. They share the same
+    # website permission rows as the legacy aliases below.
+    "create_runtime": _colab_tool,
+    "list_runtimes": _colab_tool,
+    "get_runtime": _colab_tool,
+    "delete_runtime": _colab_tool,
+    "create_session": _colab_tool,
+    "list_sessions": _colab_tool,
+    "delete_session": _colab_tool,
+    "execute_code": _colab_tool,
+    "get_subscription": _colab_tool,
+    "list_runtime_specs": _colab_tool,
 }
 
 SANDBOX_TOOL_NAMES: dict[str, ToolHandler] = {
@@ -352,6 +365,18 @@ ENDPOINTS: dict[str, _Endpoint] = {
 # per-tool permission controls. Unknown names fall through to the website
 # default (enabled) so legacy GitHub fallback calls keep working.
 TOOL_ALIASES: dict[str, dict[str, str]] = {
+    "colab_gpu": {
+        "create_runtime": "colab_start_runtime",
+        "list_runtimes": "colab_list_runtimes",
+        "get_runtime": "colab_get_runtime",
+        "delete_runtime": "colab_stop_runtime",
+        "create_session": "colab_create_session",
+        "list_sessions": "colab_list_sessions",
+        "delete_session": "colab_delete_session",
+        "execute_code": "colab_execute_code",
+        "get_subscription": "colab_get_subscription",
+        "list_runtime_specs": "colab_check_gpu",
+    },
     "codesandbox_compute": {
         "list_sandboxes": "sandbox_list",
         "run_command": "sandbox_run",

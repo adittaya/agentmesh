@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.security import require_api_scope
 from app.services.accounts import is_tool_enabled
-from app.services.colab import call_colab_mcp
+from app.services.colab import call_colab_tool
 from app.services.integrations import get_integration
 
 router = APIRouter(
@@ -41,6 +41,7 @@ COLAB_TOOLS = {
     "colab_list_sessions",
     "colab_delete_session",
     "colab_stop_runtime",
+    "colab_get_subscription",
 }
 
 
@@ -51,7 +52,7 @@ async def _run_tool(db: AsyncSession, tool_name: str, arguments: dict[str, Any])
     if not await is_tool_enabled(db, "colab_gpu", tool_name):
         raise HTTPException(status_code=403, detail=f"Colab tool '{tool_name}' is disabled in MCP Connections.")
     try:
-        result = await call_colab_mcp(integration, tool_name, arguments)
+        result = await call_colab_tool(integration, tool_name, arguments)
     except Exception as exc:
         from app.services.integrations import record_integration_result
         await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
@@ -120,3 +121,7 @@ async def colab_delete_session(body: ToolCallRequest, db: DbDep) -> dict[str, An
 @router.post("/stop-runtime")
 async def colab_stop_runtime(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
     return await _run_tool(db, "colab_stop_runtime", body.arguments)
+
+@router.post("/get-subscription")
+async def colab_get_subscription(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_get_subscription", body.arguments)

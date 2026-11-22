@@ -193,3 +193,12 @@ Where the prototype had no real backing data (counts, keys, sessions), the app c
 - The response shows only the access token, the owning account, its expiry and whether the `colaboratory` scope is present. The refresh token, OAuth client secret and stored access token never enter a template context.
 - The token is intended for `Authorization: Bearer <token>` against `https://colaboratory.googleapis.com/mcp`. A missing Colab scope shows a reconnect notice instead of a misleading token.
 - Without an active connection the POST redirects to `/connections`; on a Google failure it redirects back with a generic error. Neither path carries the token.
+
+## 14. Complete Colab tool coverage
+
+The website and its MCP endpoints expose every current official Colab MCP tool: `create_runtime`, `list_runtimes`, `get_runtime`, `delete_runtime`, `create_session`, `list_sessions`, `delete_session`, `execute_code`, `get_subscription` and `list_runtime_specs`. All 13 legacy `colab_*` names remain valid and map to those canonical tools, so existing routes, saved agents, toggles and permissions keep working.
+
+- `colab_upload_file` and `colab_download_file` perform real file transfer through the runtime's trusted `.colab.dev` connection, not a simulation. Upload accepts text or `content_base64`; download returns text or base64. Runtime proxy tokens stay server-side and are never logged or returned to the browser.
+- `colab_install_packages` is implemented as a guarded `execute_code` pip call, and `colab_get_execution` resolves to the live `execute_code` result.
+- Native tool names and their legacy aliases share one permission row, so disabling a tool in Connected accounts blocks both spellings.
+- MCP responses are decoded from JSON or Server-Sent Events, matching the shapes returned by the live endpoint.

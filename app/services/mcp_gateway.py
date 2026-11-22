@@ -149,6 +149,33 @@ def _normalize_allowed_tools(value: Any) -> set[str] | None:
     return allowed or None
 
 
+def _decode_mcp_response(response: httpx.Response) -> dict[str, Any]:
+    """Decode a JSON or Server-Sent Events MCP response into one JSON object."""
+
+    headers = getattr(response, "headers", None) or {}
+    content_type = str(headers.get("content-type", "")).lower()
+    if "text/event-stream" in content_type:
+        payload: dict[str, Any] = {}
+        for line in response.text.splitlines():
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if not raw or raw == "[DONE]":
+                continue
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and ("result" in event or "error" in event):
+                payload = event
+        return payload or {"raw": response.text[:4000]}
+    try:
+        data = response.json()
+    except ValueError:
+        return {"raw": response.text[:4000]}
+    return data if isinstance(data, dict) else {"raw": str(data)[:4000]}
+
+
 def _is_tool_allowed(integration: Integration, tool_name: str) -> bool:
     config = load_config(integration)
     perms = config.get("permissions") if isinstance(config.get("permissions"), dict) else {}
@@ -226,10 +253,7 @@ async def call_mcp_http(
                 details={"error": type(exc).__name__},
             ) from exc
 
-    try:
-        data = resp.json()
-    except ValueError:
-        data = {"raw": resp.text[:4000]}
+    data = _decode_mcp_response(resp)
 
     if resp.status_code >= 400:
         message = f"{integration.name} request failed."
