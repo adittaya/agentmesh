@@ -34,10 +34,8 @@ from app.services.integrations import BUILTIN_INTEGRATIONS
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
-GOOGLE_SCOPES = (
-    "openid https://www.googleapis.com/auth/userinfo.email "
-    "https://www.googleapis.com/auth/colaboratory"
-)
+COLAB_OAUTH_SCOPE = "https://www.googleapis.com/auth/colaboratory"
+GOOGLE_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email " + COLAB_OAUTH_SCOPE
 PROVIDER_BY_INTEGRATION = {"colab_gpu": "colab", "github_mcp": "github"}
 
 
@@ -454,6 +452,30 @@ async def refresh_google_token(db: AsyncSession, connection: ProviderConnection)
     connection.status = "connected"
     await db.commit()
     return access_token
+
+
+async def mint_colab_access_token(db: AsyncSession) -> dict[str, Any] | None:
+    """Mint a fresh Google OAuth access token for the project's active Colab account.
+
+    Only the freshly minted access token and display metadata leave this
+    function. The refresh token, OAuth client secret and stored token never
+    appear in a return value, template context, URL or log message.
+    """
+
+    connection = await active_connection(db, "colab")
+    if connection is None:
+        return None
+    access_token = await refresh_google_token(db, connection)
+    stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    scopes = str(stored.get("scope") or "").split()
+    expires_at = connection.expires_at
+    return {
+        "access_token": access_token,
+        "expires_at": expires_at.isoformat() if expires_at else "",
+        "expires_label": expires_at.strftime("%Y-%m-%d %H:%M UTC") if expires_at else "",
+        "account": str(connection.account or connection.label or "Google account"),
+        "scope_ok": COLAB_OAUTH_SCOPE in scopes,
+    }
 
 
 async def resolve_active_token(db: AsyncSession, provider: str) -> tuple[str, ProviderConnection | None]:

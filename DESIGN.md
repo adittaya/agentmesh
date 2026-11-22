@@ -183,3 +183,12 @@ The static HTML prototype was used as a layout reference only. Its real patterns
 - **Narrow-screen guards** — action rows wrap, growable list content can shrink below 480px, and code values wrap anywhere. The six-tab bar, `108px + safe-area` content padding and aligned dark tokens remain unchanged.
 
 Where the prototype had no real backing data (counts, keys, sessions), the app continues to render only values supplied by its routers.
+
+## 13. Google Colab access-token tab
+
+`/colab/token` is the **Access token** tab beside the Colab workspace. It reuses the active, project-owned Google connection; it does not add a second OAuth flow. A CSRF-protected POST to `/dashboard/colab/token` exchanges the encrypted refresh token for a fresh Google OAuth access token and renders it in exactly one `no-store` response.
+
+- The token is a masked, read-only field with a `data-token-toggle` reveal control and a `data-copy-source` copy button — the value lives in one DOM node and is never duplicated into an attribute, local storage, a URL, a flash message or a log.
+- The response shows only the access token, the owning account, its expiry and whether the `colaboratory` scope is present. The refresh token, OAuth client secret and stored access token never enter a template context.
+- The token is intended for `Authorization: Bearer <token>` against `https://colaboratory.googleapis.com/mcp`. A missing Colab scope shows a reconnect notice instead of a misleading token.
+- Without an active connection the POST redirects to `/connections`; on a Google failure it redirects back with a generic error. Neither path carries the token.

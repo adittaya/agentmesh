@@ -177,7 +177,14 @@
     const target = event.target.closest("[data-copy]");
     if (!target) return;
     event.preventDefault();
-    copyText(target.dataset.copy || "", target);
+    // A copy-source selector keeps secrets in one DOM node instead of
+    // duplicating them into a data attribute.
+    const source = target.dataset.copySource;
+    const field = source ? document.querySelector(source) : null;
+    const text = field
+      ? String(field.value ?? field.textContent ?? "")
+      : target.dataset.copy || "";
+    copyText(text, target);
   });
 
   document.addEventListener("click", (event) => {

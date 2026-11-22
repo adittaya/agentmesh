@@ -10,8 +10,9 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
+from app.exceptions import AppError
 from app.security import require_api_scope, require_site_auth, validate_csrf
-from app.services.accounts import list_connections, list_tool_permissions
+from app.services.accounts import list_connections, list_tool_permissions, mint_colab_access_token
 from app.services.api_keys import EXPIRY_OPTIONS, key_rows, list_api_keys
 from app.services.integrations import (
     get_integration,
@@ -232,3 +233,38 @@ async def colab_console(request: Request, db: DbDep) -> Any:
         ],
         current_page="colab",
     )
+
+
+def _render_colab_token(request: Request, minted: dict[str, Any] | None = None) -> Any:
+    """Render the token page. A minted token appears in exactly one response."""
+
+    return render(request, "colab_token.html", token=minted, current_page="colab")
+
+
+@dashboard_router.get("/colab/token")
+async def colab_token_page(request: Request) -> Any:
+    return _render_colab_token(request)
+
+
+@dashboard_router.post("/dashboard/colab/token")
+async def generate_colab_token(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+) -> Any:
+    """Mint a fresh access token from the stored Google refresh token.
+
+    The result is rendered directly instead of redirected or flashed so the
+    token is never placed in a URL, session, flash message or log.
+    """
+
+    _csrf_guard(request, csrf_token)
+    try:
+        minted = await mint_colab_access_token(db)
+    except AppError as exc:
+        flash(request, exc.message, "error")
+        return RedirectResponse("/colab/token", status_code=303)
+    if minted is None:
+        flash(request, "Connect an active Google account before generating a token.", "error")
+        return RedirectResponse("/connections", status_code=303)
+    return _render_colab_token(request, minted)

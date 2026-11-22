@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Colab access token · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/integrations">Integrations</a><span class="sep" aria-hidden="true">/</span><a href="/colab">Colab</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Access token</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Google Colab</p>
+    <h1>Access token</h1>
+    <p class="page-subtitle">Mint a fresh Google OAuth token from your connected Colab account. Send it as <code>Authorization: Bearer &lt;token&gt;</code> to <code>https://colaboratory.googleapis.com/mcp</code>.</p>
+  </div>
+  <nav class="action-row" aria-label="Colab sections">
+    <a class="btn btn-ghost" href="/colab">{{ icon('sparkles') }} Workspace</a>
+    <a class="btn btn-primary" href="/colab/token" aria-current="page">{{ icon('key') }} Access token</a>
+  </nav>
+</header>
+
+<section class="card" aria-labelledby="colab-token-title">
+  <div class="card-head"><div><h2 id="colab-token-title">Generate &amp; show token</h2><p class="muted">One tap exchanges your encrypted refresh token for a new Google access token.</p></div><span class="tier-label">Basic</span></div>
+  <div class="card-body stack">
+    <form method="post" action="/dashboard/colab/token" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-primary">{{ icon('refresh') }} Generate &amp; show token</button>
+    </form>
+
+    {% if token %}
+    <div class="panel" role="group" aria-label="Google access token">
+      <div class="field">
+        <span class="field-label">Google access token</span>
+        <div class="input-with-action">
+          <input id="colab-access-token" class="input mono" type="password" value="{{ token.access_token }}" readonly autocomplete="off" spellcheck="false" aria-label="Google OAuth access token">
+          <button type="button" class="token-toggle" data-token-toggle aria-label="Show access token" aria-pressed="false">
+            <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
+          </button>
+        </div>
+        <p class="hint mt-1">This is the Google OAuth access token, not the OAuth client ID or a Colab runtime proxy token. It is hidden by default and is never written to browser storage.</p>
+      </div>
+      <div class="list-actions mt-3">
+        <button type="button" class="btn btn-sm" data-copy="" data-copy-source="#colab-access-token" data-copy-label="Token copied.">{{ icon('copy') }} Copy token</button>
+        <form method="post" action="/dashboard/colab/token">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Refresh token</button>
+        </form>
+      </div>
+      <div class="list-meta mt-3">
+        <span>Account: <strong>{{ token.account }}</strong></span>
+        {% if token.expires_at %}<span>Expires: <time datetime="{{ token.expires_at }}">{{ token.expires_label }}</time></span>{% endif %}
+      </div>
+      {% if not token.scope_ok %}
+      <p class="notice notice-warn mt-3">{{ icon('alert') }} This connection was authorized without the Colab scope. Reconnect it in <a href="/connections">Connected accounts</a> so the token can call the Colab MCP endpoint.</p>
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="hint">No token is shown until you generate one. Your refresh token and OAuth client secret stay encrypted on the server and are never displayed here.</p>
+    {% endif %}
+  </div>
+</section>
+
+<p class="hint mt-3">Tokens expire. Generate a fresh one whenever you need it; an earlier token keeps working until its own expiry. Manage the underlying Google account in <a href="/connections">Connected accounts</a>.</p>
+{% endblock %}
