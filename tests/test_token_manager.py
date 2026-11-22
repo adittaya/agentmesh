@@ -264,6 +264,45 @@ def test_generate_refresh_token_returns_it_once(
     assert NEW_REFRESH not in again.text
 
 
+def test_missing_refresh_token_leaves_existing_connection_intact(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_owner(client)
+    _connect_google(client, monkeypatch)
+
+    async def fake_exchange(db: Any, code: str, redirect_uri: str) -> dict[str, Any]:
+        payload = _exchange_payload()
+        payload.pop("refresh_token", None)
+        return payload
+
+    async def fake_profile(access_token: str) -> str:
+        return "owner@gmail.com"
+
+    monkeypatch.setattr("app.routers.connections.exchange_google_code", fake_exchange)
+    monkeypatch.setattr("app.services.accounts.fetch_google_profile", fake_profile)
+
+    token = _csrf(client, "/token-manager")
+    start = client.post(
+        "/dashboard/google/token/refresh-token/start",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+    callback = client.get(
+        "/auth/google/callback",
+        params={"code": "no-refresh-code", "state": state},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 303
+    assert callback.headers["location"] == "/token-manager"
+
+    page = client.get("/token-manager")
+    assert "did not return a refresh token" in page.text
+    stored = client.portal.call(_stored_google)
+    assert stored is not None
+    assert stored["refresh_token"] == OLD_REFRESH
+
+
 def test_generate_access_token_mints_and_shows_only_access_token(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

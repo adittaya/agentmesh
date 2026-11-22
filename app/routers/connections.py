@@ -195,6 +195,17 @@ async def google_oauth_callback(
     try:
         config = await get_oauth_config(db, get_base_url(request))
         token_data = await exchange_google_code(db, code, config["redirect_uri"])
+        if intent == OAUTH_INTENT_REFRESH_TOKEN and not str(
+            token_data.get("refresh_token") or ""
+        ).strip():
+            # Do not overwrite a working connection with a token-less one.
+            raise AppError(
+                "Google did not return a refresh token. Revoke this app's access in your "
+                "Google account, then generate the refresh token again. Your existing "
+                "connection was left unchanged.",
+                status_code=502,
+                code="google_refresh_token_missing",
+            )
         connection = await add_google_connection(db, token_data)
     except AppError as exc:
         flash(request, exc.message, "error")
