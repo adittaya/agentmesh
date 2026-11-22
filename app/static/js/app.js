@@ -221,27 +221,13 @@
     input.focus();
   });
 
-  // OAuth start buttons submit their own form and show immediate feedback.
-  // The native POST still works when JavaScript is unavailable.
+  // OAuth start buttons keep their native form submission but show immediate
+  // feedback while the browser navigates to Google.
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-oauth-start]");
     if (!button || button.disabled) return;
-    event.preventDefault();
-    const form = button.closest("form");
-    if (!form) return;
     const label = button.querySelector("[data-oauth-label]");
-    const previous = label ? label.textContent : "";
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
     if (label) label.textContent = "Opening Google…";
-    window.setTimeout(() => {
-      if (!button.isConnected) return;
-      button.disabled = false;
-      button.removeAttribute("aria-busy");
-      if (label) label.textContent = previous;
-    }, 5000);
-    if (typeof form.requestSubmit === "function") form.requestSubmit();
-    else form.submit();
   });
 
   // Progressive enhancement for the server-rendered "Add sandbox profile"

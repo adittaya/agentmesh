@@ -186,7 +186,8 @@ async def security_headers(request: Request, call_next: Any) -> Any:
         "style-src 'self'; "
         "font-src 'self'; "
         "img-src 'self' data:; connect-src 'self'; "
-        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        "frame-ancestors 'none'; base-uri 'self'; "
+        "form-action 'self' https://accounts.google.com",
     )
     if settings.cookie_secure or (settings.public_base_url or "").startswith("https://"):
         response.headers.setdefault(

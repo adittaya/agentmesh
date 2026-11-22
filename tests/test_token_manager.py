@@ -211,6 +211,16 @@ def test_token_manager_page_shows_account_status_without_secrets(
     assert client.get("/token-manager").status_code == 401
 
 
+def test_token_manager_csp_allows_google_oauth_redirect(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_owner(client)
+    page = client.get("/token-manager")
+    assert page.status_code == 200
+    csp = page.headers.get("content-security-policy", "")
+    assert "form-action 'self' https://accounts.google.com" in csp
+
+
 def test_refresh_token_button_always_gives_feedback(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
