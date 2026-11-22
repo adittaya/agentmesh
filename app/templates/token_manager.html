@@ -48,7 +48,7 @@
   <div class="card-body stack">
     <form method="post" action="/dashboard/google/token/refresh-token/start" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn btn-primary">{{ icon('refresh') }} Generate Google Refresh Token</button>
+      <button type="submit" class="btn btn-primary" data-oauth-start>{{ icon('refresh') }} <span data-oauth-label>Generate Google Refresh Token</span></button>
     </form>
     {% if not oauth_config.configured %}
     <p class="notice notice-warn">{{ icon('alert') }} Save the Google OAuth client ID and secret in <a href="/connections">Connected accounts</a> first.</p>
