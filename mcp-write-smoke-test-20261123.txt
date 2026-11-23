@@ -1,0 +1,1 @@
+GitHub MCP write smoke test via AgentMesh /GitHub/MCP. Safe to delete.
