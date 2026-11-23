@@ -72,6 +72,7 @@ def test_github_mcp_sends_json_and_sse_accept_header(
     headers = captured["headers"]
     assert "application/json" in headers["Accept"]
     assert "text/event-stream" in headers["Accept"]
+    assert headers["X-MCP-Toolsets"] == "all"
     assert headers["Authorization"] == "Bearer server-side-token"
     assert captured["payload"]["params"]["name"] == "get_me"
 
