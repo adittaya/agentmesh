@@ -224,6 +224,74 @@ def test_all_prefixed_mcp_endpoints_report_their_project(
     assert data["project_id"] == project_id
 
 
+@pytest.mark.parametrize(
+    ("path", "integration_key", "tool_name"),
+    [
+        ("/Collab/MCP", "colab_gpu", "colab_check_gpu"),
+        ("/Sandbox/MCP", "codesandbox_compute", "sandbox_list"),
+        ("/Package/MCP", "package_downloader", "resolve_dependencies"),
+        ("/GitHub/MCP", "github_mcp", "github_repo_read"),
+        ("/UniversalAPI/MCP", "universal_api", "api_call"),
+    ],
+)
+def test_prefixed_mcp_tool_permissions_are_project_isolated(
+    client: TestClient,
+    path: str,
+    integration_key: str,
+    tool_name: str,
+) -> None:
+    project_a = client.portal.call(_create_project, "Project A", "project-a")
+    project_b = client.portal.call(_create_project, "Project B", "project-b")
+
+    async def _prepare(project_id: str, deny: bool) -> None:
+        async with AsyncSessionLocal() as db:
+            set_project_id(db, project_id)
+            await set_integration_enabled(db, integration_key, True)
+            await update_integration_config(
+                db, integration_key, {"access_token": f"token-{project_id}"}
+            )
+            await set_tool_permission(db, integration_key, tool_name, not deny)
+
+    client.portal.call(_prepare, project_a, True)
+    client.portal.call(_prepare, project_b, False)
+
+    def _names(project_id: str) -> set[str]:
+        response = client.post(
+            f"/{project_id}{path}", json={"jsonrpc": "2.0", "method": "tools/list", "id": 1}
+        )
+        assert response.status_code == 200, response.text
+        assert "error" not in response.json(), response.json()
+        return {str(item["name"]) for item in response.json()["result"]["tools"]}
+
+    assert tool_name not in _names(project_a)
+    assert tool_name in _names(project_b)
+
+
+def test_prefixed_universal_mcp_permissions_are_project_isolated(client: TestClient) -> None:
+    project_a = client.portal.call(_create_project, "Project A", "project-a")
+    project_b = client.portal.call(_create_project, "Project B", "project-b")
+
+    async def _prepare(project_id: str, deny: bool) -> None:
+        async with AsyncSessionLocal() as db:
+            set_project_id(db, project_id)
+            await set_integration_enabled(db, "colab_gpu", True)
+            await update_integration_config(db, "colab_gpu", {"access_token": f"token-{project_id}"})
+            await set_tool_permission(db, "colab_gpu", "colab_check_gpu", not deny)
+
+    client.portal.call(_prepare, project_a, True)
+    client.portal.call(_prepare, project_b, False)
+
+    def _names(project_id: str) -> set[str]:
+        response = client.post(
+            f"/{project_id}/MCP", json={"jsonrpc": "2.0", "method": "tools/list", "id": 1}
+        )
+        assert response.status_code == 200, response.text
+        return {str(item["name"]) for item in response.json()["result"]["tools"]}
+
+    assert "colab_check_gpu" not in _names(project_a)
+    assert "colab_check_gpu" in _names(project_b)
+
+
 def test_prefixed_universal_endpoint_reports_project_paths(client: TestClient) -> None:
     project_id = client.portal.call(_create_project, "Project A", "project-a")
     response = client.get(f"/{project_id}/MCP")
