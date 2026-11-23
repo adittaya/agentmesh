@@ -278,9 +278,11 @@ async def _package_tool(
 
 COLAB_TOOL_NAMES = {
     "colab_start_runtime": _colab_tool,
+    "colab_create_runtime": _colab_tool,
     "colab_list_runtimes": _colab_tool,
     "colab_get_runtime": _colab_tool,
     "colab_check_gpu": _colab_tool,
+    "colab_list_runtime_specs": _colab_tool,
     "colab_create_session": _colab_tool,
     "colab_execute_code": _colab_tool,
     "colab_get_execution": _colab_tool,
@@ -290,6 +292,7 @@ COLAB_TOOL_NAMES = {
     "colab_list_sessions": _colab_tool,
     "colab_delete_session": _colab_tool,
     "colab_stop_runtime": _colab_tool,
+    "colab_delete_runtime": _colab_tool,
     "colab_get_subscription": _colab_tool,
     # Native Colab MCP names can also be called directly. They share the same
     # website permission rows as the legacy aliases below.
@@ -370,6 +373,9 @@ TOOL_ALIASES: dict[str, dict[str, str]] = {
         "list_runtimes": "colab_list_runtimes",
         "get_runtime": "colab_get_runtime",
         "delete_runtime": "colab_stop_runtime",
+        "colab_delete_runtime": "colab_stop_runtime",
+        "colab_create_runtime": "colab_start_runtime",
+        "colab_list_runtime_specs": "colab_check_gpu",
         "create_session": "colab_create_session",
         "list_sessions": "colab_list_sessions",
         "delete_session": "colab_delete_session",

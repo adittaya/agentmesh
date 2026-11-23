@@ -11,12 +11,14 @@ from sqlalchemy import delete
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models import Integration
+from app.project_context import DEFAULT_PROJECT_ID
 from app.services.integrations import (
     ensure_builtin_integrations,
     get_integration,
     set_integration_enabled,
     update_integration_config,
 )
+from app.services.projects import create_project
 from tests.conftest import FakeBridge, create_profile
 
 PATHS = (
@@ -42,6 +44,33 @@ async def _enable(key: str, config: dict[str, Any] | None = None) -> None:
         await set_integration_enabled(db, key, True)
         if config:
             await update_integration_config(db, key, config)
+
+
+async def _create_project(name: str, project_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        return str((await create_project(db, name, project_id)).id)
+
+
+async def _enable_colab(project_id: str, token: str) -> None:
+    from app.project_context import set_project_id
+
+    async with AsyncSessionLocal() as db:
+        set_project_id(db, project_id)
+        await set_integration_enabled(db, "colab_gpu", True)
+        await update_integration_config(db, "colab_gpu", {"access_token": token})
+
+
+async def _integration_token(project_id: str) -> str:
+    import json
+
+    from app.project_context import set_project_id
+    from app.security import decrypt_secret
+
+    async with AsyncSessionLocal() as db:
+        set_project_id(db, project_id)
+        record = await get_integration(db, "colab_gpu")
+        assert record is not None
+        return str(json.loads(decrypt_secret(record.config_encrypted)).get("access_token"))
 
 
 async def _reset_integrations() -> None:
@@ -179,6 +208,96 @@ def test_colab_tool_through_public_endpoint(
         "/Collab/MCP", json=_rpc("colab_execute_code", {"code": "print(1)"})
     )
     assert response.json()["result"]["structuredContent"]["tool"] == "colab_execute_code"
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    sorted(
+        {
+            "create_runtime",
+            "list_runtimes",
+            "get_runtime",
+            "delete_runtime",
+            "create_session",
+            "list_sessions",
+            "delete_session",
+            "execute_code",
+            "get_subscription",
+            "list_runtime_specs",
+            "colab_start_runtime",
+            "colab_create_runtime",
+            "colab_list_runtimes",
+            "colab_get_runtime",
+            "colab_check_gpu",
+            "colab_list_runtime_specs",
+            "colab_create_session",
+            "colab_execute_code",
+            "colab_get_execution",
+            "colab_install_packages",
+            "colab_upload_file",
+            "colab_download_file",
+            "colab_list_sessions",
+            "colab_delete_session",
+            "colab_stop_runtime",
+            "colab_delete_runtime",
+            "colab_get_subscription",
+        }
+    ),
+)
+def test_every_colab_tool_is_dispatchable_on_default_and_prefixed_endpoints(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tool_name: str
+) -> None:
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    client.portal.call(_enable_colab, DEFAULT_PROJECT_ID, "default-token")
+    client.portal.call(_enable_colab, project_id, "project-a-token")
+
+    async def fake_call(_integration: Any, name: str, arguments: dict[str, Any]) -> Any:
+        return {"tool": name, "arguments": arguments}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
+    body = _rpc(tool_name, {"code": "print(1)"})
+    for path in ("/Collab/MCP", f"/{project_id}/Collab/MCP"):
+        response = client.post(path, json=body)
+        assert response.status_code == 200, (path, response.text)
+        assert "error" not in response.json(), (path, response.json())
+        assert response.json()["result"]["structuredContent"]["tool"] == tool_name
+
+
+def test_mcp_responses_are_not_cacheable(client: TestClient) -> None:
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    for path in ("/Collab/MCP", f"/{project_id}/Collab/MCP", f"/{project_id}/MCP"):
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        assert response.headers.get("cache-control") == "no-store"
+
+
+def test_colab_tool_through_prefixed_endpoint_uses_project_scope(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    client.portal.call(_enable_colab, project_id, "project-a-token")
+
+    assert client.portal.call(_integration_token, project_id) == "project-a-token"
+
+    async def fake_call(integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        import json
+
+        from app.security import decrypt_secret
+
+        config = json.loads(decrypt_secret(integration.config_encrypted))
+        return {
+            "tool": tool_name,
+            "arguments": arguments,
+            "token": config.get("access_token"),
+        }
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
+    response = client.post(
+        f"/{project_id}/Collab/MCP",
+        json=_rpc("colab_execute_code", {"code": "print(1)"}),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["structuredContent"]["token"] == "project-a-token"
 
 
 def test_github_tool_through_public_endpoint(

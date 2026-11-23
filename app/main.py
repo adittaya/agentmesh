@@ -194,6 +194,10 @@ async def security_headers(request: Request, call_next: Any) -> Any:
             "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
         )
     path = request.url.path
+    # Machine-facing MCP responses must never be cached, including the
+    # project-prefixed paths and the dedicated tool endpoints.
+    if path.endswith("/MCP") or "/MCP/" in path:
+        response.headers["Cache-Control"] = "no-store"
     segments = [part for part in path.split("/") if part]
     prefixed_page = (
         len(segments) >= 2
