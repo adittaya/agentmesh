@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -10,8 +12,8 @@ from sqlalchemy import delete
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Integration
-from app.project_context import DEFAULT_PROJECT_ID
+from app.models import Integration, ProviderConnection, utcnow
+from app.project_context import DEFAULT_PROJECT_ID, set_project_id
 from app.services.integrations import (
     ensure_builtin_integrations,
     get_integration,
@@ -60,10 +62,37 @@ async def _enable_colab(project_id: str, token: str) -> None:
         await update_integration_config(db, "colab_gpu", {"access_token": token})
 
 
-async def _integration_token(project_id: str) -> str:
-    import json
+async def _connect_google(project_id: str, token: str, account: str) -> None:
+    from app.security import encrypt_secret
 
-    from app.project_context import set_project_id
+    async with AsyncSessionLocal() as db:
+        set_project_id(db, project_id)
+        db.add(
+            ProviderConnection(
+                project_id=project_id,
+                provider="colab",
+                label=account,
+                account=account,
+                credential_encrypted=encrypt_secret(
+                    json.dumps(
+                        {
+                            "access_token": token,
+                            "account": account,
+                            "expires_at": (utcnow() + timedelta(days=1)).isoformat(),
+                        }
+                    )
+                ),
+                is_active=True,
+                is_enabled=True,
+                status="connected",
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        await db.commit()
+
+
+async def _integration_token(project_id: str) -> str:
     from app.security import decrypt_secret
 
     async with AsyncSessionLocal() as db:
@@ -280,8 +309,6 @@ def test_colab_tool_through_prefixed_endpoint_uses_project_scope(
     assert client.portal.call(_integration_token, project_id) == "project-a-token"
 
     async def fake_call(integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
-        import json
-
         from app.security import decrypt_secret
 
         config = json.loads(decrypt_secret(integration.config_encrypted))
@@ -298,6 +325,39 @@ def test_colab_tool_through_prefixed_endpoint_uses_project_scope(
     )
     assert response.status_code == 200, response.text
     assert response.json()["result"]["structuredContent"]["token"] == "project-a-token"
+
+
+def test_prefixed_colab_endpoint_uses_project_active_google_account(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    client.portal.call(_enable_colab, DEFAULT_PROJECT_ID, "fallback-token")
+    client.portal.call(_enable_colab, project_id, "fallback-token")
+    client.portal.call(_connect_google, DEFAULT_PROJECT_ID, "default-token", "default-owner@example.test")
+    client.portal.call(_connect_google, project_id, "project-token", "project-owner@example.test")
+
+    async def fake_call(integration: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+        from app.security import decrypt_secret
+
+        config = json.loads(decrypt_secret(integration.config_encrypted))
+        return {
+            "tool": tool_name,
+            "access_token": config.get("access_token"),
+            "account": config.get("account"),
+        }
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
+    body = _rpc("colab_get_subscription")
+
+    default_result = client.post("/Collab/MCP", json=body).json()["result"]["structuredContent"]
+    assert default_result["access_token"] == "default-token"
+    assert default_result["account"] == "default-owner@example.test"
+
+    project_result = client.post(
+        f"/{project_id}/Collab/MCP", json=body
+    ).json()["result"]["structuredContent"]
+    assert project_result["access_token"] == "project-token"
+    assert project_result["account"] == "project-owner@example.test"
 
 
 def test_github_tool_through_public_endpoint(
