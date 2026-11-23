@@ -40,4 +40,5 @@ async def call_github_mcp(
         arguments,
         default_endpoint=GITHUB_MCP_ENDPOINT,
         timeout=60.0,
+        accept_header="application/json, text/event-stream",
     )

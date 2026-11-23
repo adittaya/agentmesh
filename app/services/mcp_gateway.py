@@ -199,6 +199,7 @@ async def call_mcp_http(
     token_prefix: str = "Bearer ",
     token_keys: tuple[str, ...] = ("access_token", "bearer_token", "token", "api_key"),
     endpoint_override: str | None = None,
+    accept_header: str = "application/json",
 ) -> dict[str, Any]:
     config = load_config(integration)
     if not _is_tool_allowed(integration, tool_name):
@@ -222,7 +223,7 @@ async def call_mcp_http(
             token = value.strip()
             break
 
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers = {"Content-Type": "application/json", "Accept": accept_header}
     if token:
         headers[auth_header] = f"{token_prefix}{token}".rstrip() if token_prefix else token
     extra_headers = config.get("headers")
