@@ -64,6 +64,7 @@ from app.services.integrations import (
     record_integration_result,
 )
 from app.services.mcp_gateway import load_config
+from app.services.tool_schemas import input_schema
 
 logger = logging.getLogger(__name__)
 
@@ -585,7 +586,7 @@ async def _dispatch(
                     {
                         "name": tool_name,
                         "description": item.get("description", ""),
-                        "inputSchema": {"type": "object", "additionalProperties": True},
+                        "inputSchema": input_schema(endpoint.integration_key, str(item["name"])),
                     }
                 )
             return _result_response(rpc_id, {"tools": tools})
@@ -651,7 +652,7 @@ async def _dispatch_universal(
                             "name": name,
                             "description": item.get("description", ""),
                             "integration": endpoint.integration_key,
-                            "inputSchema": {"type": "object", "additionalProperties": True},
+                            "inputSchema": input_schema(endpoint.integration_key, str(name)),
                         }
                     )
             return _result_response(rpc_id, {"tools": tools})
