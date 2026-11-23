@@ -38,6 +38,9 @@
       {% if not token_status.scope_ok and token_status.connected %}
       <p class="notice notice-warn mt-2">{{ icon('alert') }} This connection is missing the Colab scope. Reconnect it in <a href="/connections">Connected accounts</a> before calling the Colab MCP endpoint.</p>
       {% endif %}
+      {% if not token_status.drive_scope_ok and token_status.connected %}
+      <p class="notice notice-warn mt-2">{{ icon('alert') }} This connection was authorized without the Google Drive scopes (<code>drive.readonly</code> and <code>drive.file</code>). Reconnect it in <a href="/connections">Connected accounts</a> to use the Drive MCP endpoint. Colab keeps working meanwhile.</p>
+      {% endif %}
     </div>
     <p class="hint">Refresh tokens and the OAuth client secret are encrypted on the server. Access tokens are refreshed automatically when they expire; manually generated tokens are shown only in the response that creates them.</p>
   </div>
@@ -98,7 +101,7 @@
             <span data-toggle-on>{{ icon('eye') }}</span><span data-toggle-off hidden>{{ icon('eye-off') }}</span><span class="token-toggle-label">Show</span>
           </button>
         </div>
-        <p class="hint mt-1">Send this as <code>Authorization: Bearer &lt;token&gt;</code> to <code>https://colaboratory.googleapis.com/mcp</code>. It is hidden by default and never written to browser storage.</p>
+        <p class="hint mt-1">Send this as <code>Authorization: Bearer &lt;token&gt;</code> to <code>https://colaboratory.googleapis.com/mcp</code> (Colab) or <code>https://drivemcp.googleapis.com/mcp/v1</code> (Drive, when the Drive scopes were granted). It is hidden by default and never written to browser storage.</p>
       </div>
       <div class="list-actions mt-3">
         <button type="button" class="btn btn-sm" data-copy="" data-copy-source="#google-access-token" data-copy-label="Access token copied.">{{ icon('copy') }} Copy access token</button>
@@ -114,6 +117,9 @@
       </div>
       {% if not access_token.scope_ok %}
       <p class="notice notice-warn mt-3">{{ icon('alert') }} This connection was authorized without the Colab scope. Reconnect it in <a href="/connections">Connected accounts</a> so the token can call the Colab MCP endpoint.</p>
+      {% endif %}
+      {% if not access_token.drive_scope_ok %}
+      <p class="notice notice-warn mt-3">{{ icon('alert') }} This connection was authorized without the Google Drive scopes. Reconnect it in <a href="/connections">Connected accounts</a> so the token can call the Drive MCP endpoint.</p>
       {% endif %}
     </div>
     {% else %}

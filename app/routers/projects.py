@@ -34,6 +34,7 @@ MCP_PATHS = (
     ("Collab/MCP", "Colab"),
     ("Sandbox/MCP", "Sandbox"),
     ("GitHub/MCP", "GitHub"),
+    ("Drive/MCP", "Drive"),
     ("Package/MCP", "Packages"),
     ("UniversalAPI/MCP", "Universal API"),
 )

@@ -47,6 +47,7 @@ from app.routers import universal_api as universal_router
 from app.schemas import FsReadRequest, FsWriteRequest, ParallelRequest, RunCommandRequest
 from app.security import decrypt_secret, encrypt_secret
 from app.services.accounts import (
+    PROVIDER_BY_INTEGRATION,
     active_connection,
     is_tool_enabled,
     resolve_active_token,
@@ -56,6 +57,7 @@ from app.services.colab import call_colab_tool
 from app.services.github_catalog import github_catalog_tools
 from app.services.github_mcp import call_github_mcp
 from app.services.github_rest import call_github_rest_tool
+from app.services.google_drive import call_google_drive_tool, drive_catalog_tools
 from app.services.integrations import (
     get_integration,
     integration_tools,
@@ -240,6 +242,21 @@ async def _github_rest_tool(
     return result
 
 
+# ── Google Drive tools ────────────────────────────────────────────────────────
+
+
+async def _drive_tool(
+    name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
+) -> Any:
+    try:
+        result = await call_google_drive_tool(integration, name, args)
+    except Exception as exc:
+        await record_integration_result(db, "google_drive", ok=False, message=str(exc))
+        raise
+    await record_integration_result(db, "google_drive", ok=True, details={"last_tool": name})
+    return result
+
+
 # ── Universal API tools ───────────────────────────────────────────────────────
 
 
@@ -340,6 +357,10 @@ GITHUB_TOOL_NAMES: dict[str, ToolHandler] = {
     for item in github_catalog_tools()
 }
 
+DRIVE_TOOL_NAMES: dict[str, ToolHandler] = {
+    str(item["name"]): _drive_tool for item in drive_catalog_tools()
+}
+
 UNIVERSAL_TOOL_NAMES: dict[str, ToolHandler] = {
     "api_call": _universal_tool,
     "universal_api_call": _universal_tool,
@@ -361,6 +382,7 @@ ENDPOINTS: dict[str, _Endpoint] = {
     "/Sandbox/MCP": _Endpoint("codesandbox_compute", False, SANDBOX_TOOL_NAMES),
     "/Package/MCP": _Endpoint("package_downloader", False, PACKAGE_TOOL_NAMES),
     "/GitHub/MCP": _Endpoint("github_mcp", True, GITHUB_TOOL_NAMES, _github_tool),
+    "/Drive/MCP": _Endpoint("google_drive", True, DRIVE_TOOL_NAMES),
     "/UniversalAPI/MCP": _Endpoint("universal_api", True, UNIVERSAL_TOOL_NAMES),
 }
 
@@ -444,7 +466,7 @@ async def _effective_integration(
     keep working while new credentials are managed entirely in the database.
     """
 
-    provider = {"colab_gpu": "colab", "github_mcp": "github"}.get(integration.key)
+    provider = PROVIDER_BY_INTEGRATION.get(integration.key)
     if not provider:
         return integration
     token, connection = await resolve_active_token(db, provider)
@@ -667,7 +689,7 @@ async def _universal_info(db: AsyncSession, project_prefix: str = "") -> dict[st
     for path, endpoint in ENDPOINTS.items():
         public_path = f"{project_prefix}{path}"
         record = await get_integration(db, endpoint.integration_key)
-        provider = {"colab_gpu": "colab", "github_mcp": "github"}.get(endpoint.integration_key)
+        provider = PROVIDER_BY_INTEGRATION.get(endpoint.integration_key)
         configured = bool(record and record.config_encrypted)
         if provider and await active_connection(db, provider) is not None:
             configured = True
@@ -753,6 +775,16 @@ async def github_mcp_info() -> dict[str, Any]:
     return _info("github_mcp", "/GitHub/MCP")
 
 
+@router.post("/Drive/MCP")
+async def drive_mcp(body: JsonRpcRequest, db: DbDep, bridge: BridgeDep) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Drive/MCP"], body, db, bridge)
+
+
+@router.get("/Drive/MCP", include_in_schema=False)
+async def drive_mcp_info() -> dict[str, Any]:
+    return _info("google_drive", "/Drive/MCP")
+
+
 @router.post("/UniversalAPI/MCP")
 async def universal_api_mcp(
     body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
@@ -832,6 +864,19 @@ async def project_github_mcp(
 async def project_github_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
     path = f"/{project_id}/GitHub/MCP"
     return _info("github_mcp", path, project_id)
+
+
+@router.post("/{project_id}/Drive/MCP")
+async def project_drive_mcp(
+    project_id: str, body: JsonRpcRequest, db: DbDep, bridge: BridgeDep
+) -> dict[str, Any]:
+    return await _dispatch(ENDPOINTS["/Drive/MCP"], body, db, bridge)
+
+
+@router.get("/{project_id}/Drive/MCP", include_in_schema=False)
+async def project_drive_mcp_info(project_id: str, db: DbDep) -> dict[str, Any]:
+    path = f"/{project_id}/Drive/MCP"
+    return _info("google_drive", path, project_id)
 
 
 @router.post("/{project_id}/UniversalAPI/MCP")

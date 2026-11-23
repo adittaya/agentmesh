@@ -35,8 +35,28 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 COLAB_OAUTH_SCOPE = "https://www.googleapis.com/auth/colaboratory"
-GOOGLE_SCOPES = "openid https://www.googleapis.com/auth/userinfo.email " + COLAB_OAUTH_SCOPE
-PROVIDER_BY_INTEGRATION = {"colab_gpu": "colab", "github_mcp": "github"}
+DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+DRIVE_OAUTH_SCOPES = (DRIVE_READONLY_SCOPE, DRIVE_FILE_SCOPE)
+GOOGLE_SCOPES = (
+    "openid https://www.googleapis.com/auth/userinfo.email "
+    + COLAB_OAUTH_SCOPE
+    + " "
+    + " ".join(DRIVE_OAUTH_SCOPES)
+)
+# One Google connection per project serves every Google-backed integration.
+PROVIDER_BY_INTEGRATION = {
+    "colab_gpu": "colab",
+    "github_mcp": "github",
+    "google_drive": "colab",
+}
+
+
+def drive_scopes_granted(scope_value: str) -> bool:
+    """True when a connection's granted scopes cover the Drive MCP server."""
+
+    granted = set(str(scope_value or "").split())
+    return all(scope in granted for scope in DRIVE_OAUTH_SCOPES)
 
 
 def _b64(data: bytes) -> str:
@@ -346,6 +366,11 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
     # bridge. Enable the bridge so its MCP endpoint is ready immediately;
     # the owner can still disable it explicitly in MCP Connections.
     await set_integration_enabled(db, "colab_gpu", True)
+    # The same connection backs the Drive MCP bridge, but only when the
+    # consent actually granted the Drive scopes; older connections keep
+    # working for Colab until the owner re-authorizes with Drive access.
+    if drive_scopes_granted(stored["scope"]):
+        await set_integration_enabled(db, "google_drive", True)
     return connection
 
 
@@ -537,6 +562,7 @@ async def mint_colab_access_token(db: AsyncSession) -> dict[str, Any] | None:
         "account": str(connection.account or connection.label or "Google account"),
         "account_id": str(stored.get("account_id") or ""),
         "scope_ok": COLAB_OAUTH_SCOPE in scopes,
+        "drive_scope_ok": drive_scopes_granted(str(stored.get("scope") or "")),
     }
 
 
@@ -562,6 +588,7 @@ async def google_token_status(db: AsyncSession) -> dict[str, Any]:
             "account_id": "",
             "has_refresh_token": False,
             "scope_ok": False,
+            "drive_scope_ok": False,
             "expires_at": "",
             "expires_label": "",
             "expired": False,
@@ -582,6 +609,7 @@ async def google_token_status(db: AsyncSession) -> dict[str, Any]:
             expires_at = None
     has_refresh_token = bool(stored.get("refresh_token"))
     scope_ok = COLAB_OAUTH_SCOPE in str(stored.get("scope") or "").split()
+    drive_scope_ok = drive_scopes_granted(str(stored.get("scope") or ""))
     auto_refresh = has_refresh_token and connection.is_active and connection.is_enabled
     if not connection.is_enabled:
         status, detail = "Turned off", "Turn this Google connection on to generate tokens."
@@ -603,6 +631,7 @@ async def google_token_status(db: AsyncSession) -> dict[str, Any]:
         "account_id": str(stored.get("account_id") or ""),
         "has_refresh_token": has_refresh_token,
         "scope_ok": scope_ok,
+        "drive_scope_ok": drive_scope_ok,
         "expires_at": expires_at.isoformat() if expires_at else "",
         "expires_label": expires_at.strftime("%Y-%m-%d %H:%M UTC") if expires_at else "Unknown",
         "expired": bool(expires_at is not None and expires_at <= utcnow()),

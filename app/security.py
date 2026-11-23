@@ -30,6 +30,7 @@ KNOWN_SCOPES = {
     "colab",
     "universal_api",
     "github_mcp",
+    "google_drive",
     "packages",
     "admin",
 }

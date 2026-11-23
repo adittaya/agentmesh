@@ -6,6 +6,7 @@ AgentMesh is a unified MCP bridge platform and control plane. It provides a stab
 - run shell commands and Python snippets in managed sandboxes;
 - read and write files, inspect CPU/memory/disk, and manage sandbox lifecycle;
 - execute authorized Google Colab GPU MCP operations through server-side integration;
+- search, read, create and copy Google Drive files through the official Drive MCP API;
 - call configured external APIs via the Universal API Bridge and authorized GitHub MCP tools;
 - wake hibernated devboxes automatically and orchestrate independent work in parallel;
 - upload large artifacts and return public, expiring download links.
@@ -67,6 +68,7 @@ Dashboard-generated keys are scoped. The static `CONTROL_API_TOKEN` has full acc
 | `colab` | Google Colab GPU MCP tools |
 | `universal_api` | Universal API Bridge calls |
 | `github_mcp` | GitHub MCP tools |
+| `google_drive` | Google Drive MCP tools |
 | `packages` | Universal Package Downloader tools and package plans |
 | `admin` | Administrative alias for all capabilities |
 
@@ -141,6 +143,7 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `GET` | `/api/v1/integrations/universal-api/endpoints` | List configured API endpoint names (masked) | Bearer |
 | `POST` | `/api/v1/integrations/universal-api/*` | Execute configured API bridge calls | Bearer |
 | `POST` | `/api/v1/integrations/github-mcp/*` | Execute authorized GitHub MCP tools | Bearer |
+| `POST` | `/api/v1/integrations/google-drive/*` | Execute authorized Google Drive MCP tools | Bearer (`google_drive`) |
 | `POST` | `/api/v1/packages/resolve-dependencies` | `resolve_dependencies` tool | Bearer (`packages`) |
 | `POST` | `/api/v1/packages/download` | `download_package` tool | Bearer (`packages`) |
 | `POST` | `/api/v1/packages/install` | `install_package` tool (approval required) | Bearer (`packages`) |
@@ -153,6 +156,7 @@ A non-zero command exit is **not** an HTTP error. The response is `200 OK` with 
 | `POST` | `/{project_id}/Sandbox/MCP` | JSON-RPC 2.0 `tools/call` for sandbox tools | Public (website toggle) |
 | `POST` | `/{project_id}/Package/MCP` | JSON-RPC 2.0 `tools/call` for package tools | Public (website toggle) |
 | `POST` | `/{project_id}/GitHub/MCP` | JSON-RPC 2.0 `tools/call` for GitHub tools | Public (website toggle) |
+| `POST` | `/{project_id}/Drive/MCP` | JSON-RPC 2.0 `tools/call` for Google Drive tools | Public (website toggle) |
 | `POST` | `/{project_id}/UniversalAPI/MCP` | JSON-RPC 2.0 `tools/call` for configured API tools | Public (website toggle) |
 | `POST` | `/{project_id}/MCP` | All-in-one JSON-RPC 2.0 tool router | Public (website toggle) |
 
@@ -612,6 +616,7 @@ AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh b
 | `/Sandbox/MCP` | `codesandbox_compute` | No (toggle only) |
 | `/Package/MCP` | `package_downloader` | No (toggle only) |
 | `/GitHub/MCP` | `github_mcp` | Yes |
+| `/Drive/MCP` | `google_drive` | Yes |
 | `/UniversalAPI/MCP` | `universal_api` | Yes |
 
 **All-in-one endpoint**: `POST /MCP` (alias `/UniversalMCP`) exposes every tool from every enabled integration through a single URL. Each `tools/call` is routed to its owning integration and checked against that integration's toggle before execution. `tools/list` only returns tools whose integration is currently enabled, so the tool list is an exact reflection of website toggle state. `GET /MCP` reports each integration's `enabled` and `configured` flags plus its dedicated path.
@@ -634,6 +639,11 @@ curl -s -X POST "$BASE/Sandbox/MCP" -H 'Content-Type: application/json' \
 curl -s -X POST "$BASE/Collab/MCP" -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","method":"tools/call","id":3,
        "params":{"name":"colab_check_gpu","arguments":{}}}'
+
+# Call a Drive tool (requires the Google connection with Drive scopes + Drive toggle on)
+curl -s -X POST "$BASE/Drive/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":7,
+       "params":{"name":"drive_search_files","arguments":{"query":"title contains '\''Report'\''"}}}'
 
 # Call a package tool (requires the Package Downloader toggle on)
 curl -s -X POST "$BASE/Package/MCP" -H 'Content-Type: application/json' \
@@ -669,12 +679,25 @@ AgentMesh is a personal, single-owner website. The first visit to `/signup` crea
 All provider credentials are managed in the website, not in `.env`:
 
 1. Open **Connections** (`/connections`) and add a Google **Web application** OAuth client ID, secret, and redirect URI. The secret is Fernet-encrypted in the database. Leave the secret field blank on later saves to keep the stored value.
-2. Enable the Colab API in Google Cloud and add the displayed redirect URI to the OAuth client. Click **Connect Google Colab account** once per Google account. Google authorization-code responses are verified with a short-lived session `state`; access and refresh tokens are encrypted at rest and refreshed automatically.
+2. Enable the Colab API in Google Cloud and add the displayed redirect URI to the OAuth client. For Drive, also enable the Google Drive API and Drive MCP API, add the `drive.readonly` and `drive.file` scopes to the consent screen, and enable the OAuth client for AI-powered agents. Click **Connect Google account** once per Google account. Google authorization-code responses are verified with a short-lived session `state`; access and refresh tokens are encrypted at rest and refreshed automatically. One Google connection backs both the Colab and Drive bridges for that project.
 3. Add one or more GitHub personal access tokens in the same page. Their `/user` identity is looked up when possible; the token is encrypted at rest.
 4. Use **Make active** to choose which Colab or GitHub account the friendly MCP endpoints use. Only one connection per provider is active; inactive connections remain available as standby accounts.
 5. Use **MCP tool access** to enable or disable every registered tool. Toggles apply to both the dedicated and all-in-one MCP paths and to the authenticated `/api/v1/*` tool routes. A disabled tool returns JSON-RPC `-32003` (or HTTP 403 on REST routes).
 
 Legacy integration-config credentials still work as a fallback when no active website connection exists, so existing deployments keep working after the upgrade.
+
+### 3.16 Google Drive MCP (server-side authorized)
+
+When the `google_drive` integration is enabled, AgentMesh resolves the project's active website Google connection (the same credential as Colab) and proxies authorized calls to Google's official Drive MCP API (default `https://drivemcp.googleapis.com/mcp/v1`, Developer Preview). Legacy server-side integration config remains a fallback.
+
+- `POST /Drive/MCP` — public JSON-RPC endpoint; no bearer token, gated by website toggles.
+- `POST /{project_id}/Drive/MCP` — the same endpoint for a non-default project.
+- `POST /api/v1/integrations/google-drive/tools/{tool_name}`
+- `POST /api/v1/integrations/google-drive/call` with body `{ "tool": "drive_search_files", "arguments": { ... } }`
+
+Tools (website names map 1:1 to the official upstream tools): `drive_search_files`, `drive_list_recent_files`, `drive_get_file_metadata`, `drive_get_file_permissions`, `drive_read_file_content`, `drive_download_file_content`, `drive_create_file`, `drive_copy_file`.
+
+Requirements on the Google Cloud side: Drive API (`drive.googleapis.com`) and Drive MCP API (`drivemcp.googleapis.com`) enabled, OAuth consent screen scopes `https://www.googleapis.com/auth/drive.readonly` and `https://www.googleapis.com/auth/drive.file`, and an agent-enabled OAuth client. Connections authorized before the Drive scopes were added keep working for Colab; reconnect the Google account (Token Manager → Generate Google Refresh Token) to grant Drive access. Connecting with the Drive scopes granted auto-enables the Drive bridge; the owner can still disable it or individual tools in Connections.
 
 ---
 
@@ -1076,12 +1099,13 @@ Use these definitions with an OpenAI-compatible tool-calling loop or adapt them 
 | `colab_mcp_tool` | `POST /api/v1/integrations/colab/tools/{tool_name}` (or convenience routes) |
 | `universal_api_call` | `POST /api/v1/integrations/universal-api/call` |
 | `github_mcp_tool` | `POST /api/v1/integrations/github-mcp/tools/{tool_name}` or `/call` |
+| `google_drive_mcp_tool` | `POST /api/v1/integrations/google-drive/tools/{tool_name}` or `/call` |
 | `download_package` | `POST /api/v1/packages/download` |
 | `install_package` | `POST /api/v1/packages/install` |
 | `resolve_dependencies` | `POST /api/v1/packages/resolve-dependencies` |
 | `get_package_status` | `POST /api/v1/packages/status` |
 
-Each tool is also callable without a bearer token through its friendly JSON-RPC endpoint: Colab tools via `POST /Collab/MCP`, sandbox/orchestration tools via `POST /Sandbox/MCP`, package tools via `POST /Package/MCP`, GitHub tools via `POST /GitHub/MCP`, and configured API tools via `POST /UniversalAPI/MCP`. All tools are additionally available through the all-in-one `POST /MCP` (alias `/UniversalMCP`). Every call is gated by its integration toggle (see §3.14).
+Each tool is also callable without a bearer token through its friendly JSON-RPC endpoint: Colab tools via `POST /Collab/MCP`, sandbox/orchestration tools via `POST /Sandbox/MCP`, package tools via `POST /Package/MCP`, GitHub tools via `POST /GitHub/MCP`, Drive tools via `POST /Drive/MCP`, and configured API tools via `POST /UniversalAPI/MCP`. All tools are additionally available through the all-in-one `POST /MCP` (alias `/UniversalMCP`). Every call is gated by its integration toggle (see §3.14).
 
 ---
 
@@ -1171,6 +1195,7 @@ Tools:
 - POST {BASE_URL}/api/v1/integrations/colab/tools/{tool_name} (and convenience routes)
 - POST {BASE_URL}/api/v1/integrations/universal-api/call
 - POST {BASE_URL}/api/v1/integrations/github-mcp/tools/{tool_name} (or /call)
+- POST {BASE_URL}/api/v1/integrations/google-drive/tools/{tool_name} (or /call)
 - POST {BASE_URL}/api/v1/packages/resolve-dependencies
 - POST {BASE_URL}/api/v1/packages/download
 - POST {BASE_URL}/api/v1/packages/install
@@ -1180,7 +1205,7 @@ Tools:
 - GET  {BASE_URL}/api/v1/agent/files
 - DELETE {BASE_URL}/api/v1/agent/files/{token}
 - POST {BASE_URL}/MCP (all-in-one JSON-RPC; no token) — methods: initialize, tools/list, tools/call
-- POST {BASE_URL}/Collab/MCP, /Sandbox/MCP, /Package/MCP, /GitHub/MCP, /UniversalAPI/MCP (dedicated JSON-RPC; no token)
+- POST {BASE_URL}/Collab/MCP, /Sandbox/MCP, /Package/MCP, /GitHub/MCP, /Drive/MCP, /UniversalAPI/MCP (dedicated JSON-RPC; no token)
 
 Errors: REST {"error":{"code":"...","message":"...","details":{}}}; JSON-RPC {"jsonrpc":"2.0","error":{"code":...,"message":"..."},"id":...}
 Begin by discovering sandboxes/integrations, then use the smallest set of tools needed. Provider credentials for integrations are managed server-side by AgentMesh and never required in the client.

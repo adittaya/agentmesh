@@ -19,6 +19,7 @@ from app.models import Integration, utcnow
 from app.project_context import get_project_id
 from app.security import decrypt_secret, encrypt_secret
 from app.services.github_catalog import github_catalog_tools
+from app.services.google_drive import drive_catalog_tools
 
 # Built-in integration catalog. Keys are stable identifiers.
 BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
@@ -98,11 +99,11 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
     },
     {
         "key": "google_drive",
-        "name": "Google Drive (Roadmap)",
+        "name": "Google Drive MCP",
         "type": "productivity",
-        "description": "Planned modular integration for Google Drive access through website-managed authorization.",
-        "endpoint": "",
-        "tools": [],
+        "description": "Search, read, create and copy files in Google Drive through Google's official Drive MCP API using this project's connected Google account.",
+        "endpoint": "https://drivemcp.googleapis.com/mcp/v1",
+        "tools": drive_catalog_tools(),
     },
     {
         "key": "gmail",
@@ -305,6 +306,16 @@ async def ensure_builtin_integrations(db: AsyncSession) -> None:
                 permissions["tools"] = [*tools, *missing]
                 record.permissions_json = json.dumps(permissions, ensure_ascii=False)
                 changed = True
+            # Upgrade the old Drive roadmap placeholder in place so existing
+            # deployments show the real name and endpoint. Credentials and
+            # toggles are never touched here.
+            if item["key"] == "google_drive" and (
+                not record.endpoint or "Roadmap" in (record.name or "")
+            ):
+                record.name = item["name"]
+                record.description = item["description"]
+                record.endpoint = item.get("endpoint") or ""
+                changed = True
             continue
         rec = Integration(
             project_id=project_id,
@@ -493,6 +504,17 @@ async def test_integration(db: AsyncSession, key: str) -> Integration | None:
         token = str(config.get("access_token") or config.get("token") or config.get("bearer_token") or "").strip()
         if not token:
             return await record_integration_result(db, key, ok=False, message="GitHub MCP not authorized: configure access_token/token in server-side integration settings.", details={"test": "config"})
+        return await record_integration_result(db, key, ok=True, details={"test": "config"})
+
+    if key == "google_drive":
+        # The active website Google connection is the preferred credential.
+        from app.services.accounts import has_active_connection
+
+        if await has_active_connection(db, key):
+            return await record_integration_result(db, key, ok=True, details={"test": "connection", "note": "Uses the project's active Google account. Drive MCP requires the drive.readonly and drive.file scopes."})
+        token = str(config.get("access_token") or config.get("bearer_token") or "").strip()
+        if not token:
+            return await record_integration_result(db, key, ok=False, message="Google Drive not authorized: connect a Google account in Connected accounts or configure access_token/bearer_token in server-side integration settings.", details={"test": "config"})
         return await record_integration_result(db, key, ok=True, details={"test": "config"})
 
     # Roadmap/other integrations: basic presence check.

@@ -13,13 +13,14 @@
 </header>
 
 <section class="card">
-  <div class="card-head"><div><h2>Google sign-in</h2><p>Used to connect Google Colab</p></div></div>
+  <div class="card-head"><div><h2>Google sign-in</h2><p>Used to connect Google Colab and Google Drive</p></div></div>
   <div class="card-body">
     <details class="panel">
       <summary>Setup instructions</summary>
       <div class="details-body">
-        <p class="hint">Create a Web application in Google Cloud, turn on the Colab API, and add this address to your app:</p>
+        <p class="hint">Create a Web application in Google Cloud, turn on the Colab API, Google Drive API and Drive MCP API, and add this address to your app:</p>
         <div class="copy-field"><code>{{ oauth_config.redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ oauth_config.redirect_uri }}">Copy</button></div>
+        <p class="hint mt-2">For the Drive MCP server, also add the scopes <code>https://www.googleapis.com/auth/drive.readonly</code> and <code>https://www.googleapis.com/auth/drive.file</code> to the OAuth consent screen and enable the OAuth client for AI-powered agents. Reconnect the account after changing scopes.</p>
       </div>
     </details>
 
@@ -94,7 +95,7 @@
       </div>
     </article>
     {% else %}
-    <div class="empty">{{ icon('users') }}<strong>No Google accounts yet</strong><p>Connect one above to use Colab through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Connect Google</a></div>
+    <div class="empty">{{ icon('users') }}<strong>No Google accounts yet</strong><p>Connect one above to use Colab and Drive through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Connect Google</a></div>
     {% endfor %}
   </div>
 </section>

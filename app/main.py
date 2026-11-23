@@ -29,6 +29,7 @@ from app.routers import (
     connections,
     dashboard,
     github_mcp,
+    google_drive,
     integrations,
     mcp_public,
     orchestrate,
@@ -136,6 +137,7 @@ app.include_router(integrations.api_router)
 app.include_router(colab.router)
 app.include_router(universal_api.router)
 app.include_router(github_mcp.router)
+app.include_router(google_drive.router)
 app.include_router(package_router)
 app.include_router(mcp_public.router)
 app.include_router(projects.router)
@@ -159,6 +161,7 @@ for _project_api_router in (
     colab.router,
     universal_api.router,
     github_mcp.router,
+    google_drive.router,
     package_router,
     dashboard.public_router,
     connections.public_router,

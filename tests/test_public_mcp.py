@@ -28,6 +28,7 @@ PATHS = (
     "/Sandbox/MCP",
     "/Package/MCP",
     "/GitHub/MCP",
+    "/Drive/MCP",
     "/UniversalAPI/MCP",
 )
 
@@ -294,7 +295,13 @@ def test_every_colab_tool_is_dispatchable_on_default_and_prefixed_endpoints(
 
 def test_mcp_responses_are_not_cacheable(client: TestClient) -> None:
     project_id = client.portal.call(_create_project, "Project A", "project-a")
-    for path in ("/Collab/MCP", f"/{project_id}/Collab/MCP", f"/{project_id}/MCP"):
+    for path in (
+        "/Collab/MCP",
+        f"/{project_id}/Collab/MCP",
+        "/Drive/MCP",
+        f"/{project_id}/Drive/MCP",
+        f"/{project_id}/MCP",
+    ):
         response = client.get(path)
         assert response.status_code == 200, response.text
         assert response.headers.get("cache-control") == "no-store"
@@ -400,6 +407,8 @@ def test_universal_endpoint_reports_toggle_state(client: TestClient) -> None:
     assert by_key["codesandbox_compute"]["enabled"] is True
     assert by_key["colab_gpu"]["enabled"] is False
     assert by_key["github_mcp"]["dedicated_path"] == "/GitHub/MCP"
+    assert by_key["google_drive"]["dedicated_path"] == "/Drive/MCP"
+    assert by_key["google_drive"]["enabled"] is False
 
     alias = client.get("/UniversalMCP")
     assert alias.status_code == 200

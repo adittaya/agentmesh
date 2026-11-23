@@ -200,6 +200,7 @@ Public JSON-RPC 2.0 endpoints that need **no AgentMesh token**. Access is contro
 | `/Sandbox/MCP` | `codesandbox_compute` | No — toggle only |
 | `/Package/MCP` | `package_downloader` | No — toggle only |
 | `/GitHub/MCP` | `github_mcp` | Yes |
+| `/Drive/MCP` | `google_drive` | Yes |
 | `/UniversalAPI/MCP` | `universal_api` | Yes |
 | `/MCP` (alias `/UniversalMCP`) | All enabled integrations | Per tool |
 
@@ -270,11 +271,11 @@ Session behavior:
 | Key | Name | Tools | Notes |
 |---|---|---|---|
 | `codesandbox_compute` | CodeSandbox Compute | 9 | Sandbox + orchestration |
-| `colab_gpu` | Google Colab GPU MCP | 13 | Requires active Google connection |
+| `colab_gpu` | Google Colab GPU MCP | 14 | Requires active Google connection |
 | `universal_api` | Universal API Bridge | 3 (6 aliases) | Configured outbound endpoints |
 | `github_mcp` | GitHub MCP | 117 controls | Official MCP + REST-backed |
 | `package_downloader` | Universal Package Downloader | 4 | Approval-gated installs |
-| `google_drive` | Google Drive | 0 | Roadmap placeholder |
+| `google_drive` | Google Drive MCP | 8 | Official Drive MCP API; same Google connection as Colab |
 | `gmail` | Gmail | 0 | Roadmap placeholder |
 | `cloudflare` | Cloudflare | 0 | Roadmap placeholder |
 
@@ -423,7 +424,7 @@ The project has grown from 49 → 60 → 77 → 83 → 84 → 89 → 105 → 106
 - Distributed rate limiting and a formal migration tool.
 - Broader live-provider integration tests.
 - Native MCP transport adapter as a first-class component rather than a documented sketch.
-- Filling in the three registered-but-empty integration placeholders: Google Drive, Gmail, and Cloudflare.
+- Filling in the remaining registered-but-empty integration placeholders: Gmail and Cloudflare (Google Drive shipped via the official Drive MCP API).
 - Applying rate limiting to project-prefixed API paths, which currently bypass the `/api/v1/` matcher.
 - Observability dashboards and alerting beyond UptimeRobot.
 - Continued mobile and accessibility refinement against `DESIGN.md`.
@@ -445,6 +446,7 @@ The project has grown from 49 → 60 → 77 → 83 → 84 → 89 → 105 → 106
 | `POST`/`GET` | `/Sandbox/MCP` | Sandbox JSON-RPC |
 | `POST`/`GET` | `/Package/MCP` | Package JSON-RPC |
 | `POST`/`GET` | `/GitHub/MCP` | GitHub JSON-RPC |
+| `POST`/`GET` | `/Drive/MCP` | Google Drive JSON-RPC |
 | `POST`/`GET` | `/UniversalAPI/MCP` | Universal API JSON-RPC |
 
 All machine paths also accept a `/{project_id}` prefix for non-default workspaces.
@@ -475,6 +477,7 @@ All machine paths also accept a `/{project_id}` prefix for non-default workspace
 | `GET` | `/api/v1/integrations/universal-api/endpoints` | Named endpoints (masked) |
 | `POST` | `/api/v1/integrations/universal-api/*` | API bridge calls |
 | `POST` | `/api/v1/integrations/github-mcp/*` | GitHub tools |
+| `POST` | `/api/v1/integrations/google-drive/*` | Google Drive tools |
 | `POST` | `/api/v1/packages/resolve-dependencies` | Dry-run resolution |
 | `POST` | `/api/v1/packages/download` | Build offline bundle |
 | `POST` | `/api/v1/packages/install` | Install after approval |

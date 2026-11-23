@@ -34,6 +34,7 @@ MCP_PATHS = (
     "/Sandbox/MCP",
     "/Package/MCP",
     "/GitHub/MCP",
+    "/Drive/MCP",
     "/UniversalAPI/MCP",
 )
 
@@ -177,6 +178,7 @@ def test_project_pages_create_switch_rename_and_delete(client: TestClient) -> No
     assert "mobile-app" in page.text
     assert "http://testserver/mobile-app/Collab/MCP" in page.text
     assert "http://testserver/mobile-app/GitHub/MCP" in page.text
+    assert "http://testserver/mobile-app/Drive/MCP" in page.text
 
     token = _csrf(client)
     switched = client.post(
@@ -231,6 +233,7 @@ def test_all_prefixed_mcp_endpoints_report_their_project(
         ("/Sandbox/MCP", "codesandbox_compute", "sandbox_list"),
         ("/Package/MCP", "package_downloader", "resolve_dependencies"),
         ("/GitHub/MCP", "github_mcp", "github_repo_read"),
+        ("/Drive/MCP", "google_drive", "drive_search_files"),
         ("/UniversalAPI/MCP", "universal_api", "api_call"),
     ],
 )

@@ -60,6 +60,8 @@
           {% if item.endpoint %}<p class="hint mono">{{ item.endpoint }}</p>{% endif %}
           {% if item.key == 'colab_gpu' %}
           <p class="hint mt-1"><code>{"access_token":"&lt;google-colab-access-token&gt;", "endpoint":"https://colaboratory.googleapis.com/mcp"}</code></p>
+          {% elif item.key == 'google_drive' %}
+          <p class="hint mt-1">Connecting a Google account in Connected accounts is the preferred credential. Legacy override: <code>{"access_token":"&lt;google-oauth-access-token&gt;", "endpoint":"https://drivemcp.googleapis.com/mcp/v1"}</code></p>
           {% elif item.key == 'universal_api' %}
           <p class="hint mt-1"><code>{"base_url":"https://api.example.com","headers":{"Accept":"application/json"},"bearer_token":"&lt;token&gt;","endpoints":{"list_items":{"method":"GET","path":"/items"}}}</code></p>
           {% elif item.key == 'github_mcp' %}
