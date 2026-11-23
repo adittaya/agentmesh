@@ -44,7 +44,7 @@ curl -s "$SC_BASE/api/v1/sandboxes" -H "Authorization: Bearer $SC_TOKEN"
 ```
 
 The default project is named `default`. Its unprefixed URLs are kept for
-compatibility: `/Collab/MCP` and `{BASE_URL}/api/v1/...` both address the
+compatibility: `/Collab/MCP` and `{ROOT_BASE_URL}/api/v1/...` both address the
 default workspace. For any other project use the prefixed form, for example
 `/{project_id}/Collab/MCP` or `/{project_id}/GitHub/MCP`. Public MCP endpoints
 never require an AgentMesh bearer token; they are controlled by that project's

@@ -59,7 +59,14 @@ from app.services.files import (
     store_upload_stream,
 )
 from app.services.integrations import integration_public, list_integrations, set_integration_enabled
-from app.templating import flash, get_project_base_url, render, render_partial, timeago
+from app.templating import (
+    flash,
+    get_base_url,
+    get_project_base_url,
+    render,
+    render_partial,
+    timeago,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1047,7 +1054,11 @@ async def agent_markdown(
     base_url = get_project_base_url(request)
     text = path.read_text(encoding="utf-8")
     # The manifest is a template: the deployment hostname is injected at runtime.
-    text = text.replace("{BASE_URL}", base_url)
+    # {ROOT_BASE_URL} stays unprefixed for the sentence explaining that the
+    # default project's unprefixed URLs remain available for compatibility.
+    text = text.replace("{BASE_URL}", base_url).replace(
+        "{ROOT_BASE_URL}", get_base_url(request)
+    )
 
     headers = {
         "Cache-Control": "no-store",

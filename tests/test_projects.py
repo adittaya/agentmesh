@@ -413,6 +413,20 @@ def test_generated_manifest_url_targets_selected_project(client: TestClient) -> 
     assert "http://testserver/api/v1/sandboxes" not in manifest.text
 
 
+def test_manifest_explains_default_urls_with_unprefixed_base(client: TestClient) -> None:
+    default_manifest = client.get("/agent.md")
+    assert default_manifest.status_code == 200, default_manifest.text
+    assert "`http://testserver/api/v1/...` both address the" in default_manifest.text
+
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    project_manifest = client.get(f"/{project_id}/agent.md")
+    assert project_manifest.status_code == 200, project_manifest.text
+    assert "`http://testserver/api/v1/...` both address the" in project_manifest.text
+    assert f"`http://testserver/{project_id}/api/v1/...` both address" not in project_manifest.text
+    assert f"| Base URL | `http://testserver/{project_id}`" in project_manifest.text
+    assert f"POST http://testserver/{project_id}/Collab/MCP" in project_manifest.text
+
+
 def test_direct_sessions_default_to_default_project(client: TestClient) -> None:
     async def _read() -> str:
         async with AsyncSessionLocal() as db:
