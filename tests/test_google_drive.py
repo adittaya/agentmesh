@@ -18,7 +18,11 @@ from app.services.accounts import (
     DRIVE_FILE_SCOPE,
     DRIVE_READONLY_SCOPE,
     add_google_connection,
+    build_google_authorize_url,
     drive_scopes_granted,
+    get_oauth_config,
+    merge_google_scopes,
+    save_oauth_config,
     set_tool_permission,
 )
 from app.services.google_drive import (
@@ -188,6 +192,42 @@ def test_drive_scopes_granted_requires_both_scopes() -> None:
     assert not drive_scopes_granted(f"openid {DRIVE_FILE_SCOPE}")
     assert not drive_scopes_granted("openid https://www.googleapis.com/auth/colaboratory")
     assert not drive_scopes_granted("")
+
+
+def test_stale_saved_permissions_are_upgraded_with_drive_scopes() -> None:
+    stale = "openid https://www.googleapis.com/auth/colaboratory"
+    merged = merge_google_scopes(stale)
+    assert drive_scopes_granted(merged)
+    assert "openid" in merged
+    assert "https://www.googleapis.com/auth/colaboratory" in merged
+
+
+def test_authorize_url_always_requests_drive_scopes() -> None:
+    from urllib.parse import parse_qs, urlparse
+
+    stale = "openid https://www.googleapis.com/auth/colaboratory"
+    url = build_google_authorize_url("client.apps.googleusercontent.com", "https://example.test/cb", "state", stale)
+    query = parse_qs(urlparse(url).query)
+    assert drive_scopes_granted(query["scope"][0])
+    assert query["prompt"] == ["consent"]
+    assert query["access_type"] == ["offline"]
+
+
+def test_get_oauth_config_upgrades_stale_project_permissions(client: TestClient) -> None:
+    async def check() -> None:
+        async with AsyncSessionLocal() as db:
+            set_project_id(db, DEFAULT_PROJECT_ID)
+            await save_oauth_config(
+                db,
+                "client.apps.googleusercontent.com",
+                "secret",
+                "https://example.test/callback",
+                "openid https://www.googleapis.com/auth/colaboratory",
+            )
+            config = await get_oauth_config(db)
+        assert drive_scopes_granted(str(config["scopes"]))
+
+    client.portal.call(check)
 
 
 # ── Connection auto-enablement ────────────────────────────────────────────────

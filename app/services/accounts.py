@@ -59,6 +59,18 @@ def drive_scopes_granted(scope_value: str) -> bool:
     return all(scope in granted for scope in DRIVE_OAUTH_SCOPES)
 
 
+def merge_google_scopes(saved: str = "") -> str:
+    """Add scopes required by built-in Google integrations to saved settings.
+
+    Older projects saved a Permissions string before Drive scopes existed. If
+    that stale value were sent to Google, re-authorizing would never grant
+    Drive access and the Drive MCP endpoint would stay unusable forever.
+    """
+
+    extra = [part for part in str(saved or "").split() if part]
+    return " ".join(dict.fromkeys([*GOOGLE_SCOPES.split(), *extra]))
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
 
@@ -157,7 +169,7 @@ async def get_oauth_config(db: AsyncSession, base_url: str = "") -> dict[str, An
     )
     client_id = record.client_id if record else ""
     redirect_uri = record.redirect_uri if record else ""
-    scopes = record.scopes if record else GOOGLE_SCOPES
+    scopes = merge_google_scopes(record.scopes if record else "")
     secret_configured = bool(record and record.client_secret_encrypted)
     return {
         "client_id": client_id,
@@ -197,7 +209,7 @@ async def save_oauth_config(
         )
     record.client_id = client_id
     record.redirect_uri = redirect_uri
-    record.scopes = (scopes or GOOGLE_SCOPES).strip()
+    record.scopes = merge_google_scopes(scopes)
     record.updated_at = utcnow()
     await db.commit()
     await db.refresh(record)
@@ -223,7 +235,7 @@ def build_google_authorize_url(client_id: str, redirect_uri: str, state: str, sc
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": scopes or GOOGLE_SCOPES,
+        "scope": merge_google_scopes(scopes) or GOOGLE_SCOPES,
         "state": state,
         "access_type": "offline",
         "prompt": "consent",
