@@ -242,6 +242,42 @@ def test_drive_delete_file_calls_rest_delete(
     assert result["tool"] == "delete_file"
 
 
+def test_drive_list_subresources_wrap_fields(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+    _fake_rest_http(monkeypatch, captured, [_FakeResponse({"permissions": []})])
+    integration = _integration({"access_token": "server-side-token"})
+
+    client.portal.call(
+        lambda: call_google_drive_tool(
+            integration, "drive_get_file_permissions", {"fileId": "file-1"}
+        )
+    )
+    assert captured["calls"][0]["params"]["fields"].startswith(
+        "nextPageToken,permissions("
+    )
+
+    captured.clear()
+    _fake_rest_http(
+        monkeypatch,
+        captured,
+        [
+            _FakeResponse({"id": "file-1", "name": "note.txt", "mimeType": "text/plain"}),
+            _FakeResponse(content=b"hello"),
+            _FakeResponse({"comments": []}),
+        ],
+    )
+    client.portal.call(
+        lambda: call_google_drive_tool(
+            integration,
+            "drive_read_file_content",
+            {"fileId": "file-1", "includeComments": True},
+        )
+    )
+    assert captured["calls"][-1]["params"]["fields"].startswith(
+        "nextPageToken,comments("
+    )
+
+
 def test_drive_rest_errors_are_reported(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

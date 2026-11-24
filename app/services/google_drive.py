@@ -75,6 +75,8 @@ _PERMISSION_FIELDS = (
 _COMMENT_FIELDS = (
     "id,author(displayName,emailAddress),content,createdTime,modifiedTime,resolved"
 )
+_PERMISSION_LIST_FIELDS = f"nextPageToken,permissions({_PERMISSION_FIELDS})"
+_COMMENT_LIST_FIELDS = f"nextPageToken,comments({_COMMENT_FIELDS})"
 _GOOGLE_EXPORT_TYPES = {
     "application/vnd.google-apps.document": "text/plain",
     "application/vnd.google-apps.spreadsheet": "text/csv",
@@ -363,7 +365,7 @@ async def _get_file_permissions(
             integration,
             "GET",
             f"{_file_path(file_id)}/permissions",
-            params={"fields": _PERMISSION_FIELDS, "pageSize": 100},
+            params={"fields": _PERMISSION_LIST_FIELDS, "pageSize": 100},
             timeout=timeout,
         )
     )
@@ -407,7 +409,7 @@ async def _read_file_content(
                 integration,
                 "GET",
                 f"{_file_path(file_id)}/comments",
-                params={"fields": _COMMENT_FIELDS, "pageSize": 100},
+                params={"fields": _COMMENT_LIST_FIELDS, "pageSize": 100},
                 timeout=timeout,
             )
         )
