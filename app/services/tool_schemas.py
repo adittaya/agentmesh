@@ -908,6 +908,11 @@ def _drive_schemas() -> dict[str, dict[str, Any]]:
             ("fileId",),
             description="Copy an existing Drive file.",
         ),
+        "drive_delete_file": _obj(
+            {"fileId": _DRIVE_FILE_ID},
+            ("fileId",),
+            description="Permanently delete a Drive file by ID.",
+        ),
     }
 
 

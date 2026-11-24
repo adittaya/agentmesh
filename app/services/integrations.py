@@ -19,7 +19,7 @@ from app.models import Integration, utcnow
 from app.project_context import get_project_id
 from app.security import decrypt_secret, encrypt_secret
 from app.services.github_catalog import github_catalog_tools
-from app.services.google_drive import drive_catalog_tools
+from app.services.google_drive import DRIVE_MCP_URL, DRIVE_REST_URL, drive_catalog_tools
 
 # Built-in integration catalog. Keys are stable identifiers.
 BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
@@ -101,8 +101,8 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
         "key": "google_drive",
         "name": "Google Drive MCP",
         "type": "productivity",
-        "description": "Search, read, create and copy files in Google Drive through Google's official Drive MCP API using this project's connected Google account.",
-        "endpoint": "https://drivemcp.googleapis.com/mcp/v1",
+        "description": "Search, read, create, copy and delete files in Google Drive through Drive API v3 using this project's connected Google account.",
+        "endpoint": DRIVE_REST_URL,
         "tools": drive_catalog_tools(),
     },
     {
@@ -306,11 +306,13 @@ async def ensure_builtin_integrations(db: AsyncSession) -> None:
                 permissions["tools"] = [*tools, *missing]
                 record.permissions_json = json.dumps(permissions, ensure_ascii=False)
                 changed = True
-            # Upgrade the old Drive roadmap placeholder in place so existing
-            # deployments show the real name and endpoint. Credentials and
-            # toggles are never touched here.
+            # Upgrade old Drive placeholders and deprecated MCP endpoints in
+            # place so existing deployments show the REST-backed endpoint.
+            # Credentials and toggles are never touched here.
             if item["key"] == "google_drive" and (
-                not record.endpoint or "Roadmap" in (record.name or "")
+                not record.endpoint
+                or "Roadmap" in (record.name or "")
+                or record.endpoint == DRIVE_MCP_URL
             ):
                 record.name = item["name"]
                 record.description = item["description"]

@@ -27,6 +27,7 @@ from app.services.accounts import (
 )
 from app.services.google_drive import (
     DRIVE_MCP_URL,
+    DRIVE_REST_URL,
     DRIVE_TOOL_ALIASES,
     DriveNotConfigured,
     call_google_drive_tool,
@@ -38,7 +39,7 @@ from app.services.integrations import (
     set_integration_enabled,
     update_integration_config,
 )
-from app.services.mcp_gateway import IntegrationNotReady
+from app.services.mcp_gateway import IntegrationNotReady, UpstreamServiceError
 from app.services.projects import create_project
 
 DRIVE_SCOPES = f"openid {DRIVE_READONLY_SCOPE} {DRIVE_FILE_SCOPE}"
@@ -72,19 +73,28 @@ def _rpc(name: str | None = None, arguments: dict[str, Any] | None = None) -> di
     return body
 
 
-def _fake_http(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
-    class FakeResponse:
-        status_code = 200
-        headers = {"content-type": "application/json"}
-        text = "{}"
+class _FakeResponse:
+    def __init__(
+        self, payload: dict[str, Any] | None = None, content: bytes = b"", status_code: int = 200
+    ) -> None:
+        self.status_code = status_code
+        self.headers = {"content-type": "application/json"}
+        if content:
+            self.content = content
+            self._payload = {}
+        else:
+            self._payload = payload or {}
+            self.content = json.dumps(self._payload).encode("utf-8")
 
-        def json(self) -> dict[str, Any]:
-            return {
-                "jsonrpc": "2.0",
-                "id": "agentmesh-google_drive",
-                "result": {"content": [{"type": "text", "text": "ok"}]},
-            }
+    def json(self) -> dict[str, Any]:
+        return self._payload
 
+
+def _fake_rest_http(
+    monkeypatch: pytest.MonkeyPatch,
+    captured: dict[str, Any],
+    responses: list[_FakeResponse] | None = None,
+) -> None:
     class FakeClient:
         def __init__(self, **kwargs: object) -> None:
             captured["client_kwargs"] = kwargs
@@ -95,70 +105,127 @@ def _fake_http(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> Non
         async def __aexit__(self, *args: object) -> bool:
             return False
 
-        async def post(self, url: str, **kwargs: object) -> FakeResponse:
-            captured["url"] = url
-            captured["headers"] = kwargs.get("headers")
-            captured["payload"] = kwargs.get("json")
-            return FakeResponse()
+        async def _respond(self, method: str, url: str, **kwargs: object) -> _FakeResponse:
+            captured.setdefault("calls", []).append(
+                {"method": method, "url": url, **kwargs}
+            )
+            index = len(captured["calls"]) - 1
+            if responses and index < len(responses):
+                return responses[index]
+            return _FakeResponse({"files": [], "nextPageToken": ""})
 
-    async def _safe_url(url: str) -> str:
-        return url
+        async def request(self, method: str, url: str, **kwargs: object) -> _FakeResponse:
+            return await self._respond(method, url, **kwargs)
 
-    monkeypatch.setattr("app.services.mcp_gateway.assert_safe_upstream_url", _safe_url)
-    monkeypatch.setattr("app.services.mcp_gateway.httpx.AsyncClient", FakeClient)
+        async def post(self, url: str, **kwargs: object) -> _FakeResponse:
+            return await self._respond("POST", url, **kwargs)
+
+    monkeypatch.setattr("app.services.google_drive.httpx.AsyncClient", FakeClient)
 
 
-# ── Upstream request contract ─────────────────────────────────────────────────
+# ── Drive REST request contract ───────────────────────────────────────────────
 
 
-def test_drive_mcp_sends_json_and_sse_accept_header(
+def test_drive_rest_sends_bearer_token_and_normalized_query(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict[str, Any] = {}
-    _fake_http(monkeypatch, captured)
+    _fake_rest_http(monkeypatch, captured)
 
     integration = _integration({"access_token": "server-side-token"})
     result = client.portal.call(
-        lambda: call_google_drive_tool(integration, "drive_search_files", {"query": "title contains 'Report'"})
+        lambda: call_google_drive_tool(
+            integration, "drive_search_files", {"query": "title contains 'Report'"}
+        )
     )
 
     assert result["ok"] is True
-    assert result["endpoint"] == DRIVE_MCP_URL
-    assert captured["url"] == DRIVE_MCP_URL
-    headers = captured["headers"]
-    assert "application/json" in headers["Accept"]
-    assert "text/event-stream" in headers["Accept"]
-    assert headers["Authorization"] == "Bearer server-side-token"
-    # Website-facing alias must map onto the canonical upstream tool name.
-    assert captured["payload"]["params"]["name"] == "search_files"
-    assert captured["payload"]["params"]["arguments"] == {"query": "title contains 'Report'"}
+    assert result["endpoint"] == DRIVE_REST_URL
+    assert result["tool"] == "search_files"
+    call = captured["calls"][0]
+    assert call["method"] == "GET"
+    assert call["url"] == f"{DRIVE_REST_URL}/files"
+    assert call["headers"]["Authorization"] == "Bearer server-side-token"
+    # The old "title" spelling is translated to Drive API v3's "name".
+    assert call["params"]["q"] == "name contains 'Report'"
 
 
-def test_drive_accepts_canonical_upstream_names(
+def test_drive_accepts_canonical_names(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict[str, Any] = {}
-    _fake_http(monkeypatch, captured)
+    _fake_rest_http(monkeypatch, captured)
 
     integration = _integration({"access_token": "server-side-token"})
-    result = client.portal.call(lambda: call_google_drive_tool(integration, "search_files"))
+    result = client.portal.call(
+        lambda: call_google_drive_tool(
+            integration, "search_files", {"query": "name contains 'Report'"}
+        )
+    )
     assert result["ok"] is True
-    assert captured["payload"]["params"]["name"] == "search_files"
+    assert captured["calls"][0]["url"] == f"{DRIVE_REST_URL}/files"
 
 
 def test_drive_file_tools_use_the_file_transfer_timeout(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: dict[str, Any] = {}
-    _fake_http(monkeypatch, captured)
+    responses = [
+        _FakeResponse({"files": [], "nextPageToken": ""}),
+        _FakeResponse({"id": "file-1", "name": "note.txt", "mimeType": "text/plain"}),
+        _FakeResponse(content=b"hello world"),
+    ]
+    _fake_rest_http(monkeypatch, captured, responses)
     integration = _integration({"access_token": "server-side-token"})
 
-    client.portal.call(lambda: call_google_drive_tool(integration, "drive_search_files"))
+    client.portal.call(
+        lambda: call_google_drive_tool(
+            integration, "drive_search_files", {"query": "name contains 'Report'"}
+        )
+    )
     assert captured["client_kwargs"]["timeout"] == 60.0
 
-    client.portal.call(lambda: call_google_drive_tool(integration, "drive_download_file_content"))
+    result = client.portal.call(
+        lambda: call_google_drive_tool(
+            integration, "drive_download_file_content", {"fileId": "file-1"}
+        )
+    )
     assert captured["client_kwargs"]["timeout"] == 120.0
-    assert captured["payload"]["params"]["name"] == "download_file_content"
+    assert captured["calls"][-1]["params"]["alt"] == "media"
+    text = result["result"]["content"][0]["text"]
+    assert "encoding" in text and "base64" in text
+
+
+def test_drive_delete_file_calls_rest_delete(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, Any] = {}
+    _fake_rest_http(monkeypatch, captured)
+    integration = _integration({"access_token": "server-side-token"})
+
+    result = client.portal.call(
+        lambda: call_google_drive_tool(integration, "drive_delete_file", {"fileId": "file-1"})
+    )
+    call = captured["calls"][0]
+    assert call["method"] == "DELETE"
+    assert call["url"] == f"{DRIVE_REST_URL}/files/file-1"
+    assert result["tool"] == "delete_file"
+
+
+def test_drive_rest_errors_are_reported(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_rest_http(
+        monkeypatch,
+        {},
+        [_FakeResponse({"error": {"message": "API disabled"}}, status_code=403)],
+    )
+    integration = _integration({"access_token": "server-side-token"})
+    with pytest.raises(UpstreamServiceError) as excinfo:
+        client.portal.call(
+            lambda: call_google_drive_tool(integration, "drive_search_files", {"query": "x"})
+        )
+    assert "API disabled" in str(excinfo.value)
 
 
 def test_drive_unknown_tool_is_rejected(client: TestClient) -> None:
@@ -182,8 +249,25 @@ def test_drive_requires_credentials_and_enabled_toggle(client: TestClient) -> No
 def test_drive_catalog_matches_alias_registry() -> None:
     names = {str(item["name"]) for item in drive_catalog_tools()}
     assert names == set(DRIVE_TOOL_ALIASES)
-    assert len(names) == 8
+    assert len(names) == 9
     assert all(name.startswith("drive_") for name in names)
+
+
+def test_existing_drive_record_upgrades_endpoint_and_tools(client: TestClient) -> None:
+    async def check() -> None:
+        async with AsyncSessionLocal() as db:
+            drive = await get_integration(db, "google_drive")
+            assert drive is not None
+            drive.endpoint = DRIVE_MCP_URL
+            await db.commit()
+            await ensure_builtin_integrations(db)
+            await db.refresh(drive)
+            assert drive.endpoint == DRIVE_REST_URL
+            permissions = json.loads(drive.permissions_json or "{}")
+            names = {tool["name"] for tool in permissions.get("tools", [])}
+            assert "drive_delete_file" in names
+
+    client.portal.call(check)
 
 
 def test_drive_scopes_granted_requires_both_scopes() -> None:
