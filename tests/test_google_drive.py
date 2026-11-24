@@ -29,6 +29,7 @@ from app.services.google_drive import (
     DRIVE_MCP_URL,
     DRIVE_REST_URL,
     DRIVE_TOOL_ALIASES,
+    DRIVE_UPLOAD_URL,
     DriveNotConfigured,
     call_google_drive_tool,
     drive_catalog_tools,
@@ -194,6 +195,33 @@ def test_drive_file_tools_use_the_file_transfer_timeout(
     assert captured["calls"][-1]["params"]["alt"] == "media"
     text = result["result"]["content"][0]["text"]
     assert "encoding" in text and "base64" in text
+
+
+def test_drive_create_uses_upload_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, Any] = {}
+    _fake_rest_http(
+        monkeypatch,
+        captured,
+        [_FakeResponse({"id": "new-1", "name": "smoke.txt", "mimeType": "text/plain"})],
+    )
+    integration = _integration({"access_token": "server-side-token"})
+
+    result = client.portal.call(
+        lambda: call_google_drive_tool(
+            integration,
+            "drive_create_file",
+            {"title": "smoke.txt", "textContent": "hello world"},
+        )
+    )
+    call = captured["calls"][0]
+    assert call["method"] == "POST"
+    assert call["url"] == DRIVE_UPLOAD_URL
+    assert call["params"]["uploadType"] == "multipart"
+    assert call["headers"]["Content-Type"].startswith("multipart/related; boundary=")
+    assert b"hello world" in call["content"]
+    assert result["tool"] == "create_file"
 
 
 def test_drive_delete_file_calls_rest_delete(

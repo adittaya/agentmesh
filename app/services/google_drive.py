@@ -36,6 +36,7 @@ from app.services.mcp_gateway import (
 # experimental MCP server itself is no longer used for tool execution.
 DRIVE_MCP_URL = "https://drivemcp.googleapis.com/mcp/v1"
 DRIVE_REST_URL = "https://www.googleapis.com/drive/v3"
+DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
 DEFAULT_TIMEOUT = 60.0
 FILE_TIMEOUT = 120.0
 
@@ -63,12 +64,9 @@ _FILE_TOOLS = frozenset(
 
 _FILE_FIELDS_BASE = (
     "id,name,description,mimeType,createdTime,modifiedTime,size,parents,"
-    "webViewLink,iconLink,trashed,"
-    "owners(id,displayName,emailAddress),"
+    "webViewLink,trashed,"
+    "owners(displayName,emailAddress),"
     "permissions(id,type,role,emailAddress,displayName)"
-)
-_FILE_FIELDS_WITH_SNIPPETS = _FILE_FIELDS_BASE + (
-    ",contentHints(indexableText,thumbnail(image,url))"
 )
 _PERMISSION_FIELDS = (
     "id,type,role,emailAddress,displayName,allowFileDiscovery,"
@@ -206,9 +204,10 @@ async def _request(
 
 
 def _file_fields(exclude_snippets: bool) -> str:
-    if exclude_snippets:
-        return _FILE_FIELDS_BASE
-    return _FILE_FIELDS_WITH_SNIPPETS
+    # Kept as a separate helper so the public argument remains stable even
+    # though Drive API v3 does not expose MCP-style generated snippets.
+    _ = exclude_snippets
+    return _FILE_FIELDS_BASE
 
 
 def _page_size(arguments: dict[str, Any]) -> int:
@@ -525,7 +524,7 @@ async def _create_multipart_file(
         "Content-Type": f"multipart/related; boundary={boundary}",
         "Accept": "application/json",
     }
-    url = f"{DRIVE_REST_URL}/files"
+    url = DRIVE_UPLOAD_URL
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         try:
             response = await client.post(
