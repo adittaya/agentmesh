@@ -149,6 +149,8 @@ def test_drive_rest_sends_bearer_token_and_normalized_query(
     assert call["headers"]["Authorization"] == "Bearer server-side-token"
     # The old "title" spelling is translated to Drive API v3's "name".
     assert call["params"]["q"] == "name contains 'Report'"
+    # files.list needs file fields nested under the response's files array.
+    assert call["params"]["fields"].startswith("nextPageToken,files(")
 
 
 def test_drive_accepts_canonical_names(

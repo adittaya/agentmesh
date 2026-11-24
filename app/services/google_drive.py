@@ -210,6 +210,11 @@ def _file_fields(exclude_snippets: bool) -> str:
     return _FILE_FIELDS_BASE
 
 
+def _list_fields(exclude_snippets: bool) -> str:
+    # files.list returns a wrapper object; file fields must be nested under it.
+    return f"nextPageToken,files({_file_fields(exclude_snippets)})"
+
+
 def _page_size(arguments: dict[str, Any]) -> int:
     raw = arguments.get("pageSize", 100)
     try:
@@ -301,7 +306,7 @@ async def _search_files(
         )
     params = _page_params(
         arguments,
-        fields=f"nextPageToken,{_file_fields(bool(arguments.get('excludeContentSnippets')))}",
+        fields=_list_fields(bool(arguments.get("excludeContentSnippets"))),
         order_by="modifiedTime desc",
     )
     params["q"] = query
@@ -322,7 +327,7 @@ async def _list_recent_files(
 ) -> dict[str, Any]:
     params = _page_params(
         arguments,
-        fields=f"nextPageToken,{_file_fields(bool(arguments.get('excludeContentSnippets')))}",
+        fields=_list_fields(bool(arguments.get("excludeContentSnippets"))),
         order_by=_order_by(arguments),
     )
     data = _response_payload(
