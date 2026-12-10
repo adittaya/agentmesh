@@ -219,10 +219,10 @@ async def call_colab_mcp(
             )
         except AppError as exc:
             # Colab free quota rejects bursts with 429 (Execute Code requests
-            # per minute). The call was rejected before execution, so a
-            # backoff retry is safe for execute_code.
-            details = getattr(exc, "details", {}) or {}
-            if details.get("upstream_status") != 429 or attempt == attempts - 1:
+            # per minute), and the upstream also returns transient 400s under
+            # load. The call was rejected before execution, so a backoff
+            # retry is safe for execute_code.
+            if getattr(exc, "code", "") != "upstream_request_failed" or attempt == attempts - 1:
                 raise
             await asyncio.sleep(3 if attempt == 0 else 10)
     raise AssertionError("unreachable")  # pragma: no cover
