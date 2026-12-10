@@ -21,7 +21,6 @@ from app.services.integrations import (
     update_integration_config,
 )
 from app.services.projects import create_project
-from tests.conftest import FakeBridge, create_profile
 
 PATHS = (
     "/Collab/MCP",
@@ -132,27 +131,169 @@ def test_public_endpoint_needs_no_bearer_token(client: TestClient, monkeypatch: 
     # The regular API is protected when a token is configured.
     assert client.get("/api/v1/sandboxes").status_code == 401
     # The friendly MCP endpoint is not, but the integration toggle still applies.
+    # Sandbox tools are Colab-backed since the CodeSandbox bridge retired.
+    client.portal.call(_enable, "codesandbox_compute")
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+
+    async def fake_call(_integration: Any, name: str, arguments: dict[str, Any] | None = None, **_kwargs: Any) -> Any:
+        assert name == "list_runtimes"
+        return {"result": {"structuredContent": {"runtimes": [{"name": "runtimes/r-1"}]}}}
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
     response = client.post("/Sandbox/MCP", json=_rpc("sandbox_list"))
     assert response.status_code == 200, response.text
-    assert response.json()["result"]["structuredContent"]["sandboxes"] == []
+    assert response.json()["result"]["structuredContent"]["sandboxes"] == [
+        {"id": "runtimes/r-1", "name": "runtimes/r-1", "status": "active"}
+    ]
 
 
 def test_sandbox_tools_execute_through_public_endpoint(
-    client: TestClient, bridge: FakeBridge
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # CodeSandbox bridge retired: sandbox_* tools run on Colab now.
     client.portal.call(_enable, "codesandbox_compute")
-    profile = create_profile(client)
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_call(_integration: Any, name: str, arguments: dict[str, Any] | None = None, **_kwargs: Any) -> Any:
+        args = arguments or {}
+        calls.append((name, args))
+        if name == "list_runtimes":
+            return {"result": {"structuredContent": {"runtimes": [{"name": "runtimes/r-1"}]}}}
+        if name == "list_sessions":
+            return {
+                "result": {
+                    "structuredContent": {
+                        "sessions": [{"name": "runtimes/r-1/sessions/s-1"}]
+                    }
+                }
+            }
+        if name == "execute_code":
+            assert args["session"] == "runtimes/r-1/sessions/s-1"
+            marker = "AGENTMESH_RESULT=" + json.dumps(
+                {"exit_code": 0, "stdout": "42\n", "stderr": "", "timed_out": False}
+            )
+            return {"result": {"structuredContent": {"stdout": marker + "\n"}}}
+        raise AssertionError(f"unexpected Colab tool: {name}")
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
 
     listed = client.post("/Sandbox/MCP", json=_rpc("sandbox_list"))
-    assert listed.json()["result"]["structuredContent"]["sandboxes"][0]["id"] == profile["id"]
+    assert listed.json()["result"]["structuredContent"]["sandboxes"][0]["id"] == "runtimes/r-1"
 
     run = client.post(
         "/Sandbox/MCP",
-        json=_rpc("sandbox_run", {"sandbox_id": profile["id"], "command": "echo hi"}),
+        json=_rpc("sandbox_run", {"sandbox_id": "legacy-profile-id", "command": "echo hi"}),
     )
     data = run.json()
     assert data["result"]["structuredContent"]["stdout"] == "42\n"
-    assert any(call[0] == "run" for call in bridge.calls)
+    assert data["result"]["structuredContent"]["exit_code"] == 0
+    assert data["result"]["structuredContent"]["sandbox_id"] == "runtimes/r-1/sessions/s-1"
+    assert any(name == "execute_code" for name, _args in calls)
+
+
+def test_sandbox_fs_specs_hibernate_remap_to_colab(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(_enable, "codesandbox_compute")
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_call(_integration: Any, name: str, arguments: dict[str, Any] | None = None, **_kwargs: Any) -> Any:
+        args = arguments or {}
+        calls.append((name, args))
+        if name == "list_runtimes":
+            return {"result": {"structuredContent": {"runtimes": [{"name": "runtimes/r-1"}]}}}
+        if name == "list_sessions":
+            return {
+                "result": {
+                    "structuredContent": {
+                        "sessions": [{"name": "runtimes/r-1/sessions/s-1"}]
+                    }
+                }
+            }
+        if name == "colab_download_file":
+            assert args["save_to_dropzone"] is False
+            return {"ok": True, "path": "/content/a.txt", "encoding": "text", "content": "hello", "bytes": 5}
+        if name == "colab_upload_file":
+            return {"ok": True, "path": args["path"], "bytes_written": 5}
+        if name == "list_runtime_specs":
+            return {"result": {"structuredContent": {"runtimeSpecs": [{"key": {"variant": "VARIANT_CPU"}}]}}}
+        if name == "delete_session":
+            return {"result": {"structuredContent": {}}}
+        raise AssertionError(f"unexpected Colab tool: {name}")
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
+
+    read = client.post(
+        "/Sandbox/MCP",
+        json=_rpc("sandbox_fs_read", {"sandbox_id": "x", "path": "content/a.txt"}),
+    )
+    assert read.json()["result"]["structuredContent"]["content"] == "hello"
+
+    written = client.post(
+        "/Sandbox/MCP",
+        json=_rpc(
+            "sandbox_fs_write",
+            {"sandbox_id": "x", "path": "content/a.txt", "content": "hello"},
+        ),
+    )
+    assert written.json()["result"]["structuredContent"]["bytes_written"] == 5
+
+    specs = client.post("/Sandbox/MCP", json=_rpc("sandbox_specs", {"sandbox_id": "x"}))
+    assert specs.json()["result"]["structuredContent"]["runtime_specs"]
+
+    hibernated = client.post(
+        "/Sandbox/MCP",
+        json=_rpc("sandbox_hibernate", {"sandbox_id": "runtimes/r-1/sessions/s-1"}),
+    )
+    assert hibernated.json()["result"]["structuredContent"]["status"] == "sleeping"
+    assert any(name == "delete_session" for name, _args in calls)
+
+
+def test_orchestrate_parallel_remaps_to_colab(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(_enable, "codesandbox_compute")
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+    counter = {"n": 0}
+
+    async def fake_call(_integration: Any, name: str, arguments: dict[str, Any] | None = None, **_kwargs: Any) -> Any:
+        if name == "list_runtimes":
+            return {"result": {"structuredContent": {"runtimes": [{"name": "runtimes/r-1"}]}}}
+        if name == "create_session":
+            counter["n"] += 1
+            return {
+                "result": {
+                    "structuredContent": {
+                        "name": f"runtimes/r-1/sessions/s-{counter['n']}"
+                    }
+                }
+            }
+        if name == "execute_code":
+            marker = "AGENTMESH_RESULT=" + json.dumps(
+                {"exit_code": 0, "stdout": "ok\n", "stderr": "", "timed_out": False}
+            )
+            return {"result": {"structuredContent": {"stdout": marker + "\n"}}}
+        raise AssertionError(f"unexpected Colab tool: {name}")
+
+    monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)
+    response = client.post(
+        "/Sandbox/MCP",
+        json=_rpc(
+            "orchestrate_parallel",
+            {
+                "tasks": [
+                    {"name": "a", "action": "run", "command": "echo a"},
+                    {"name": "b", "action": "run", "command": "echo b"},
+                ],
+                "max_concurrency": 2,
+            },
+        ),
+    )
+    results = response.json()["result"]["structuredContent"]["results"]
+    assert [item["status"] for item in results] == ["success", "success"]
+    assert results[0]["result"]["stdout"] == "ok\n"
 
 
 def test_tools_list_uses_catalog(client: TestClient) -> None:
@@ -224,13 +365,15 @@ def test_invalid_jsonrpc_requests(client: TestClient) -> None:
 
 
 def test_app_errors_become_jsonrpc_errors(client: TestClient) -> None:
+    # Colab is disabled by default in the reset catalog, so the Colab-backed
+    # sandbox tools surface a clear configuration error.
     response = client.post(
         "/Sandbox/MCP",
         json=_rpc("sandbox_run", {"sandbox_id": "does-not-exist", "command": "echo hi"}),
     )
     error = response.json()["error"]
     assert error["code"] == -32000
-    assert error["data"]["code"] == "sandbox_not_found"
+    assert error["data"]["code"] == "colab_not_configured"
 
 
 def test_package_tool_through_public_endpoint(client: TestClient) -> None:
@@ -466,7 +609,7 @@ def test_universal_call_routes_to_toggled_integration(
 
     client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
 
-    async def fake_call(_integration: Any, tool_name: str, _arguments: dict[str, Any]) -> Any:
+    async def fake_call(_integration: Any, tool_name: str, _arguments: dict[str, Any] | None = None, **_kwargs: Any) -> Any:
         return {"tool": tool_name, "via": "universal"}
 
     monkeypatch.setattr("app.routers.mcp_public.call_colab_tool", fake_call)

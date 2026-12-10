@@ -25,8 +25,6 @@ os.environ.update(
         "DATABASE_URL": f"sqlite+aiosqlite:///{TMP_ROOT / 'test.db'}",
         "STORAGE_DIR": str(TMP_ROOT / "drops"),
         "CLEANUP_ENABLED": "false",
-        "BRIDGE_URL": "http://127.0.0.1:9",
-        "BRIDGE_SHARED_SECRET": "pytest-bridge-secret-0123456789",
     }
 )
 

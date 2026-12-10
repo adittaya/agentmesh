@@ -568,10 +568,10 @@ _API_FIELDS: dict[str, dict[str, Any]] = {
 
 _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
     "codesandbox_compute": {
-        "sandbox_list": _obj({}, description="List connected sandbox profiles and status."),
+        "sandbox_list": _obj({}, description="List Colab runtimes (CodeSandbox profiles retired; sandboxes are Colab runtimes)."),
         "sandbox_run": _obj(
             {
-                "sandbox_id": _s("Sandbox profile ID."),
+                "sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored."),
                 "command": _s("Shell command or Python source to execute."),
                 "mode": _s("Execution mode.", enum=("shell", "python"), default="shell"),
                 "cwd": _s("Working directory inside the sandbox."),
@@ -580,21 +580,21 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "spec_tier": _s("Optional sandbox specification tier."),
             },
             ("sandbox_id", "command"),
-            description="Run a shell or Python command in a sandbox.",
+            description="Run a shell or Python command in a Colab session (CodeSandbox retired; sandbox_id is a Colab resource name or ignored).",
         ),
         "sandbox_fs_read": _obj(
             {
-                "sandbox_id": _s("Sandbox profile ID."),
+                "sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored."),
                 "path": _s("Path of the file to read."),
                 "encoding": _s("Output encoding.", enum=("text", "base64")),
                 "max_bytes": _i("Maximum bytes to return (1-5000000).", default=2000000),
             },
             ("sandbox_id", "path"),
-            description="Read a file from a sandbox.",
+            description="Read a file from a Colab session (CodeSandbox retired).",
         ),
         "sandbox_fs_write": _obj(
             {
-                "sandbox_id": _s("Sandbox profile ID."),
+                "sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored."),
                 "path": _s("Destination path inside the sandbox."),
                 "content": _s("File content.", default=""),
                 "encoding": _s("Content encoding.", enum=("text", "base64")),
@@ -602,27 +602,27 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "overwrite": _b("Replace an existing file.", default=True),
             },
             ("sandbox_id", "path"),
-            description="Write a file into a sandbox.",
+            description="Write a file into a Colab session (CodeSandbox retired).",
         ),
         "sandbox_specs": _obj(
-            {"sandbox_id": _s("Sandbox profile ID.")},
+            {"sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored.")},
             ("sandbox_id",),
-            description="Inspect sandbox CPU, memory and disk.",
+            description="List Colab runtime specs (CodeSandbox retired).",
         ),
         "sandbox_status": _obj(
-            {"sandbox_id": _s("Sandbox profile ID.")},
+            {"sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored.")},
             ("sandbox_id",),
-            description="Check sandbox runtime status.",
+            description="Check Colab runtime/session status (CodeSandbox retired).",
         ),
         "sandbox_resume": _obj(
-            {"sandbox_id": _s("Sandbox profile ID.")},
+            {"sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored.")},
             ("sandbox_id",),
-            description="Wake a hibernated sandbox.",
+            description="Ensure a Colab runtime/session exists (resume; CodeSandbox retired).",
         ),
         "sandbox_hibernate": _obj(
-            {"sandbox_id": _s("Sandbox profile ID.")},
+            {"sandbox_id": _s("Colab runtime/session resource name (runtimes/...); other values ignored.")},
             ("sandbox_id",),
-            description="Hibernate a sandbox.",
+            description="Delete a Colab session, or stop a Colab runtime (CodeSandbox hibernate retired).",
         ),
         "orchestrate_parallel": _obj(
             {
@@ -658,7 +658,7 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "max_concurrency": _i("Maximum concurrent tasks (1-20).", default=8),
             },
             ("tasks",),
-            description="Run independent tasks across several sandboxes.",
+            description="Run independent tasks in parallel Colab sessions (CodeSandbox retired).",
         ),
     },
     "colab_gpu": {
@@ -907,7 +907,7 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "service_tool": _s("Optional upstream service tool identifier."),
             },
             ("packages",),
-            description="Download packages into a checksum-verified offline bundle.",
+            description="Download packages into a checksum-verified offline bundle. Deprecated: CodeSandbox retired — use colab_upload_file_from_url and colab_install_packages.",
         ),
         "install_package": _obj(
             {
@@ -919,7 +919,7 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "timeout_seconds": _i("Install timeout in seconds (60-1800).", default=600),
             },
             ("sandbox_id", "plan_id"),
-            description="Install a prepared bundle with explicit approval.",
+            description="Install a prepared bundle with explicit approval. Deprecated: CodeSandbox retired — use colab_install_packages.",
         ),
         "get_package_status": _obj(
             {
@@ -929,7 +929,7 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "plan_id": _s("Optional plan ID to inspect."),
             },
             ("sandbox_id", "package"),
-            description="Report installed package state and plan status.",
+            description="Report installed package state and plan status. Deprecated: CodeSandbox retired.",
         ),
     },
 }

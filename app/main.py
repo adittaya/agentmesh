@@ -259,15 +259,18 @@ async def healthz(request: Request, db: AsyncSession = Depends(get_db)) -> Respo
 
     bridge = getattr(app.state, "bridge", None)
     bridge_online = False
+    bridge_retired = False
     bridge_info: dict[str, Any] = {}
     if bridge is not None:
         try:
             bridge_info = await bridge.health()
-            bridge_online = True
+            bridge_retired = bridge_info.get("status") == "retired"
+            bridge_online = not bridge_retired
         except Exception:
             bridge_online = False
+            bridge_retired = False
 
-    healthy = database_ok and bridge_online
+    healthy = database_ok and (bridge_online or bridge_retired)
     status_code = 200 if healthy else 503
     if request.method == "HEAD":
         return Response(status_code=status_code)
@@ -276,7 +279,7 @@ async def healthz(request: Request, db: AsyncSession = Depends(get_db)) -> Respo
         content={
             "status": "ok" if healthy else "degraded",
             "database": "ok" if database_ok else "error",
-            "bridge": "online" if bridge_online else "offline",
+            "bridge": "retired" if bridge_retired else ("online" if bridge_online else "offline"),
             "bridge_info": bridge_info,
             "mock": bool(bridge_info.get("mock")),
         },

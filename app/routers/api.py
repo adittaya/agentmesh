@@ -355,7 +355,7 @@ async def api_health(request: Request, db: DbDep) -> dict[str, Any]:
     bridge: BridgeClient = request.app.state.bridge
     try:
         bridge_health = await bridge.health()
-        bridge_state = "online"
+        bridge_state = "retired" if bridge_health.get("status") == "retired" else "online"
     except Exception:
         bridge_health = {}
         bridge_state = "offline"

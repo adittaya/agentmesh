@@ -15,14 +15,18 @@ uses its own owner session login (with optional legacy Basic fallback).
 
 All tool execution is delegated to the same service functions used by the
 authenticated ``/api/v1/*`` endpoints, so behaviour, task tracking, approval
-rules and error handling stay identical.
+rules and error handling stay identical. Exception: the legacy sandbox_*
+tools are backed by Google Colab (the CodeSandbox bridge was retired).
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
+import time
+import uuid
 from dataclasses import dataclass
 from typing import Annotated, Any, Awaitable, Callable
 
@@ -44,8 +48,6 @@ from app.features.packages.schemas import (
 )
 from app.models import AgentFile, Integration, as_utc, utcnow
 from app.project_context import get_project_id
-from app.routers import api as api_router
-from app.routers import orchestrate as orchestrate_router
 from app.routers import universal_api as universal_router
 from app.schemas import FsReadRequest, FsWriteRequest, ParallelRequest, RunCommandRequest
 from app.security import decrypt_secret, encrypt_secret
@@ -151,68 +153,572 @@ def _without_sandbox_id(arguments: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in arguments.items() if key != "sandbox_id"}
 
 
-# ── Sandbox / compute tools ───────────────────────────────────────────────────
+# ── Sandbox / compute tools (Colab-backed) ────────────────────────────────────
+# CodeSandbox's bridge was retired in Dec 2026 (free VM credits ended; Google
+# Colab MCP is the sandbox system now). These legacy sandbox_* tools keep their
+# names/schemas for existing MCP configs but execute on Colab runtimes/sessions.
+# ``sandbox_id`` may be a Colab resource name (``runtimes/{id}`` or
+# ``runtimes/{id}/sessions/{id}``); any other value (e.g. an old CodeSandbox
+# profile ID) is ignored and the default runtime/session is resolved instead.
+
+_SANDBOX_REMAP_NOTE = (
+    "CodeSandbox retired: this sandbox tool is backed by Google Colab "
+    "runtimes/sessions. Prefer the colab_* tools on /Collab/MCP."
+)
+
+
+def _colab_payload(result: Any) -> dict[str, Any]:
+    """Extract the structured payload from any Colab tool-result layering."""
+
+    def _search(node: Any) -> dict[str, Any]:
+        if not isinstance(node, dict):
+            return {}
+        structured = node.get("structuredContent")
+        if isinstance(structured, dict) and structured:
+            return structured
+        nested = node.get("result")
+        if isinstance(nested, dict):
+            found = _search(nested)
+            if found:
+                return found
+        content = node.get("content")
+        if isinstance(content, list) and content and isinstance(content[0], dict):
+            text = str(content[0].get("text") or "")
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return {"text": text} if text else {}
+            if isinstance(parsed, dict):
+                return _search(parsed) or parsed
+            return {"text": str(parsed)}
+        raw = node.get("raw")
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return {}
+            if isinstance(parsed, dict):
+                return _search(parsed) or parsed
+        return {}
+
+    if isinstance(result, dict) and "result" not in result and "structuredContent" not in result:
+        # Advanced Colab helpers return plain payload dicts already.
+        return result
+    return _search(result)
+
+
+def _is_session_resource(value: str) -> bool:
+    return value.startswith("runtimes/") and "/sessions/" in value
+
+
+def _is_runtime_resource(value: str) -> bool:
+    return value.startswith("runtimes/") and "/sessions/" not in value
+
+
+async def _colab_integration(db: AsyncSession, integration: Integration) -> Integration:
+    row = await db.scalar(
+        select(Integration).where(
+            Integration.project_id == integration.project_id,
+            Integration.key == "colab_gpu",
+        )
+    )
+    if row is None or not row.enabled:
+        raise AppError(
+            "Google Colab integration is not enabled for this project. Connect "
+            "Google in the AgentMesh console, then retry.",
+            status_code=409,
+            code="colab_not_configured",
+        )
+    return row
+
+
+async def _colab_call(
+    db: AsyncSession, colab_integration: Integration, tool_name: str, arguments: dict[str, Any]
+) -> Any:
+    return await call_colab_tool(
+        colab_integration,
+        tool_name,
+        arguments,
+        db=db,
+        request_base_url=settings.public_base_url or "",
+    )
+
+
+async def _list_runtime_names(db: AsyncSession, colab_integration: Integration) -> list[str]:
+    payload = _colab_payload(await _colab_call(db, colab_integration, "list_runtimes", {}))
+    names: list[str] = []
+    items = payload.get("runtimes") or payload.get("runtime") or []
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                names.append(item["name"])
+            elif isinstance(item, str):
+                names.append(item)
+    return names
+
+
+async def _create_runtime(db: AsyncSession, colab_integration: Integration) -> str:
+    result = await _colab_call(
+        db,
+        colab_integration,
+        "create_runtime",
+        {
+            "runtime": {
+                "runtimeSpec": {
+                    "variant": "VARIANT_CPU",
+                    "accelerator": "NONE",
+                    "shape": "SHAPE_STANDARD",
+                }
+            },
+            "requestId": str(uuid.uuid4()),
+        },
+    )
+    name = _colab_payload(result).get("name")
+    if not isinstance(name, str) or not name:
+        raise AppError(
+            "Colab did not return a runtime name.", status_code=502, code="colab_runtime_failed"
+        )
+    return name
+
+
+async def _create_session(
+    db: AsyncSession, colab_integration: Integration, runtime_name: str
+) -> str:
+    result = await _colab_call(
+        db, colab_integration, "create_session", {"parent": runtime_name}
+    )
+    name = _colab_payload(result).get("name")
+    if not isinstance(name, str) or not name:
+        raise AppError(
+            "Colab did not return a session name.", status_code=502, code="colab_session_failed"
+        )
+    return name
+
+
+async def _ensure_runtime(
+    db: AsyncSession, colab_integration: Integration, preferred: str
+) -> str:
+    if _is_runtime_resource(preferred):
+        return preferred
+    if _is_session_resource(preferred):
+        return preferred.split("/sessions/")[0]
+    names = await _list_runtime_names(db, colab_integration)
+    if names:
+        return names[0]
+    return await _create_runtime(db, colab_integration)
+
+
+async def _ensure_session(
+    db: AsyncSession,
+    colab_integration: Integration,
+    preferred: str,
+    *,
+    reuse_existing: bool = True,
+) -> tuple[str, str]:
+    """Resolve (session, runtime), creating them on Colab when needed."""
+
+    if _is_session_resource(preferred):
+        return preferred, preferred.split("/sessions/")[0]
+    runtime = await _ensure_runtime(db, colab_integration, preferred)
+    if reuse_existing:
+        payload = _colab_payload(
+            await _colab_call(db, colab_integration, "list_sessions", {"parent": runtime})
+        )
+        sessions = payload.get("sessions") or payload.get("session") or []
+        if isinstance(sessions, list):
+            for item in sessions:
+                if isinstance(item, dict) and isinstance(item.get("name"), str):
+                    return item["name"], runtime
+    return await _create_session(db, colab_integration, runtime), runtime
+
+
+def _wrap_shell_command(
+    command: str, cwd: str | None, env: dict[str, str], timeout_seconds: int
+) -> str:
+    """Wrap a shell command as Python that prints a JSON result marker."""
+
+    return (
+        "import json, os, subprocess\n"
+        f"_cmd = {command!r}\n"
+        f"_cwd = {cwd!r}\n"
+        f"_env = {dict(env)!r}\n"
+        f"_timeout = {int(timeout_seconds)!r}\n"
+        "try:\n"
+        "    _p = subprocess.run(_cmd, shell=True, cwd=_cwd or None, "
+        "env={**os.environ, **_env}, capture_output=True, text=True, timeout=_timeout)\n"
+        "    _out = {'exit_code': _p.returncode, 'stdout': _p.stdout, "
+        "'stderr': _p.stderr, 'timed_out': False}\n"
+        "except subprocess.TimeoutExpired as _e:\n"
+        "    def _decode(v):\n"
+        "        return v.decode('utf-8', 'replace') if isinstance(v, bytes) else (v or '')\n"
+        "    _out = {'exit_code': -1, 'stdout': _decode(_e.stdout), "
+        "'stderr': _decode(_e.stderr), 'timed_out': True}\n"
+        "print('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+    )
+
+
+def _parse_wrapped_stdout(stdout: str) -> dict[str, Any] | None:
+    marker = "AGENTMESH_RESULT="
+    index = stdout.rfind(marker)
+    if index == -1:
+        return None
+    try:
+        parsed = json.loads(stdout[index + len(marker) :].strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def _exec_on_colab(
+    db: AsyncSession,
+    colab_integration: Integration,
+    session: str,
+    code: str,
+    timeout_seconds: int,
+) -> tuple[str, dict[str, Any]]:
+    """Execute code in a Colab session; return (stdout, payload)."""
+
+    result = await _colab_call(
+        db,
+        colab_integration,
+        "execute_code",
+        {"session": session, "code": code, "timeout_seconds": timeout_seconds},
+    )
+    payload = _colab_payload(result)
+    return str(payload.get("stdout") or payload.get("text") or ""), payload
 
 
 async def _sandbox_list(
-    _name: str, _args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+    _name: str, _args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
-    return jsonable_encoder(await api_router.list_sandboxes(db))
+    colab_integration = await _colab_integration(db, integration)
+    names = await _list_runtime_names(db, colab_integration)
+    return {
+        "sandboxes": [{"id": name, "name": name, "status": "active"} for name in names],
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_run(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     sandbox_id = _arg(args, "sandbox_id")
     body = RunCommandRequest(**_without_sandbox_id(args))
-    return jsonable_encoder(await api_router.run_command(sandbox_id, body, db, bridge))
+    colab_integration = await _colab_integration(db, integration)
+    session, _runtime = await _ensure_session(db, colab_integration, sandbox_id)
+    code = (
+        _wrap_shell_command(body.command, body.cwd, body.env, body.timeout_seconds)
+        if body.mode == "shell"
+        else body.command
+    )
+    started = time.perf_counter()
+    stdout, _payload = await _exec_on_colab(
+        db, colab_integration, session, code, body.timeout_seconds
+    )
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    parsed = _parse_wrapped_stdout(stdout) if body.mode == "shell" else None
+    if parsed is not None:
+        return {
+            "sandbox_id": session,
+            "task_id": None,
+            "stdout": str(parsed.get("stdout") or ""),
+            "stderr": str(parsed.get("stderr") or ""),
+            "exit_code": int(parsed.get("exit_code") or 0),
+            "timed_out": bool(parsed.get("timed_out")),
+            "duration_ms": duration_ms,
+            "woke": False,
+            "provider": "colab",
+            "note": _SANDBOX_REMAP_NOTE,
+        }
+    return {
+        "sandbox_id": session,
+        "task_id": None,
+        "stdout": stdout,
+        "stderr": "",
+        "exit_code": 0,
+        "timed_out": False,
+        "duration_ms": duration_ms,
+        "woke": False,
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_fs_read(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     sandbox_id = _arg(args, "sandbox_id")
     body = FsReadRequest(**_without_sandbox_id(args))
-    return jsonable_encoder(await api_router.read_file(sandbox_id, body, db, bridge))
+    colab_integration = await _colab_integration(db, integration)
+    session, _runtime = await _ensure_session(db, colab_integration, sandbox_id)
+    # Inline download (db=None): fs_read semantics return content, not a dropzone ref.
+    result = await call_colab_tool(
+        colab_integration,
+        "colab_download_file",
+        {
+            "name": session,
+            "path": body.path,
+            "encoding": body.encoding,
+            "save_to_dropzone": False,
+        },
+    )
+    payload = _colab_payload(result)
+    content = str(payload.get("content") or "")
+    raw_bytes = content.encode("utf-8", errors="replace")
+    truncated = len(raw_bytes) > body.max_bytes
+    if truncated:
+        content = raw_bytes[: body.max_bytes].decode("utf-8", errors="replace")
+    return {
+        "sandbox_id": session,
+        "task_id": None,
+        "path": body.path,
+        "content": content,
+        "encoding": body.encoding,
+        "size_bytes": int(payload.get("bytes") or len(raw_bytes)),
+        "truncated": truncated,
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_fs_write(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     sandbox_id = _arg(args, "sandbox_id")
     body = FsWriteRequest(**_without_sandbox_id(args))
-    return jsonable_encoder(await api_router.write_file(sandbox_id, body, db, bridge))
+    colab_integration = await _colab_integration(db, integration)
+    session, _runtime = await _ensure_session(db, colab_integration, sandbox_id)
+    upload_args: dict[str, Any] = {"name": session, "path": body.path, "format": body.encoding}
+    if body.encoding == "base64":
+        upload_args["content_base64"] = body.content
+    else:
+        upload_args["content"] = body.content
+    result = await _colab_call(db, colab_integration, "colab_upload_file", upload_args)
+    payload = _colab_payload(result)
+    return {
+        "sandbox_id": session,
+        "task_id": None,
+        "path": body.path,
+        "bytes_written": int(payload.get("bytes_written") or len(body.content.encode())),
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_specs(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
-    return jsonable_encoder(await api_router.get_specs(_arg(args, "sandbox_id"), db, bridge))
+    sandbox_id = _arg(args, "sandbox_id")
+    colab_integration = await _colab_integration(db, integration)
+    payload = _colab_payload(
+        await _colab_call(db, colab_integration, "list_runtime_specs", {})
+    )
+    specs = payload.get("runtimeSpecs") or payload.get("runtime_specs") or []
+    return {
+        "sandbox_id": sandbox_id if _is_runtime_resource(sandbox_id) else "",
+        "task_id": None,
+        "cpu": {},
+        "memory": {},
+        "disk": {},
+        "raw": json.dumps(specs, default=str)[:2000],
+        "runtime_specs": specs,
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_status(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
-    return jsonable_encoder(await api_router.get_status(_arg(args, "sandbox_id"), db, bridge))
+    sandbox_id = _arg(args, "sandbox_id")
+    colab_integration = await _colab_integration(db, integration)
+    detail: str | None = None
+    resolved = sandbox_id
+    if _is_session_resource(sandbox_id):
+        payload = _colab_payload(
+            await _colab_call(
+                db,
+                colab_integration,
+                "list_sessions",
+                {"parent": sandbox_id.split("/sessions/")[0]},
+            )
+        )
+        sessions = payload.get("sessions") or payload.get("session") or []
+        names = [
+            item.get("name")
+            for item in sessions
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        ] if isinstance(sessions, list) else []
+        status = "active" if sandbox_id in names else "sleeping"
+    elif _is_runtime_resource(sandbox_id):
+        payload = _colab_payload(
+            await _colab_call(db, colab_integration, "get_runtime", {"name": sandbox_id})
+        )
+        status = "active" if payload.get("name") == sandbox_id else "sleeping"
+    else:
+        names = await _list_runtime_names(db, colab_integration)
+        status = "active" if names else "sleeping"
+        resolved = names[0] if names else ""
+        detail = "sandbox_id is not a Colab resource name; reporting the default runtime."
+    return {
+        "sandbox_id": resolved,
+        "status": status,
+        "detail": detail,
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_resume(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
-    return jsonable_encoder(await api_router.resume_sandbox(_arg(args, "sandbox_id"), db, bridge))
+    sandbox_id = _arg(args, "sandbox_id")
+    colab_integration = await _colab_integration(db, integration)
+    session, runtime = await _ensure_session(db, colab_integration, sandbox_id)
+    return {
+        "sandbox_id": session,
+        "status": "active",
+        "bootup_type": None,
+        "resumed": True,
+        "runtime": runtime,
+        "provider": "colab",
+        "note": _SANDBOX_REMAP_NOTE,
+    }
 
 
 async def _sandbox_hibernate(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
-    return jsonable_encoder(await api_router.hibernate_sandbox(_arg(args, "sandbox_id"), db, bridge))
+    sandbox_id = _arg(args, "sandbox_id")
+    colab_integration = await _colab_integration(db, integration)
+    if _is_session_resource(sandbox_id):
+        await _colab_call(db, colab_integration, "delete_session", {"name": sandbox_id})
+        note = "Colab session deleted (kernel freed); runtime and files remain."
+        return {"sandbox_id": sandbox_id, "status": "sleeping", "provider": "colab", "note": note}
+    if _is_runtime_resource(sandbox_id):
+        await _colab_call(
+            db,
+            colab_integration,
+            "colab_stop_runtime",
+            {"name": sandbox_id, "allowMissing": True},
+        )
+        note = "Colab runtime stopped; runtime files are lost (unlike CodeSandbox hibernate)."
+        return {"sandbox_id": sandbox_id, "status": "sleeping", "provider": "colab", "note": note}
+    return {
+        "sandbox_id": sandbox_id,
+        "status": "sleeping",
+        "provider": "colab",
+        "note": (
+            "Nothing hibernated: pass a Colab runtime/session resource name "
+            "(runtimes/...) as sandbox_id. " + _SANDBOX_REMAP_NOTE
+        ),
+    }
 
 
 async def _orchestrate_parallel(
-    _name: str, args: dict[str, Any], db: AsyncSession, bridge: BridgeClient, _integration: Integration
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     body = ParallelRequest(**args)
-    return jsonable_encoder(await orchestrate_router.orchestrate_parallel(body, db, bridge))
+    colab_integration = await _colab_integration(db, integration)
+    runtime = await _ensure_runtime(db, colab_integration, "")
+    semaphore = asyncio.Semaphore(body.max_concurrency)
+
+    async def _one(task: Any) -> dict[str, Any]:
+        async with semaphore:
+            preferred = task.sandbox_id if task.sandbox_id and _is_session_resource(task.sandbox_id) else ""
+            try:
+                session = preferred or await _create_session(db, colab_integration, runtime)
+                if task.action == "run":
+                    code = (
+                        _wrap_shell_command(task.command or "", task.cwd, task.env, task.timeout_seconds)
+                        if task.mode == "shell"
+                        else (task.command or "")
+                    )
+                    stdout, _payload = await _exec_on_colab(
+                        db, colab_integration, session, code, task.timeout_seconds
+                    )
+                    parsed = _parse_wrapped_stdout(stdout) if task.mode == "shell" else None
+                    result: dict[str, Any] = (
+                        {
+                            "stdout": str(parsed.get("stdout") or ""),
+                            "stderr": str(parsed.get("stderr") or ""),
+                            "exit_code": int(parsed.get("exit_code") or 0),
+                            "timed_out": bool(parsed.get("timed_out")),
+                        }
+                        if parsed is not None
+                        else {"stdout": stdout, "stderr": "", "exit_code": 0, "timed_out": False}
+                    )
+                elif task.action == "fs_write":
+                    upload_args: dict[str, Any] = {
+                        "name": session,
+                        "path": task.path or "",
+                        "format": task.encoding,
+                    }
+                    if task.encoding == "base64":
+                        upload_args["content_base64"] = task.content or ""
+                    else:
+                        upload_args["content"] = task.content or ""
+                    uploaded = _colab_payload(
+                        await _colab_call(db, colab_integration, "colab_upload_file", upload_args)
+                    )
+                    result = {
+                        "path": task.path or "",
+                        "bytes_written": int(
+                            uploaded.get("bytes_written") or len((task.content or "").encode())
+                        ),
+                    }
+                elif task.action == "fs_read":
+                    downloaded = _colab_payload(
+                        await call_colab_tool(
+                            colab_integration,
+                            "colab_download_file",
+                            {
+                                "name": session,
+                                "path": task.path or "",
+                                "encoding": task.encoding,
+                                "save_to_dropzone": False,
+                            },
+                        )
+                    )
+                    result = {
+                        "path": task.path or "",
+                        "content": str(downloaded.get("content") or ""),
+                        "encoding": task.encoding,
+                    }
+                elif task.action == "specs":
+                    payload = _colab_payload(
+                        await _colab_call(db, colab_integration, "list_runtime_specs", {})
+                    )
+                    result = {"runtime_specs": payload.get("runtimeSpecs") or []}
+                else:  # pragma: no cover - schema restricts actions
+                    result = {"error": f"Unsupported action: {task.action}"}
+                return {
+                    "name": task.name,
+                    "sandbox_id": session,
+                    "action": task.action,
+                    "status": "success",
+                    "result": result,
+                }
+            except Exception as exc:  # per-task isolation: one failure must not fail the batch
+                return {
+                    "name": task.name,
+                    "sandbox_id": preferred or None,
+                    "action": task.action,
+                    "status": "error",
+                    "error": str(getattr(exc, "message", exc)),
+                }
+
+    results = await asyncio.gather(*[_one(task) for task in body.tasks])
+    return {
+        "results": list(results),
+        "provider": "colab",
+        "note": (
+            _SANDBOX_REMAP_NOTE
+            + " strategy/sandbox_ids (CodeSandbox profiles) are ignored; each task "
+            "runs in its own Colab session on one runtime."
+        ),
+    }
 
 
 # ── Colab tools ───────────────────────────────────────────────────────────────

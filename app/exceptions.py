@@ -38,6 +38,13 @@ class BridgeOperationError(AppError):
     code = "bridge_error"
 
 
+class BridgeRetiredError(AppError):
+    """Raised by the retired CodeSandbox bridge stub (Colab replaced it)."""
+
+    status_code = 410
+    code = "codesandbox_retired"
+
+
 class SandboxSuspended(AppError):
     status_code = 409
     code = "sandbox_suspended"

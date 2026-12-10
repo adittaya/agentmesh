@@ -90,17 +90,13 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
     supabase_storage_bucket: str = "agent-files"
 
-    bridge_url: str = "http://127.0.0.1:8787"
-    bridge_shared_secret: str = ""
-    bridge_timeout_seconds: float = 180.0
-
     # Optional bootstrap profile for ephemeral free hosts. When both values are
     # set and the database has no profiles, one is created at startup.
     seed_csb_sandbox_id: str = ""
     seed_csb_api_key: str = ""
     seed_profile_name: str = "default"
 
-    @field_validator("public_base_url", "bridge_url", "supabase_url")
+    @field_validator("public_base_url", "supabase_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         value = value.strip().rstrip("/")
@@ -200,14 +196,6 @@ class Settings(BaseSettings):
             # Dashboard credentials are optional: the website owner account is
             # created from /signup and provider credentials are stored in the
             # database. Basic credentials remain supported as a fallback.
-            if (
-                len(self.bridge_shared_secret) < 24
-                or self.bridge_shared_secret == "dev-bridge-secret"
-                or _is_placeholder(self.bridge_shared_secret)
-            ):
-                raise ValueError(
-                    "Set a strong BRIDGE_SHARED_SECRET (32+ random characters) in production."
-                )
         return self
 
     @property
@@ -261,12 +249,6 @@ class Settings(BaseSettings):
             logger.warning(
                 "DASHBOARD_USERNAME/PASSWORD are not set — use /signup to create the owner account; "
                 "the legacy Basic dashboard fallback is disabled."
-            )
-        bs = os.getenv("BRIDGE_SHARED_SECRET", "")
-        if bs == "dev-bridge-secret" or _is_placeholder(bs):
-            logger.warning(
-                "BRIDGE_SHARED_SECRET is a default value. Generate a unique secret and use it "
-                "for both FastAPI and the Node bridge."
             )
         pb = os.getenv("PUBLIC_BASE_URL", "")
         if (pb or "").startswith("https://") and not os.getenv("COOKIE_SECURE"):

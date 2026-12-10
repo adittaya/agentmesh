@@ -1,4 +1,4 @@
-.PHONY: help install dev bridge api test lint cleanup demo deploy-hosting e2e prod-test https mcp-e2e d1-migrations d1-export d1-migrate
+.PHONY: help install dev api test lint cleanup demo deploy-hosting https mcp-e2e d1-migrations d1-export d1-migrate
 
 PYTHON ?= .venv/bin/python
 PIP ?= .venv/bin/pip
@@ -9,15 +9,12 @@ FIREBASE_PROJECT ?= sandbox-commander-9f3a
 
 help:
 	@echo "AgentMesh Makefile"
-	@echo "  make install     Install Python virtualenv and Node dependencies"
-	@echo "  make dev         Start both bridge and FastAPI in development mode"
-	@echo "  make bridge      Start Node bridge alone"
+	@echo "  make install     Install Python virtualenv"
+	@echo "  make dev         Start FastAPI in development mode"
 	@echo "  make api         Start FastAPI alone"
 	@echo "  make test        Run Python unit and integration tests"
 	@echo "  make lint        Run Ruff against app, tests and scripts"
 	@echo "  make cleanup     Purge expired dropzone files manually"
-	@echo "  make e2e         Run the Node bridge in mock mode and exercise the API"
-	@echo "  make prod-test   Run scripts/production_test.py against a live bridge"
 	@echo "  make https       Expose the real API over a free public HTTPS tunnel"
 	@echo "  make mcp-e2e     Run the live production MCP artifact E2E (Tigris)"
 	@echo "  make d1-migrations  Apply worker/migrations/*.sql to remote D1"
@@ -30,13 +27,9 @@ install:
 	python3 -m venv .venv
 	$(PIP) install --upgrade pip
 	$(PIP) install -r requirements-dev.txt
-	cd bridge && npm install
 
 dev:
 	bash scripts/dev.sh
-
-bridge:
-	cd bridge && npm start
 
 api:
 	$(UVICORN) app.main:app --host 127.0.0.1 --port 8000 --reload
@@ -49,12 +42,6 @@ lint:
 
 cleanup:
 	$(PYTHON) scripts/cleanup.py
-
-e2e:
-	$(PYTHON) scripts/e2e_smoke.py
-
-prod-test:
-	$(PYTHON) scripts/production_test.py
 
 https:
 	bash scripts/serve_https.sh

@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -7,27 +7,21 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# Python is only used for the FastAPI control plane. The bridge stays on Node.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-venv curl \
-    && rm -rf /var/lib/apt/lists/*
-
+# FastAPI control plane only. Sandboxes run on Google Colab (the CodeSandbox
+# Node bridge was retired in Dec 2026), so this image is Python-only.
 RUN python3 -m venv /opt/venv
 COPY requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-COPY bridge/package.json bridge/package-lock.json ./bridge/
-RUN cd bridge && npm ci --omit=dev
-
 COPY app ./app
-COPY bridge/src ./bridge/src
 COPY scripts/serve_prod.sh ./scripts/serve_prod.sh
 COPY AGENT.md README.md ./
 RUN chmod +x scripts/serve_prod.sh \
     && mkdir -p data storage/drops \
-    && chown -R node:node /app
+    && useradd --create-home appuser \
+    && chown -R appuser:appuser /app
 
-USER node
+USER appuser
 EXPOSE 8000
 
 CMD ["./scripts/serve_prod.sh"]

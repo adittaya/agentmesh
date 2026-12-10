@@ -473,20 +473,6 @@ def test_production_rejects_placeholder_secret() -> None:
             control_api_token="token",
             dashboard_username="admin",
             dashboard_password="password",
-            bridge_shared_secret="a" * 40,
-        )
-
-
-def test_production_rejects_default_bridge_secret() -> None:
-    with pytest.raises(ValidationError):
-        Settings(
-            _env_file=None,
-            environment="production",
-            secret_key="a" * 40,
-            control_api_token="token",
-            dashboard_username="admin",
-            dashboard_password="password",
-            bridge_shared_secret="change-me-bridge-shared-secret",
         )
 
 
@@ -498,7 +484,6 @@ def test_production_accepts_strong_settings() -> None:
         control_api_token="token",
         dashboard_username="admin",
         dashboard_password="password",
-        bridge_shared_secret="b" * 48,
     )
     assert settings.is_production
 

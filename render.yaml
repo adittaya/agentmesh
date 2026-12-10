@@ -14,10 +14,6 @@ services:
         generateValue: true
       - key: CONTROL_API_TOKEN
         generateValue: true
-      - key: BRIDGE_SHARED_SECRET
-        generateValue: true
-      - key: MOCK_CODESANDBOX
-        value: "false"
       - key: CLEANUP_ENABLED
         value: "true"
       - key: COOKIE_SECURE
@@ -45,5 +41,5 @@ services:
         value: "52428800"
       - key: FILE_TTL_DAYS
         value: "7"
-      # CodeSandbox accounts are added through the website/API, one profile per
-      # account. No credentials are stored in this blueprint.
+      # Sandboxes run on Google Colab (connected through the website/API).
+      # No provider credentials are stored in this blueprint.

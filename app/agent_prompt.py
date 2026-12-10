@@ -36,69 +36,49 @@ AUTH: {auth}
 Use AgentMesh tools to discover connected sandboxes/integrations, execute code, read/write files, inspect resources, run independent work in parallel, and share large generated artifacts as public download links.
 
 ## Non-negotiable rules
-1. Call GET {base_url}/api/v1/sandboxes first. Use the returned `id` field as `sandbox_id`; never guess an ID.
-2. Prefer a dedicated sandbox per job. Keep commands deterministic and use absolute paths under the sandbox workspace (usually /project/sandbox).
+1. Sandboxes run on Google Colab (CodeSandbox retired). Call colab_list_runtimes first and reuse an existing runtime/session instead of creating new ones. Legacy sandbox_* MCP tools are Colab-backed: sandbox_id accepts a Colab resource name (runtimes/... or runtimes/.../sessions/...); other values are ignored and the default runtime is used.
+2. Keep commands deterministic and use absolute paths under the Colab working directory (content/...).
 3. A command that exits non-zero is still a valid API response (HTTP 200). Always inspect `exit_code`, `stdout`, and `stderr` before claiming success.
 4. Use the parallel orchestrator for independent tasks, not for steps that depend on each other.
 5. For large generated files (ZIPs, datasets, reports), upload them to the Dropzone and give the human the returned public link. Do not paste large base64 into chat.
-6. Never expose CodeSandbox API keys. Only use the control-plane token above. The server manages sandbox credentials.
+6. Never expose Google/Colab credentials. Only use the control-plane token above. The server manages provider credentials.
 7. Download links expire after the chosen retention (1 day, 1 week, 1 month, or never). Mention the expiry when handing a link to the human.
 
 ## Tools
 
-### 1) List sandboxes
-GET {base_url}/api/v1/sandboxes
-Headers: {{ {get_headers} }}
+### 1) List Colab runtimes (MCP: /Collab/MCP)
+Call colab_list_runtimes (or legacy sandbox_list on /Sandbox/MCP). Reuse an existing runtime; create one with colab_start_runtime + colab_create_session only when none exists.
 
-### 2) Run shell or Python
-POST {base_url}/api/v1/sandbox/{{sandbox_id}}/run
-Headers: {{ {json_headers} }}
-Body:
-{{"command": "python3 -c 'print(42)'", "mode": "shell", "cwd": "/project/sandbox", "timeout_seconds": 120}}
-- `mode` is `shell` (default) or `python`.
-- Returns `stdout`, `stderr`, `exit_code`, `timed_out`, `duration_ms`, `woke`.
-- If the devbox is hibernated, it is resumed automatically and retried once.
+### 2) Run shell or Python (MCP: /Collab/MCP)
+Call colab_execute_code with {{"session": "<session>", "code": "..."}} for Python, or legacy sandbox_run on /Sandbox/MCP with {{"sandbox_id": "<runtime-or-session>", "command": "...", "mode": "shell", "cwd": "...", "timeout_seconds": 120}}.
+- `mode` is `shell` (default) or `python` (sandbox_run only).
+- Returns `stdout`, `stderr` (shell mode), `exit_code`, `timed_out`, `duration_ms`.
+- When sandbox_id is not a Colab resource name, the first existing runtime (else a new CPU runtime + session) is used automatically.
 
-### 3) Write a file
-POST {base_url}/api/v1/sandbox/{{sandbox_id}}/fs/write
-Headers: {{ {json_headers} }}
-Body:
-{{"path": "/project/sandbox/report.txt", "content": "hello", "encoding": "text", "create_dirs": true, "overwrite": true}}
-- `encoding` is `text` or `base64`. The default write cap is 25 MB of JSON content.
+### 3) Write a file (MCP: /Collab/MCP)
+Call colab_upload_file with {{"name": "<session>", "path": "content/report.txt", "content": "hello"}} (or legacy sandbox_fs_write with {{"sandbox_id": "...", "path": "...", "content": "...", "encoding": "text"}}).
+- `encoding` is `text` or `base64`. For large files, upload to the AgentMesh dropzone first and use colab_upload_file_from_agent_file.
 
-### 4) Read a file
-POST {base_url}/api/v1/sandbox/{{sandbox_id}}/fs/read
-Headers: {{ {json_headers} }}
-Body:
-{{"path": "/project/sandbox/report.txt", "encoding": "text", "max_bytes": 2000000}}
-- `max_bytes` is capped at 5,000,000. Check `truncated` before treating content as complete.
+### 4) Read a file (MCP: /Collab/MCP)
+Call colab_download_file with {{"name": "<session>", "path": "content/report.txt"}} (or legacy sandbox_fs_read with {{"sandbox_id": "...", "path": "...", "encoding": "text", "max_bytes": 2000000}}).
+- Large files are saved to the AgentMesh dropzone and returned as a compact download URL instead of inline content; check `truncated` on inline reads.
 
-### 5) Inspect CPU / RAM / disk
-GET {base_url}/api/v1/sandbox/{{sandbox_id}}/specs
-Headers: {{ {get_headers} }}
-Returns parsed CPU core count plus raw `free -h` and `df -h` output.
+### 5) Inspect runtime specs (MCP: /Collab/MCP)
+Call colab_check_gpu / colab_list_runtime_specs (or legacy sandbox_specs). Returns the Colab runtime specs available to the connected Google account.
 
-### 6) Check, wake, or hibernate a sandbox
-GET {base_url}/api/v1/sandbox/{{sandbox_id}}/status
-POST {base_url}/api/v1/sandbox/{{sandbox_id}}/resume
-POST {base_url}/api/v1/sandbox/{{sandbox_id}}/hibernate
-Headers: {{ {json_headers} }}
-Status checks never wake a sandbox. Resume waits for the agent session to connect.
+### 6) Check, resume, or stop a runtime (MCP: /Collab/MCP)
+Use colab_get_runtime / colab_list_sessions / sandbox_resume to ensure a session exists, and colab_delete_session / colab_stop_runtime to free it. Legacy sandbox_status/sandbox_hibernate map onto these (hibernate deletes the session, or stops the runtime when given a runtime name).
 
-### 7) Run tasks across multiple sandboxes
-POST {base_url}/api/v1/orchestrate/parallel
-Headers: {{ {json_headers} }}
-Body:
+### 7) Run tasks in parallel (MCP: /Collab/MCP)
+Call colab_run_parallel with independent Python tasks, or legacy orchestrate_parallel on /Sandbox/MCP with:
 {{
   "tasks": [
     {{"name": "unit tests", "action": "run", "command": "pytest -q"}},
     {{"name": "build", "action": "run", "command": "npm run build"}}
   ],
-  "strategy": "least_loaded",
   "max_concurrency": 8
 }}
-- Omit `sandbox_ids` to distribute across all active sandboxes.
-- Pin a task by adding `"sandbox_id": "<profile-id>"`.
+- Legacy `sandbox_ids`/`strategy` (CodeSandbox profiles) are ignored; each task runs in its own Colab session on one runtime.
 - Actions: `run`, `fs_write`, `fs_read`, `specs`.
 - Returns one result per task in input order with `status`, `result`, and `error`.
 - Maximum 100 tasks and 20 concurrent executions per request.
