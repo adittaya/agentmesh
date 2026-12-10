@@ -31,6 +31,7 @@ File bytes were proxied through Cloudflare Worker -> Render -> Supabase Storage.
 - `8ecaff5`: cleaned old memory MDs (`whatever.md` removed), added `TODO.md`, scaffolded `worker/` (TS + Hono + MCP SDK + D1 binding).
 - `02b3e49`: added presign route tests (mocked S3).
 - `b290422`: added multipart presigned routes for large/resumable uploads (`/api/v1/agent/uploads/multipart/init|complete|abort`) and S3 env vars in `.env.example`.
+- `cde9e12`: added `env.sh`/`env.example.sh` (Tigris S3 + core vars) and made Colab download-to-dropzone return compact artifact ref + small preview (no large inline payload when DB context exists).
 
 ## Constraints / decisions
 - Gemini custom MCP: must remain compatible; Gemini sandbox cannot run `curl`.
