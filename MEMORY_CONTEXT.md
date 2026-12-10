@@ -203,6 +203,7 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 ### Requested target architecture (plan requested, do not blindly rewrite)
 - Frontend: Cloudflare Pages (keep). Backend: Cloudflare Workers + TypeScript + Hono + MCP SDK. DB: Cloudflare D1 (replace Supabase Postgres). Auth: Better Auth + Google OAuth (replace Supabase Auth). File storage: Tigris S3-compatible object storage. Execution: Google Colab (keep). Large transfers: direct multipart presigned upload/download between Colab and Tigris (bytes never through backend/DB). Output handling: compact previews + artifact references via MCP. Remove Render/Supabase deps; prioritize free tier/no billing.
 - Migration plan must be proposed after inspection; keep existing functionality working during migration (no big-bang rewrite).
+- `d85f21f` added S3-compatible/Tigris-ready direct presigned artifact endpoints (`POST /api/v1/agent/uploads/init`, `POST /api/v1/agent/uploads/complete`, `GET /api/v1/agent/files/{token}/download-url`) and generic S3 config (`S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION`, `S3_PUBLIC_URL`, `S3_FORCE_PATH_STYLE`). Presigned mode avoids exposing Supabase service-role headers; bytes go direct client/Colab<->storage when S3 configured.
 
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
