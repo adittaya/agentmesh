@@ -1,0 +1,610 @@
+/* Edge console: a small, serverless UI for the Worker-native auth/control plane.
+ *
+ * The page only talks to same-origin `/api/console/*` endpoints. Secrets are
+ * posted once and never rendered back. Google OAuth is a top-level redirect,
+ * so the client secret never touches the browser bundle.
+ */
+
+import {
+  SESSION_COOKIE,
+  authenticateOwner,
+  buildAuthorizeUrl,
+  clearOAuthState,
+  clearSessionCookie,
+  createOwner,
+  createSession,
+  currentSession,
+  deleteConnection,
+  destroySession,
+  exchangeGoogleCode,
+  getOAuthConfig,
+  listConnections,
+  listProjects,
+  nowIso,
+  oauthStateValid,
+  projectExists,
+  saveOAuthConfig,
+  sessionCookie,
+  setActiveConnection,
+  setOAuthState,
+  setSessionProject,
+  storeGoogleConnection,
+} from './edge_auth.js';
+
+const CONSOLE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; " +
+  "form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+function headers(extra = {}) {
+  return {
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+    'content-security-policy': CONSOLE_CSP,
+    ...extra,
+  };
+}
+
+function json(data, status = 200, extra = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: headers({ 'content-type': 'application/json; charset=utf-8', ...extra }),
+  });
+}
+
+function redirect(location, extra = {}) {
+  return new Response(null, { status: 303, headers: headers({ location, ...extra }) });
+}
+
+function sameOrigin(request) {
+  const origin = request.headers.get('origin');
+  if (origin) {
+    try {
+      if (new URL(origin).host === new URL(request.url).host) return true;
+    } catch (_) {
+      return false;
+    }
+    return false;
+  }
+  const marker = request.headers.get('x-requested-with');
+  return marker === 'agentmesh-console';
+}
+
+async function readJson(request) {
+  try {
+    return await request.json();
+  } catch (_) {
+    return {};
+  }
+}
+
+function errorPayload(error) {
+  return { error: { code: (error && error.code) || 'error', message: String((error && error.message) || error) } };
+}
+
+// ── API ─────────────────────────────────────────────────────────────────────
+
+export async function handleConsoleApi(request, env, url) {
+  const path = url.pathname;
+  if (!path.startsWith('/api/console/')) return null;
+
+  try {
+    if (request.method === 'GET' && path === '/api/console/state') {
+      return await stateResponse(request, env, url);
+    }
+    if (request.method !== 'GET' && !sameOrigin(request)) {
+      return json({ error: { code: 'csrf', message: 'Cross-origin request rejected.' } }, 403);
+    }
+    if (request.method === 'POST' && path === '/api/console/login') {
+      return await login(request, env);
+    }
+    if (request.method === 'POST' && path === '/api/console/signup') {
+      return await signup(request, env);
+    }
+    if (request.method === 'POST' && path === '/api/console/logout') {
+      await destroySession(env, request);
+      return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie() });
+    }
+    if (request.method === 'POST' && path === '/api/console/project') {
+      return await selectProject(request, env);
+    }
+    if (request.method === 'POST' && path === '/api/console/oauth-config') {
+      return await saveOAuth(request, env);
+    }
+    const activate = path.match(/^\/api\/console\/connections\/([^/]+)\/activate$/);
+    if (request.method === 'POST' && activate) {
+      return await activateConnection(request, env, url, decodeURIComponent(activate[1]));
+    }
+    const remove = path.match(/^\/api\/console\/connections\/([^/]+)$/);
+    if (request.method === 'DELETE' && remove) {
+      return await removeConnection(request, env, url, decodeURIComponent(remove[1]));
+    }
+    return json({ error: { code: 'not_found', message: 'Unknown console endpoint.' } }, 404);
+  } catch (error) {
+    return json(errorPayload(error), 400);
+  }
+}
+
+async function stateResponse(request, env, url) {
+  const session = await currentSession(env, request);
+  if (!session) {
+    const hasOwner = !!(await safeOwnerExists(env));
+    return json({ authenticated: false, has_owner: hasOwner });
+  }
+  let projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
+  if (!(await projectExists(env, projectId))) projectId = 'default';
+  if (projectId !== session.projectId) await setSessionProject(env, session.id, projectId);
+  const oauth = await getOAuthConfig(env, projectId, url.host);
+  const connections = await listConnections(env, projectId, 'colab');
+  return json({
+    authenticated: true,
+    user: { email: session.user.email },
+    has_owner: true,
+    projects: await listProjects(env),
+    project_id: projectId,
+    oauth,
+    connections,
+    auth_secret_configured: !!(env.AUTH_SECRET || env.SECRET_KEY),
+  });
+}
+
+async function safeOwnerExists(env) {
+  try {
+    const row = await env.DB.prepare('SELECT id FROM agentmesh_users LIMIT 1').first();
+    return !!row;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function login(request, env) {
+  const body = await readJson(request);
+  const user = await authenticateOwner(env, body.email, body.password);
+  if (!user) return json({ error: { code: 'invalid_credentials', message: 'Invalid email or password.' } }, 401);
+  const token = await createSession(env, user.id, request);
+  return json(
+    { ok: true, user: { email: user.email } },
+    200,
+    { 'set-cookie': sessionCookie(token) },
+  );
+}
+
+async function signup(request, env) {
+  const body = await readJson(request);
+  if (body.password !== body.confirm_password) {
+    return json({ error: { code: 'password_mismatch', message: 'Passwords do not match.' } }, 400);
+  }
+  const user = await createOwner(env, body.email, body.password);
+  const token = await createSession(env, user.id, request);
+  return json({ ok: true, user: { email: user.email } }, 201, { 'set-cookie': sessionCookie(token) });
+}
+
+async function selectProject(request, env) {
+  const session = await currentSession(env, request);
+  if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
+  const body = await readJson(request);
+  const projectId = String(body.project_id || '');
+  if (!(await projectExists(env, projectId))) {
+    return json({ error: { code: 'unknown_project', message: 'Unknown project.' } }, 404);
+  }
+  await setSessionProject(env, session.id, projectId);
+  return json({ ok: true, project_id: projectId });
+}
+
+async function saveOAuth(request, env) {
+  const session = await currentSession(env, request);
+  if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
+  const body = await readJson(request);
+  const projectId = String(body.project_id || session.projectId || 'default');
+  if (!(await projectExists(env, projectId))) {
+    return json({ error: { code: 'unknown_project', message: 'Unknown project.' } }, 404);
+  }
+  const oauth = await saveOAuthConfig(env, projectId, body);
+  return json({ ok: true, oauth });
+}
+
+async function activateConnection(request, env, url, id) {
+  const session = await currentSession(env, request);
+  if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
+  const body = await readJson(request);
+  const projectId = String(body.project_id || url.searchParams.get('project_id') || session.projectId || 'default');
+  const connection = await setActiveConnection(env, projectId, id);
+  if (!connection) return json({ error: { code: 'not_found', message: 'Connection not found.' } }, 404);
+  return json({ ok: true, connection });
+}
+
+async function removeConnection(request, env, url, id) {
+  const session = await currentSession(env, request);
+  if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
+  const projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
+  const removed = await deleteConnection(env, projectId, id);
+  if (!removed) return json({ error: { code: 'not_found', message: 'Connection not found.' } }, 404);
+  return json({ ok: true });
+}
+
+// ── Google OAuth redirects ──────────────────────────────────────────────────
+
+export async function handleGoogleStart(request, env, url) {
+  const session = await currentSession(env, request);
+  if (!session) return redirect('/console?login=1');
+  const requested = String(url.searchParams.get('project') || session.projectId || 'default');
+  const projectId = (await projectExists(env, requested)) ? requested : 'default';
+  const config = await getOAuthConfig(env, projectId, url.host);
+  if (!config.client_id || !config.secret_configured || !config.secret_is_edge) {
+    return redirect(`/console?oauth=config&project=${encodeURIComponent(projectId)}`);
+  }
+  const state = await setOAuthState(env, session.id, projectId, 'connect');
+  return redirect(buildAuthorizeUrl(config, state));
+}
+
+export async function handleGoogleCallback(request, env, url) {
+  const session = await currentSession(env, request);
+  if (!session) return redirect('/console?oauth=error&reason=session');
+  const projectId = session.oauthProject || session.projectId || 'default';
+  const back = `/console?project=${encodeURIComponent(projectId)}`;
+  const error = url.searchParams.get('error');
+  if (error) {
+    await clearOAuthState(env, session.id);
+    return redirect(`${back}&oauth=cancelled`);
+  }
+  const state = url.searchParams.get('state') || '';
+  if (!oauthStateValid(session, state)) {
+    await clearOAuthState(env, session.id);
+    return redirect(`${back}&oauth=error&reason=state`);
+  }
+  await clearOAuthState(env, session.id);
+  const code = url.searchParams.get('code') || '';
+  if (!code) return redirect(`${back}&oauth=error&reason=code`);
+  try {
+    const tokenData = await exchangeGoogleCode(env, projectId, code, '');
+    await storeGoogleConnection(env, projectId, tokenData);
+    return redirect(`${back}&oauth=ok`);
+  } catch (err) {
+    return redirect(`${back}&oauth=error&reason=${encodeURIComponent((err && err.code) || 'exchange')}`);
+  }
+}
+
+// ── Page, CSS and client JS ─────────────────────────────────────────────────
+
+export function consoleAsset(kind) {
+  if (kind === 'html') {
+    return new Response(consoleHtml(), { headers: headers({ 'content-type': 'text/html; charset=utf-8' }) });
+  }
+  if (kind === 'css') {
+    return new Response(consoleCss(), { headers: headers({ 'content-type': 'text/css; charset=utf-8' }) });
+  }
+  if (kind === 'js') {
+    return new Response(consoleJs(), { headers: headers({ 'content-type': 'application/javascript; charset=utf-8' }) });
+  }
+  return new Response('Not found', { status: 404, headers: headers() });
+}
+
+export function consoleHtml() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentMesh edge console</title>
+<link rel="stylesheet" href="/console/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="dot"></span> AgentMesh <small>edge console</small></div>
+  <div id="who" class="who"></div>
+</header>
+<main>
+  <section id="auth" class="card hidden" aria-live="polite">
+    <h1 id="auth-title">Sign in</h1>
+    <p class="muted" id="auth-sub">Use the AgentMesh owner account.</p>
+    <div id="auth-notice" class="notice hidden"></div>
+    <form id="login-form" class="stack">
+      <label>Email <input id="login-email" type="email" autocomplete="username" required></label>
+      <label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+    <form id="signup-form" class="stack hidden">
+      <label>Email <input id="signup-email" type="email" autocomplete="username" required></label>
+      <label>Password <input id="signup-password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>Confirm password <input id="signup-confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button type="submit">Create owner account</button>
+    </form>
+  </section>
+
+  <section id="app" class="hidden">
+    <div id="app-notice" class="notice hidden"></div>
+    <div class="toolbar">
+      <label class="inline">Project
+        <select id="project"></select>
+      </label>
+      <div class="spacer"></div>
+      <button id="refresh" class="secondary" type="button">Refresh</button>
+      <button id="logout" class="secondary" type="button">Sign out</button>
+    </div>
+
+    <section class="card">
+      <h2>Google OAuth client</h2>
+      <p class="muted">Create an OAuth client in Google Cloud, then paste it here. Add the redirect URI below to <strong>Authorized redirect URIs</strong> in Google Cloud.</p>
+      <form id="oauth-form" class="stack">
+        <label>Client ID <input id="client_id" autocomplete="off" spellcheck="false" required></label>
+        <label>Client secret <input id="client_secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Leave blank to keep the saved secret"></label>
+        <label>Redirect URI <input id="redirect_uri" spellcheck="false" required></label>
+        <label>Scopes <input id="scopes" spellcheck="false"></label>
+        <div class="statusline">Status: <span id="oauth-status">not configured</span></div>
+        <div class="actions">
+          <button type="submit">Save OAuth client</button>
+          <a id="connect" class="button secondary" href="#">Connect Google</a>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Google connections</h2>
+      <p class="muted">The active connection is used by the edge Colab tools. Reconnect after rotating your OAuth client.</p>
+      <div id="connections" class="connections"></div>
+    </section>
+
+    <section class="card">
+      <h2>MCP endpoints</h2>
+      <p class="muted">Point Gemini or any MCP client at one of these URLs.</p>
+      <ul class="mono">
+        <li id="mcp-default">/Collab/MCP</li>
+        <li id="mcp-project">/__project__/Collab/MCP</li>
+      </ul>
+    </section>
+  </section>
+</main>
+<script src="/console/app.js" defer></script>
+</body>
+</html>`;
+}
+
+export function consoleCss() {
+  return `:root {
+  color-scheme: dark;
+  --bg: #0b0f17;
+  --panel: #131a26;
+  --panel-2: #0f1520;
+  --line: #243145;
+  --text: #e6edf7;
+  --muted: #8fa3bf;
+  --accent: #5eead4;
+  --accent-2: #38bdf8;
+  --danger: #f87171;
+  --warn: #fbbf24;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  min-height: 100vh;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: radial-gradient(1200px 600px at 10% -10%, #16304a 0%, transparent 60%), var(--bg);
+  color: var(--text);
+}
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 18px 28px; border-bottom: 1px solid var(--line); background: rgba(10,15,23,.7);
+  position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 10;
+}
+.brand { font-weight: 700; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
+.brand small { color: var(--muted); font-weight: 500; margin-left: 4px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 0 18px rgba(94,234,212,.6); }
+.who { color: var(--muted); font-size: 14px; }
+main { max-width: 880px; margin: 0 auto; padding: 28px 20px 80px; }
+.card {
+  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  border: 1px solid var(--line); border-radius: 16px; padding: 22px; margin-bottom: 20px;
+  box-shadow: 0 18px 50px rgba(0,0,0,.28);
+}
+h1 { margin: 0 0 6px; font-size: 24px; }
+h2 { margin: 0 0 6px; font-size: 18px; }
+.muted { color: var(--muted); margin: 0 0 16px; line-height: 1.5; }
+.stack { display: grid; gap: 14px; }
+label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+label.inline { display: inline-flex; align-items: center; gap: 10px; }
+input, select {
+  width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: #0b1220; color: var(--text); font-size: 14px; outline: none;
+}
+input:focus, select:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
+label.inline select { width: auto; min-width: 180px; }
+button, .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 10px 16px; border-radius: 10px; border: 1px solid transparent;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #04121a;
+  font-weight: 700; font-size: 14px; cursor: pointer; text-decoration: none;
+}
+button:hover, .button:hover { filter: brightness(1.06); }
+button.secondary, .button.secondary { background: transparent; border-color: var(--line); color: var(--text); }
+button.danger { background: transparent; border-color: rgba(248,113,113,.4); color: var(--danger); }
+.toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.spacer { flex: 1; }
+.actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+.statusline { color: var(--muted); font-size: 13px; }
+#oauth-status.ok { color: var(--accent); }
+#oauth-status.warn { color: var(--warn); }
+.notice { padding: 12px 14px; border-radius: 10px; margin-bottom: 16px; font-size: 14px; border: 1px solid var(--line); background: #0b1220; }
+.notice.ok { border-color: rgba(94,234,212,.4); color: var(--accent); }
+.notice.error { border-color: rgba(248,113,113,.4); color: var(--danger); }
+.connections { display: grid; gap: 12px; }
+.connection { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #0b1220; }
+.connection .meta { flex: 1; min-width: 0; }
+.connection .account { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connection .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.badge.active { color: var(--accent); border-color: rgba(94,234,212,.45); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 13px; line-height: 1.9; padding-left: 18px; }
+.hidden { display: none !important; }
+@media (max-width: 620px) {
+  .toolbar { flex-wrap: wrap; }
+  .connection { flex-wrap: wrap; }
+}
+`;
+}
+
+export function consoleJs() {
+  return `'use strict';
+var state = null;
+function $(id) { return document.getElementById(id); }
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function notice(el, message, kind) {
+  if (!message) { el.className = 'notice hidden'; el.textContent = ''; return; }
+  el.className = 'notice ' + (kind || '');
+  el.textContent = message;
+}
+async function api(path, method, body) {
+  var init = { method: method || 'GET', credentials: 'same-origin', headers: { 'x-requested-with': 'agentmesh-console' } };
+  if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
+  var res = await fetch(path, init);
+  var data = {};
+  try { data = await res.json(); } catch (e) { data = {}; }
+  if (!res.ok) {
+    var err = new Error((data.error && data.error.message) || ('HTTP ' + res.status));
+    err.code = data.error && data.error.code;
+    throw err;
+  }
+  return data;
+}
+function queryParam(name) {
+  var value = new URLSearchParams(location.search).get(name);
+  return value || '';
+}
+function setAuthMode(signup) {
+  $('auth-title').textContent = signup ? 'Create owner account' : 'Sign in';
+  $('auth-sub').textContent = signup ? 'The owner account controls this AgentMesh deployment.' : 'Use the AgentMesh owner account.';
+  $('login-form').classList.toggle('hidden', signup);
+  $('signup-form').classList.toggle('hidden', !signup);
+}
+async function load(projectId) {
+  var suffix = projectId ? ('?project_id=' + encodeURIComponent(projectId)) : '';
+  state = await api('/api/console/state' + suffix);
+  render();
+}
+function render() {
+  var auth = !!state.authenticated;
+  $('app').classList.toggle('hidden', !auth);
+  $('auth').classList.toggle('hidden', auth);
+  $('who').textContent = auth ? state.user.email : '';
+  if (!auth) { setAuthMode(!state.has_owner); return; }
+  var select = $('project');
+  select.innerHTML = (state.projects || []).map(function (project) {
+    var selected = project.id === state.project_id ? ' selected' : '';
+    return '<option value="' + esc(project.id) + '"' + selected + '>' + esc(project.name) + '</option>';
+  }).join('');
+  var oauth = state.oauth || {};
+  $('client_id').value = oauth.client_id || '';
+  $('client_secret').value = '';
+  $('redirect_uri').value = oauth.redirect_uri || '';
+  $('scopes').value = oauth.scopes || '';
+  var status = $('oauth-status');
+  if (oauth.configured) { status.textContent = 'configured (edge-encrypted)'; status.className = 'ok'; }
+  else if (oauth.client_id && oauth.secret_configured && !oauth.secret_is_edge) { status.textContent = 'secret needs re-entry (migrated key)'; status.className = 'warn'; }
+  else { status.textContent = 'not configured'; status.className = ''; }
+  $('connect').href = '/auth/google/start?project=' + encodeURIComponent(state.project_id);
+  $('mcp-default').textContent = location.origin + '/Collab/MCP';
+  $('mcp-project').textContent = location.origin + '/' + state.project_id + '/Collab/MCP';
+  renderConnections(state.connections || []);
+}
+function renderConnections(connections) {
+  var host = $('connections');
+  if (!connections.length) {
+    host.innerHTML = '<p class="muted">No Google connection yet. Save an OAuth client and connect an account.</p>';
+    return;
+  }
+  host.innerHTML = connections.map(function (conn) {
+    var badge = conn.is_active ? '<span class="badge active">active</span>' : '<span class="badge">standby</span>';
+    var when = conn.expires_at ? ('expires ' + esc(conn.expires_at.slice(0, 16).replace('T', ' ') + ' UTC')) : 'no expiry recorded';
+    var activate = conn.is_active ? '' : '<button class="secondary" data-action="activate" data-id="' + esc(conn.id) + '">Use</button>';
+    return '<div class="connection"><div class="meta"><div class="account">' + esc(conn.account || conn.label) + '</div>' +
+      '<div class="sub">' + badge + ' &middot; ' + when + (conn.edge_managed ? '' : ' &middot; legacy (reconnect)') + '</div></div>' +
+      activate + '<button class="danger" data-action="delete" data-id="' + esc(conn.id) + '">Remove</button></div>';
+  }).join('');
+}
+async function refresh(projectId) {
+  try { await load(projectId || (state && state.project_id) || ''); }
+  catch (err) { notice($('app-notice'), err.message, 'error'); }
+}
+function wire() {
+  $('login-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    notice($('auth-notice'), '', '');
+    try {
+      await api('/api/console/login', 'POST', { email: $('login-email').value, password: $('login-password').value });
+      await load();
+    } catch (err) { notice($('auth-notice'), err.message, 'error'); }
+  });
+  $('signup-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    notice($('auth-notice'), '', '');
+    try {
+      await api('/api/console/signup', 'POST', {
+        email: $('signup-email').value,
+        password: $('signup-password').value,
+        confirm_password: $('signup-confirm').value
+      });
+      await load();
+    } catch (err) { notice($('auth-notice'), err.message, 'error'); }
+  });
+  $('oauth-form').addEventListener('submit', async function (event) {
+    event.preventDefault();
+    notice($('app-notice'), '', '');
+    try {
+      await api('/api/console/oauth-config', 'POST', {
+        project_id: state.project_id,
+        client_id: $('client_id').value,
+        client_secret: $('client_secret').value,
+        redirect_uri: $('redirect_uri').value,
+        scopes: $('scopes').value
+      });
+      await load(state.project_id);
+      notice($('app-notice'), 'OAuth client saved.', 'ok');
+    } catch (err) { notice($('app-notice'), err.message, 'error'); }
+  });
+  $('project').addEventListener('change', function () { refresh($('project').value); });
+  $('refresh').addEventListener('click', function () { refresh(); });
+  $('logout').addEventListener('click', async function () {
+    try { await api('/api/console/logout', 'POST', {}); } catch (err) { /* ignore */ }
+    await load();
+  });
+  $('connections').addEventListener('click', async function (event) {
+    var button = event.target.closest('button[data-action]');
+    if (!button) return;
+    var id = button.getAttribute('data-id');
+    var action = button.getAttribute('data-action');
+    notice($('app-notice'), '', '');
+    try {
+      if (action === 'activate') {
+        await api('/api/console/connections/' + encodeURIComponent(id) + '/activate', 'POST', { project_id: state.project_id });
+        await load(state.project_id);
+        notice($('app-notice'), 'Active Google connection updated.', 'ok');
+      } else if (action === 'delete') {
+        if (!confirm('Remove this Google connection?')) return;
+        await api('/api/console/connections/' + encodeURIComponent(id) + '?project_id=' + encodeURIComponent(state.project_id), 'DELETE');
+        await load(state.project_id);
+        notice($('app-notice'), 'Connection removed.', 'ok');
+      }
+    } catch (err) { notice($('app-notice'), err.message, 'error'); }
+  });
+}
+(async function init() {
+  wire();
+  var oauth = queryParam('oauth');
+  try {
+    await load(queryParam('project'));
+    if (oauth === 'ok') notice($('app-notice'), 'Google account connected.', 'ok');
+    else if (oauth === 'cancelled') notice($('app-notice'), 'Google authorization was cancelled.', 'error');
+    else if (oauth === 'config') notice($('app-notice'), 'Save a Google OAuth client before connecting.', 'error');
+    else if (oauth === 'error') notice($('app-notice'), 'Google connection failed (' + (queryParam('reason') || 'error') + ').', 'error');
+  } catch (err) {
+    notice($('auth-notice'), err.message, 'error');
+    $('auth').classList.remove('hidden');
+  }
+})();
+`;
+}

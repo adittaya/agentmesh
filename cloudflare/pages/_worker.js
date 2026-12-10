@@ -1,4 +1,5 @@
 import { AwsClient } from 'aws4fetch';
+import { handleConsoleApi, consoleAsset, handleGoogleStart, handleGoogleCallback } from './lib/edge_console.js';
 /* Cloudflare Worker: AgentMesh public front door.
  *
  * - Proxies most requests to the application backend (Render) preserving
@@ -525,6 +526,31 @@ export default {
   async fetch(request, env) {
     const requestUrl = new URL(request.url);
     const path = requestUrl.pathname;
+
+    // ── Worker-native auth / control console (Phase 4) ──────────────────────
+    try {
+      if (path === '/console' || path === '/console/') {
+        return consoleAsset('html');
+      }
+      if (path === '/console/app.css') return consoleAsset('css');
+      if (path === '/console/app.js') return consoleAsset('js');
+      if (path.startsWith('/api/console/')) {
+        const response = await handleConsoleApi(request, env, requestUrl);
+        if (response) return response;
+      }
+      if (request.method === 'GET' && path === '/auth/google/start') {
+        return await handleGoogleStart(request, env, requestUrl);
+      }
+      if (
+        request.method === 'GET' &&
+        (path === '/auth/google/callback' || /^\/[^/]+\/auth\/google\/callback$/.test(path)) &&
+        (request.headers.get('cookie') || '').includes('agentmesh_edge_session=')
+      ) {
+        return await handleGoogleCallback(request, env, requestUrl);
+      }
+    } catch (err) {
+      return json({ error: { code: 'edge_console_error', message: String(err?.message || err) } }, 500);
+    }
 
     // MCP endpoint handled at edge (artifact tools) with backend fallback
     if ((path === '/Collab/MCP' || path === '/mcp') && request.method === 'POST') {

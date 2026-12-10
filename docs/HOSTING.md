@@ -115,9 +115,9 @@ signed Storage URLs, so artifact bytes do not pass through the Render container.
    blueprint: each account is added through the website/API after deploy.
 4. Copy `CONTROL_API_TOKEN` from the service's Environment tab. Provider
    credentials are added in the website, not in environment variables.
-5. Open the Cloudflare URL above, create the owner account at `/signup`, then
-   add Colab/GitHub connections in **Connections** and sandbox profiles from the
-   dashboard.
+5. Open the Cloudflare URL above. The edge control plane is at `/console`
+   (D1-backed). The legacy dashboard still works at `/signup` and
+   `/connections` while Render is online; see "Edge control plane" below.
 6. Call the same Cloudflare URL with curl.
 
 Cloudflare is only the public proxy; Render still runs both processes. There is
@@ -157,3 +157,67 @@ Unprefixed MCP/API/agent URLs always resolve the `default` project, regardless
 of the browser's selected project. Generated dashboard keys are bound to their
 project: a key from project A cannot call project B's prefixed API. The static
 `CONTROL_API_TOKEN` remains a cross-project break-glass credential.
+
+## Edge control plane (D1) — Phase 4/5
+
+The owner account, Google OAuth application config and Google provider
+connections can now be managed entirely at the edge, without Supabase:
+
+- **Console:** `https://agentmesh-aoq.pages.dev/console`
+- **API:** `/api/console/*` (same-origin, JSON, session cookie)
+- **OAuth:** `/auth/google/start` -> Google -> `/auth/google/callback`
+  (project-scoped: `/{project}/auth/google/callback`)
+- **Code:** `cloudflare/pages/lib/edge_auth.js`, `edge_crypto.js`, `edge_console.js`
+- **Schema:** `worker/migrations/0003_edge_auth.sql` (`edge_sessions`)
+
+### One-time setup
+
+```bash
+# 1. Apply the edge session table to remote D1.
+npx wrangler@4 d1 execute agentmesh-db --remote \
+  --config worker/wrangler.toml --file worker/migrations/0003_edge_auth.sql
+
+# 2. Set a strong secret used to encrypt OAuth secrets and provider tokens.
+#    (Read from stdin; the value is never printed or committed.)
+openssl rand -base64 48 | \
+  npx wrangler@4 pages secret put AUTH_SECRET --project-name agentmesh
+
+# 3. Deploy the Pages worker (bundles lib/*.js).
+cd cloudflare/pages
+npx wrangler@4 pages deploy --project-name agentmesh --branch main
+```
+
+Then open `/console`, sign in with the existing owner account, and create a
+Google OAuth client in Google Cloud with this authorized redirect URI:
+
+```
+https://agentmesh-aoq.pages.dev/auth/google/callback
+```
+
+For a non-default project use
+`https://agentmesh-aoq.pages.dev/{project}/auth/google/callback`. Paste the
+client ID/secret and redirect URI into `/console` and click **Connect Google**.
+Secrets are stored `AES-256-GCM` encrypted (`v1:` prefix); the browser never
+receives them back.
+
+### Migration notes
+
+- The live Supabase metadata was copied to D1 with
+  `scripts/migrate_supabase_to_d1.py --apply --remote`. D1 is now the source of
+  truth for the edge control plane and artifact metadata.
+- Owner hashes created by the Python app used 240,000 PBKDF2 iterations, above
+  Cloudflare WebCrypto's 100,000 cap. On the first edge login, the Worker
+  verifies once through the legacy backend (while it is still online) and
+  re-hashes the password at 100,000 iterations in D1. The Python hasher now also
+  uses 100,000 for new hashes.
+- Migrated provider tokens are Fernet-encrypted with the Python `SECRET_KEY` and
+  cannot be read at the edge. Re-enter the Google client secret and reconnect
+  Google once in `/console`; after that the connection is edge-managed.
+
+### Why Render/Supabase are not removed yet
+
+The FastAPI app still needs Postgres for the legacy dashboard/API, and the Node
+bridge needs long-lived WebSockets to CodeSandbox, which Cloudflare Workers
+cannot host. D1 now covers identity, OAuth config, provider connections and
+artifact metadata, but removing Render/Supabase still requires replacing the
+Python app (and the CodeSandbox bridge) with a container or equivalent runtime.

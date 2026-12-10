@@ -84,7 +84,7 @@ def hash_password(password: str) -> str:
 
     if len(password) < 8:
         raise AppError("Password must be at least 8 characters.", status_code=400, code="weak_password")
-    iterations = 240_000
+    iterations = 100_000  # Keep <= Cloudflare WebCrypto's PBKDF2 cap (100k).
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return f"pbkdf2_sha256${iterations}${_b64(salt)}${_b64(digest)}"

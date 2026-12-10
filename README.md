@@ -76,6 +76,22 @@ make d1-migrate             # export + apply to remote D1 (needs DATABASE_URL)
 The Pages project `agentmesh` and the Worker both bind D1 as `DB`. Secrets are
 managed with `wrangler pages secret put` and are never committed.
 
+### Edge control plane (`/console`, Phase 4/5)
+
+The owner account, Google OAuth application config and Google connections are
+managed at **https://agentmesh-aoq.pages.dev/console**, backed by Cloudflare D1
+and edge-native sessions. The console stores the OAuth client secret encrypted
+with `AUTH_SECRET` (AES-256-GCM) and never returns it to the browser.
+
+One-time setup and the Google redirect URI are documented in
+[`docs/HOSTING.md`](docs/HOSTING.md#edge-control-plane-d1--phase-45). After
+signing in, paste the Google client ID/secret, save, and click **Connect
+Google**. The migrated Python/Fernet provider tokens must be reconnected once
+because the edge cannot decrypt them.
+
+Legacy `/signup`, `/login`, `/connections` and the dashboard still proxy to
+Render while it exists; `/console` is additive and safe to use now.
+
 ## Permanent HTTPS on Render (free, no card)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/agentmesh)

@@ -33,6 +33,7 @@ node_modules/
 
 # Firebase static demo build
 dist/
+build/
 
 # Firebase CLI cache
 .firebase/

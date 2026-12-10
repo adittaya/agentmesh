@@ -38,24 +38,36 @@
   - Verified live: MCP upload writes the artifact row to D1 (token, project, size, sha256).
 - [x] Tests: `tests/test_d1_migration.py` (19 cases) + full suite green.
 
-## Phase 4 - Auth (next)
-- [ ] Integrate Better Auth + Google OAuth in Worker.
-- [ ] Migrate owner/session model; preserve encrypted provider tokens.
-- [ ] Remove custom session auth after parity.
+## Phase 4 - Auth (edge console, live)
+- [x] Worker-native owner auth + Google OAuth (implemented as a small D1-backed edge module instead of Better Auth; same outcomes, no extra dependency).
+  - `worker/migrations/0003_edge_auth.sql` (`edge_sessions`), `cloudflare/pages/lib/edge_crypto.js`, `edge_auth.js`, `edge_console.js`.
+  - PBKDF2-SHA256 (100k, Worker cap), opaque hashed session cookies, AES-256-GCM secrets (`v1:`) keyed by `AUTH_SECRET`.
+  - Legacy 240k Python hashes verify through the still-online backend once, then re-hash at 100k in D1.
+- [x] Migrate owner/session model; preserve encrypted provider tokens.
+  - Owner row and provider connections now read from D1. Migrated Fernet credentials cannot be decrypted at the edge, so the owner re-enters the Google client secret and reconnects Google once in `/console` (required anyway for the new OAuth client).
+- [ ] Remove custom session auth after parity (deferred: the legacy FastAPI UI still needs it until Render is retired).
+- [x] Verify live: `/console`, `/api/console/state`, login/session/logout, OAuth config save, OAuth start/callback state check, CSRF rejection (see `cloudflare/pages/test/edge_auth.test.mjs`).
 
 ## Phase 5 - Frontend
-- [ ] Keep existing Pages/UI working during cutover.
-- [ ] Move API base to Worker; static assets on Pages.
-- [ ] Port only necessary UI pieces (avoid blind rewrite).
+- [x] Keep existing Pages/UI working during cutover (backend proxy unchanged; edge console is additive).
+- [x] Move the new control-plane API base to Worker; static console assets served from Pages.
+  - `/console` + `/console/app.css` + `/console/app.js` + `/api/console/*` are edge-native.
+  - Legacy dashboard API still proxies to Render while it exists (no breaking cutover).
+- [x] Port only necessary UI pieces (owner login, Google OAuth client + redirect URI, Google connections, MCP endpoint URLs).
 
 ## Phase 6 - Cleanup / cutover
-- [ ] Remove Render/Supabase dependencies after verification.
+- [ ] Remove Render/Supabase dependencies after verification (blocked: the Python app needs Postgres and the CodeSandbox bridge needs long-lived WebSockets; see `docs/HOSTING.md`).
 - [x] Update docs (`README`, `AGENT.md`, `MEMORY_CONTEXT`) and env examples for the D1/edge flow.
-- [ ] Final E2E: Gemini MCP -> Colab execute -> direct Tigris upload -> compact artifact ref download.
+- [x] Final E2E: MCP -> Colab `execute_code` -> direct Tigris upload -> compact artifact ref download.
+  - Verified live 2026-12-10: 1 MiB random payload generated in Colab, direct PUT to Tigris, `artifact_upload_complete`, presigned download, SHA-256 match (`MCP_COLAB_E2E_OK = True`).
+- [ ] Optional follow-up: edge-native Colab execution (canonical Colab MCP over HTTPS) to remove the Render dependency from the MCP data path.
 
 ## Production verification (2026-12-10)
 - [x] Remote D1 `agentmesh-db` migrated with `0001_init.sql` + `0002_agent_files.sql`.
 - [x] Pages project `agentmesh` bound to D1 (`DB`) and redeployed.
+- [x] Supabase -> D1 metadata copy applied and verified: `agentmesh_projects` 6, `agentmesh_users` 1, `oauth_client_configs` 6, `provider_connections` 14, `tool_permissions` 984, `integrations` 48, `api_keys` 4.
 - [x] Live MCP artifact E2E: `initialize` -> `artifact_upload_init` -> direct PUT to Tigris -> `artifact_upload_complete` -> `artifact_get_download_url` -> direct GET; 2 MiB SHA-256 match (`MCP_ARTIFACT_E2E_OK=True`).
 - [x] D1 dual-write confirmed for the live artifact token (project, filename, size, sha256).
-- [ ] Remaining final E2E: Gemini -> Colab `execute_code` -> direct Tigris upload -> compact artifact ref download (relies on the production Google/Colab connection; Phases 4-6).
+- [x] Edge auth migration applied (`0003_edge_auth.sql`) and `AUTH_SECRET` set on the Pages project.
+- [x] Edge console deployed and verified live: unauthenticated state, owner login/session/logout, per-project OAuth config (edge-encrypted secret), Google start redirect, forged-state rejection, cross-origin rejection.
+- [x] Final production E2E: Colab `execute_code` -> direct Tigris PUT -> `artifact_upload_complete` -> presigned GET; 1 MiB SHA-256 match (`MCP_COLAB_E2E_OK = True`). Runtime stopped afterwards.

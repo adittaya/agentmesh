@@ -5,7 +5,7 @@ AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini cu
 
 - Repo: `adittaya/agentmesh` (main)
 - Live: `https://agentmesh-aoq.pages.dev` (Cloudflare Pages front door) -> Cloudflare Worker edge + Render FastAPI backend (fallback)
-- Branch status: latest `main` (`25a51c8`) pushed; live deploy in progress/env being set.
+- Branch status: Phase 3/4/5 work committed on `main`; D1 holds the migrated production metadata.
 
 ## Current architecture (as of 2026-12-10)
 
@@ -20,11 +20,18 @@ AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini cu
 
 ### DB
 - **Supabase Postgres** in prod (`DATABASE_URL`) for legacy routes and app metadata.
-- **Cloudflare D1** `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) now carries the full Phase 3 schema (`worker/migrations/0001_init.sql`, `0002_agent_files.sql`) and is bound to **both** the Worker and the Pages project (`agentmesh`) as `DB`. Artifact metadata is dual-written to D1 + Tigris `__agentmesh_meta/`. Tigris S3-compatible is the active storage.
+- **Cloudflare D1** `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) carries the full Phase 3 schema (`worker/migrations/0001_init.sql`, `0002_agent_files.sql`, `0003_edge_auth.sql`) and is bound to **both** the Worker and the Pages project (`agentmesh`) as `DB`.
+- The live Supabase metadata was copied to D1 with `scripts/migrate_supabase_to_d1.py --apply --remote` and verified by table counts: projects 6, users 1, OAuth configs 6, provider connections 14, tool permissions 984, integrations 48, API keys 4.
+- Artifact metadata is dual-written to D1 + Tigris `__agentmesh_meta/`. Tigris S3-compatible is the active storage.
 
-### Auth
-- Custom owner session cookie + CSRF on backend; Google OAuth credentials stored encrypted for provider connections (Colab/GitHub/Drive). Not Supabase Auth.
-- Worker edge has **no auth requirements** for artifact endpoints (public MCP flow).
+### Auth (Phase 4, live)
+- **Edge console** at `/console` is the new control plane: owner sign-in, Google OAuth client ID/secret, redirect URI, Google connections, MCP endpoint URLs.
+- `cloudflare/pages/lib/edge_auth.js` + `edge_crypto.js` implement D1-backed sessions (`edge_sessions`), PBKDF2-SHA256 passwords (100k, Cloudflare WebCrypto cap), AES-256-GCM secrets (`v1:` prefix) keyed by `AUTH_SECRET`.
+- Session cookies are opaque random tokens stored only as SHA-256 hashes (`agentmesh_edge_session`, HttpOnly/Secure/SameSite=Lax, 12h).
+- Google OAuth flow: `/auth/google/start` -> Google -> `/auth/google/callback` (or `/{project}/auth/google/callback`), with session-bound state and offline access. Edge-started callbacks are gated on the edge session cookie so legacy backend OAuth keeps working.
+- Existing owner hashes from the Python app use 240k iterations, above the Worker cap. On first edge login the worker verifies once through the legacy backend (while it is online) and transparently re-hashes at 100k in D1. The Python hasher now also uses 100k for new hashes.
+- Provider tokens migrated from Python are Fernet-encrypted and unreadable at the edge. The owner must re-enter the Google client secret in `/console` and reconnect Google once. That is expected because the user is recreating the OAuth client anyway.
+- Legacy FastAPI session auth remains for the Render UI until Render is retired.
 
 ### MCP
 - Custom JSON-RPC 2.0 public endpoints (`app/routers/mcp_public.py`): `/MCP`, `/Collab/MCP`, `/GitHub/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/UniversalAPI/MCP` (+ project-prefixed).
@@ -90,7 +97,7 @@ This removes Render bandwidth limits, Supabase free caps (50MB/1GB/5GB), and Wor
 - Frontend: Cloudflare Pages (`agentmesh-aoq.pages.dev`) + Worker edge.
 - Backend: Cloudflare Workers + TypeScript + Hono + MCP SDK (strangler; artifact routes at edge, rest proxy to Render).
 - DB: Cloudflare D1 (`agentmesh-db`) for artifact metadata; Supabase Postgres for legacy.
-- Auth: Better Auth + Google OAuth (Phase 3+).
+- Auth: Worker-native D1 sessions + Google OAuth at the edge (Phase 4); legacy FastAPI auth remains for the Render UI.
 - Storage: Tigris S3-compatible object storage (primary); S3 env vars configured on Cloudflare deployment.
 - Execution: Google Colab (keep).
 - Large transfers: **direct presigned/multipart upload-download Colab <-> Tigris; bytes never pass backend/DB.** This is the key fix.
@@ -115,11 +122,24 @@ This removes Render bandwidth limits, Supabase free caps (50MB/1GB/5GB), and Wor
 - Pages project `agentmesh` redeployed with the `DB` D1 binding (secret env vars preserved).
 - Production MCP E2E after deploy: `MCP_ARTIFACT_E2E_OK=True`; the same token was then found in D1 with the right project/filename/size/sha256, confirming dual-write.
 - Re-run anytime: `make mcp-e2e` (or `python3 scripts/production_mcp_e2e.py`).
+- Supabase -> D1 data copy applied and count-verified (projects 6, users 1, OAuth configs 6, provider connections 14, tool permissions 984, integrations 48, API keys 4).
+
+### Phase 4/5 (edge auth/console) verification
+- `0003_edge_auth.sql` applied to remote D1; `AUTH_SECRET` set on the Pages project.
+- Live checks against `https://agentmesh-aoq.pages.dev`:
+  - `/console` 200 (no-store, CSP), `/console/app.css`/`app.js` 200.
+  - `/api/console/state` returns `{authenticated:false,has_owner:true}` before login.
+  - Throwaway user: login/session/state/logout; per-project OAuth config saved with `v1:` secret; `/auth/google/start` redirects to Google with the project redirect URI and session state; forged callback state rejected; cross-origin POST rejected with 403.
+- Node tests: `node --test cloudflare/pages/test/` (10 passing, no dependencies).
+- Python: 269 tests passing, `ruff check app tests scripts` clean.
+
+### Final production E2E (2026-12-10)
+- `colab_start_runtime` (CPU standard) -> `colab_create_session` -> `colab_execute_code` generated 1 MiB of random bytes in Colab and did a direct HTTP PUT to a presigned Tigris URL -> `artifact_upload_complete` -> `artifact_get_download_url` -> direct GET.
+- Result: size 1,048,576 and SHA-256 match (`MCP_COLAB_E2E_OK = True`). Runtime stopped afterwards.
 
 ## Open issues / remaining
-- Render backend still handles legacy routes; full cutover to Worker planned in Phase 5.
-- D1 migration from Supabase Postgres: schema + migration tooling complete and applied; data copy from live Postgres still to run when cutover begins (`make d1-migrate`).
-- Better Auth + Google OAuth integration not yet started (Phase 4).
-- Frontend cutover (Phase 5) — move API base to Worker, keep Pages/UI working.
-- Render/Supabase cleanup after full verification (Phase 6).
-- Final E2E still to run: Gemini MCP -> Colab `execute_code` -> direct Tigris upload -> compact artifact ref download (needs the production Google/Colab connection).
+- Render backend still handles legacy routes and the CodeSandbox bridge; full removal is blocked (Python runtime + long-lived WebSockets are not available in Workers without a container replacement).
+- Supabase can only be removed after the FastAPI app no longer needs Postgres or is replaced; D1 is already the source of truth for the edge/artifact/control-plane data.
+- Legacy Dashboard API still proxies to Render; `/console` is the edge-native control plane.
+- Optional follow-up: move Colab tool execution to the edge (canonical Colab MCP is plain HTTPS) to remove Render from the MCP data path.
+- Final E2E is complete: MCP -> Colab `execute_code` -> direct Tigris PUT -> presigned download, 1 MiB SHA-256 match.
