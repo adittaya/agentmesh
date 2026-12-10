@@ -1,0 +1,45 @@
+# AgentMesh TODO (migration)
+
+## Now (stabilize + unblock Gemini/Colab)
+- [x] Inspect codebase and confirm bottleneck (Render/Worker/Supabase file-byte path).
+- [x] Make agent file endpoints public (no API token) for MCP/agent flow.
+- [x] Add S3-compatible (Tigris-ready) presigned init/complete/download-url artifact endpoints.
+- [x] Push memory/docs updates to GitHub.
+- [ ] Deploy latest `main` so live `agentmesh-aoq.pages.dev` serves public upload fix.
+- [ ] Set Tigris S3 env vars in deployment/.env (no secrets in git).
+- [ ] End-to-end test: Colab Python direct PUT to presigned URL, complete, download, 100MB+.
+
+## Phase 1 - Direct transfer (current Python backend, no rewrite)
+- [x] Generic S3 config/client/presign support.
+- [x] Artifact presign init/complete/download-url routes.
+- [ ] Add S3 multipart presign (create/upload_part/complete/abort) for >1GB/resumable.
+- [ ] Make MCP/Colab tool outputs compact (artifact refs + preview only; no inline large/base64).
+- [ ] Add artifact-aware Colab helper tools (upload local runtime file via presigned URL, return ref).
+- [ ] Add tests for presign routes (mocked S3).
+
+## Phase 2 - Cloudflare Worker backend (strangler)
+- [x] Scaffold `worker/` (TypeScript + Hono + MCP SDK + D1 binding).
+- [ ] Implement `/Collab/MCP` MCP SDK handler with compact artifact tools.
+- [ ] Implement presign endpoints in Worker (Tigris S3) without proxying bytes.
+- [ ] Route only MCP/artifact paths to Worker; keep existing UI on Render.
+- [ ] Verify Gemini custom MCP compatibility.
+
+## Phase 3 - D1 migration
+- [ ] Design D1 schema for projects/connections/tool permissions/api keys/artifacts/tasks.
+- [ ] Migration script from Supabase Postgres -> D1.
+- [ ] Dual-read/write for artifacts metadata; cutover.
+
+## Phase 4 - Auth
+- [ ] Integrate Better Auth + Google OAuth in Worker.
+- [ ] Migrate owner/session model; preserve encrypted provider tokens.
+- [ ] Remove custom session auth after parity.
+
+## Phase 5 - Frontend
+- [ ] Keep existing Pages/UI working during cutover.
+- [ ] Move API base to Worker; static assets on Pages.
+- [ ] Port only necessary UI pieces (avoid blind rewrite).
+
+## Phase 6 - Cleanup / cutover
+- [ ] Remove Render/Supabase dependencies after verification.
+- [ ] Update docs/AGENT.md/env examples.
+- [ ] Final E2E: Gemini MCP -> Colab execute -> direct Tigris upload -> compact artifact ref download.

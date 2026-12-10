@@ -114,6 +114,14 @@ async def init_agent_upload(
         "headers": upload.get("headers", {}),
         "storage_key": stored_name,
         "note": "Upload bytes directly to upload.url with PUT, then call /api/v1/agent/uploads/complete.",
+        "colab_python_example": (
+            "import requests\n"
+            "init = requests.post('<BASE>/api/v1/agent/uploads/init', data={'filename':'out.bin','content_type':'application/octet-stream'}).json()\n"
+            "up = init['upload']\n"
+            "requests.put(up['url'], data=open('out.bin','rb'), headers=up.get('headers',{})).raise_for_status()\n"
+            "done = requests.post('<BASE>/api/v1/agent/uploads/complete', data={'token':init['token'],'size_bytes':123}).json()\n"
+            "print(done['download_url'])"
+        ),
     }
 
 
