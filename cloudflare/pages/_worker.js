@@ -30,7 +30,7 @@ function uriEncode(str) {
 function encodePath(path) {
   return path.split('/').map(uriEncode).join('/');
 }
-async function presignV4(env, method, key, expiresIn = 3600) {
+async function presignV4(env, method, key, expiresIn = 3600, extraQuery = {}) {
   const endpoint = String(env.S3_ENDPOINT_URL || '').replace(/\/+$/, '');
   const bucket = env.S3_BUCKET;
   const region = env.S3_REGION || 'auto';
@@ -62,6 +62,7 @@ async function presignV4(env, method, key, expiresIn = 3600) {
   qp.set('X-Amz-Date', amzDate);
   qp.set('X-Amz-Expires', String(expiresIn));
   qp.set('X-Amz-SignedHeaders', 'host');
+  for (const [k, v] of Object.entries(extraQuery || {})) qp.set(k, String(v));
   // sort
   const sorted = Array.from(qp.entries()).sort((a,b)=> a[0]===b[0]? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]));
   const canonicalQuery = sorted.map(([k,v]) => `${uriEncode(k)}=${uriEncode(v)}`).join('&');
@@ -188,8 +189,8 @@ function objectUrl(env, key) {
   return u.toString();
 }
 
-async function presign(env, method, key, expiresIn = 3600, _extraHeaders = {}) {
-  return await presignV4(env, method, key, expiresIn);
+async function presign(env, method, key, expiresIn = 3600, _extraHeaders = {}, extraQuery = {}) {
+  return await presignV4(env, method, key, expiresIn, extraQuery);
 }
 
 function parseExpiresIn(raw, defaultDays = 7) {
@@ -420,6 +421,61 @@ const ARTIFACT_TOOLS = [
       required: ['token'],
     },
   },
+  {
+    name: 'artifact_multipart_create',
+    description: 'Start a multipart direct upload for very large files. Returns presigned part URLs; PUT each part from Colab, collect ETags, then artifact_multipart_complete. Compact JSON only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string', description: 'Filename to store' },
+        content_type: { type: 'string', description: 'MIME type', default: 'application/octet-stream' },
+        expires_in: { type: 'string', description: 'Expiry (e.g. 7d)', default: '7d' },
+        size_bytes: { type: 'integer', description: 'Total file size in bytes (auto part count)' },
+        part_size_bytes: { type: 'integer', description: 'Part size in bytes (min 5242880)', default: 8388608 },
+        part_count: { type: 'integer', description: 'Number of parts when size_bytes omitted (1-1000)' },
+      },
+      required: ['filename'],
+    },
+  },
+  {
+    name: 'artifact_multipart_complete',
+    description: 'Assemble a multipart upload from part ETags collected by Colab PUTs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        token: { type: 'string', description: 'Multipart token' },
+        upload_id: { type: 'string', description: 'Upload ID from create' },
+        parts: {
+          type: 'array',
+          description: 'Completed parts',
+          items: {
+            type: 'object',
+            properties: {
+              part_number: { type: 'integer', description: 'Part number (1-based)' },
+              etag: { type: 'string', description: 'ETag response header from the part PUT' },
+            },
+            required: ['part_number', 'etag'],
+          },
+          minItems: 1,
+        },
+        size_bytes: { type: 'integer', description: 'Final total size in bytes' },
+        sha256: { type: 'string', description: 'SHA-256 of complete file' },
+      },
+      required: ['token', 'upload_id', 'parts'],
+    },
+  },
+  {
+    name: 'artifact_multipart_abort',
+    description: 'Abort a multipart upload and delete its pending artifact record.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        token: { type: 'string', description: 'Multipart token' },
+        upload_id: { type: 'string', description: 'Upload ID from create' },
+      },
+      required: ['token', 'upload_id'],
+    },
+  },
 ];
 
 function mcpResult(id, result) { return json({ jsonrpc: '2.0', result, id: id ?? null }); }
@@ -496,6 +552,94 @@ async function handleMcp(request, env, url) {
         try { download = await presign(env, 'GET', row.stored_name, 300); } catch {}
         if (!download) download = `${publicOrigin(url)}/api/v1/agent/download/${t}`;
         return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ token: row.token, artifact_id: row.token, filename: row.original_name, content_type: row.content_type, size_bytes: row.size_bytes || 0, sha256: row.sha256 || '', expires_at: row.expires_at || '', download_url: download, direct: true }) }] });
+      }
+      if (name === 'artifact_multipart_create') {
+        const filename = safeName(args.filename || 'upload.bin');
+        const contentType = safeContentType(args.content_type || 'application/octet-stream');
+        const sizeBytes = parseInt(String(args.size_bytes || '0'), 10) || 0;
+        const maxBytes = parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10);
+        if (sizeBytes > maxBytes) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `size_bytes exceeds ${maxBytes}` }) }], isError: true });
+        const minPart = 5 * 1024 * 1024;
+        let partSize = parseInt(String(args.part_size_bytes || String(8 * minPart)), 10) || 8 * minPart;
+        if (partSize < minPart) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `part_size_bytes must be at least ${minPart}` }) }], isError: true });
+        let partCount;
+        if (sizeBytes > 0) {
+          partCount = Math.ceil(sizeBytes / partSize);
+          if (partCount > 1000) {
+            partSize = Math.ceil(Math.ceil(sizeBytes / 1000) / (1024 * 1024)) * 1024 * 1024;
+            partCount = Math.ceil(sizeBytes / partSize);
+          }
+        } else {
+          partCount = Math.max(1, Math.min(parseInt(String(args.part_count || '1'), 10) || 1, 1000));
+        }
+        const t = token();
+        const storedName = `${Date.now()}_${t}_${filename}`;
+        const client = s3Client(env);
+        const createRes = await client.fetch(`${objectUrl(env, storedName)}?uploads`, {
+          method: 'POST', headers: { 'content-type': contentType },
+        });
+        const createText = await createRes.text();
+        const upMatch = createText.match(/<UploadId>([^<]+)<\/UploadId>/);
+        if (!createRes.ok || !upMatch) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Multipart init failed (${createRes.status})` }) }], isError: true });
+        }
+        const uploadId = upMatch[1];
+        const expiresAt = parseExpiresIn(args.expires_in || '7d', 7);
+        const record = { token: t, project_id: 'default', original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString(), upload_id: uploadId };
+        await putMeta(env, record);
+        const parts = [];
+        for (let n = 1; n <= partCount; n += 1) {
+          parts.push({ part_number: n, url: await presign(env, 'PUT', storedName, 3600, {}, { partNumber: String(n), uploadId }) });
+        }
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ token: t, artifact_id: t, upload_id: uploadId, key: storedName, filename, part_size_bytes: partSize, parts, download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`, expires_at: expiresAt, note: 'PUT each part bytes to its URL from Colab (collect ETag response headers), then call artifact_multipart_complete.' }) }] });
+      }
+      if (name === 'artifact_multipart_complete') {
+        const t = String(args.token || '');
+        if (!t) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'token is required' }) }], isError: true });
+        const row = await getMeta(env, t);
+        if (!row) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'Upload not found' }) }], isError: true });
+        const uploadId = String(args.upload_id || row.upload_id || '');
+        if (!uploadId) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'upload_id is required' }) }], isError: true });
+        const rawParts = Array.isArray(args.parts) ? args.parts : [];
+        const parts = rawParts
+          .map((p) => ({ part_number: parseInt(String(p?.part_number ?? p?.PartNumber ?? '0'), 10) || 0, etag: String(p?.etag ?? p?.ETag ?? '') }))
+          .filter((p) => p.part_number >= 1 && p.etag)
+          .sort((a, b) => a.part_number - b.part_number);
+        if (!parts.length) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'parts with part_number and etag are required' }) }], isError: true });
+        const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const xml = `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.part_number}</PartNumber><ETag>${esc(p.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`;
+        const client = s3Client(env);
+        const res = await client.fetch(`${objectUrl(env, row.stored_name)}?uploadId=${encodeURIComponent(uploadId)}`, {
+          method: 'POST', headers: { 'content-type': 'application/xml' }, body: xml,
+        });
+        const text = await res.text();
+        if (!res.ok || /<Error>/.test(text)) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Multipart complete failed (${res.status})` }) }], isError: true });
+        }
+        const patch = {};
+        const sizeBytes = parseInt(String(args.size_bytes || '0'), 10);
+        const sha256 = String(args.sha256 || '').slice(0, 64);
+        if (sizeBytes > 0) patch.size_bytes = sizeBytes;
+        if (sha256) patch.sha256 = sha256;
+        const updated = Object.keys(patch).length ? (await patchMeta(env, t, patch)) : row;
+        const etagMatch = text.match(/<ETag>([^<]+)<\/ETag>/);
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: true, token: t, artifact_id: t, filename: updated.original_name, size_bytes: updated.size_bytes || 0, sha256: updated.sha256 || '', download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`, expires_at: updated.expires_at || '', etag: etagMatch ? etagMatch[1] : '' }) }] });
+      }
+      if (name === 'artifact_multipart_abort') {
+        const t = String(args.token || '');
+        if (!t) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'token is required' }) }], isError: true });
+        const row = await getMeta(env, t);
+        if (!row) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'Upload not found' }) }], isError: true });
+        const uploadId = String(args.upload_id || row.upload_id || '');
+        const client = s3Client(env);
+        if (uploadId) {
+          try { await client.fetch(`${objectUrl(env, row.stored_name)}?uploadId=${encodeURIComponent(uploadId)}`, { method: 'DELETE' }); } catch (_) {}
+        }
+        try { await client.fetch(objectUrl(env, metaKey(t)), { method: 'DELETE' }); } catch (_) {}
+        if (env.DB) {
+          try { await env.DB.prepare('DELETE FROM agent_files WHERE token = ?').bind(t).run(); } catch (_) {}
+        }
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: true, aborted: true, token: t }) }] });
       }
       // Fall through to backend for non-artifact tools
       if (env.BACKEND_ORIGIN) {

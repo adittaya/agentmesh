@@ -853,7 +853,16 @@ async def _run_parallel(
             _, call_args = _task_target_and_call_args(task, default_target)
 
             async def execute() -> dict[str, Any]:
-                response = await call_colab_mcp(integration, "execute_code", {"code": code, **call_args})
+                for attempt in range(2):
+                    try:
+                        response = await call_colab_mcp(
+                            integration, "execute_code", {"code": code, **call_args}
+                        )
+                        break
+                    except AppError as exc:
+                        if getattr(exc, "code", "") != "upstream_request_failed" or attempt == 1:
+                            raise
+                        await asyncio.sleep(2)
                 if isinstance(response, dict):
                     return _tool_payload(response)
                 return {"result": response}
@@ -1059,20 +1068,38 @@ def _parse_marker(stdout: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _stream_objects(text: str) -> list[Any]:
+    """Split a concatenated JSON stream (progress notifications + result)."""
+
+    decoder = json.JSONDecoder()
+    objects: list[Any] = []
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index] not in "{[":
+            index += 1
+        if index >= len(text):
+            break
+        try:
+            obj, end = decoder.raw_decode(text, index)
+        except ValueError:
+            index += 1
+            continue
+        objects.append(obj)
+        index = end
+    return objects
+
+
 def _stdout_of(response: Any) -> str:
     payload = _tool_payload(response) if isinstance(response, dict) else {}
     if isinstance(payload, dict):
         if isinstance(payload.get("stdout"), str):
             return payload["stdout"]
         raw = payload.get("raw")
-        if isinstance(raw, str) and raw.strip().startswith("{"):
-            try:
-                inner = json.loads(raw)
-            except ValueError:
-                return ""
-            inner_payload = _tool_payload(inner if isinstance(inner, dict) else {})
-            if isinstance(inner_payload, dict) and isinstance(inner_payload.get("stdout"), str):
-                return inner_payload["stdout"]
+        if isinstance(raw, str) and raw.strip():
+            for obj in reversed(_stream_objects(raw)):
+                inner = _tool_payload(obj if isinstance(obj, dict) else {})
+                if isinstance(inner, dict) and isinstance(inner.get("stdout"), str):
+                    return inner["stdout"]
     return ""
 
 
@@ -1100,7 +1127,19 @@ async def _exec_snippet(
         if target:
             call_args["session" if "/sessions/" in str(target) else "runtime"] = target
     call_args["code"] = code
-    response = await call_colab_mcp(integration, "execute_code", call_args, timeout=timeout)
+    response: Any = None
+    for attempt in range(2):
+        try:
+            response = await call_colab_mcp(
+                integration, "execute_code", call_args, timeout=timeout
+            )
+            break
+        except AppError as exc:
+            # Transient upstream 400s on execute_code are common under load;
+            # one retry with backoff makes snippet tools much more reliable.
+            if getattr(exc, "code", "") != "upstream_request_failed" or attempt == 1:
+                raise
+            await asyncio.sleep(2)
     stdout = _stdout_of(response)
     parsed = _parse_marker(stdout)
     if parsed is None:
