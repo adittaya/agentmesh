@@ -724,7 +724,8 @@ async def _upload_file_from_agent_file(
             f"_url = {download_url!r}\n"
             "os.makedirs(os.path.dirname(_dest) or '/content', exist_ok=True)\n"
             "_h = hashlib.sha256(); _size = 0\n"
-            "with urllib.request.urlopen(_url, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
+            "_req0 = urllib.request.Request(_url, headers={'User-Agent': 'AgentMesh-Colab/1.0'})\n"
+            "with urllib.request.urlopen(_req0, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
             "    while True:\n"
             "        _c = _r.read(1024 * 1024)\n"
             "        if not _c: break\n"
@@ -1226,11 +1227,15 @@ async def _exec_snippet(
     stdout = _stdout_of(response)
     parsed = _parse_marker(stdout)
     if parsed is None:
+        payload = _tool_payload(response) if isinstance(response, dict) else {}
         raise AppError(
             "Colab execution did not return a result marker.",
             status_code=502,
             code="colab_exec_marker_missing",
-            details={"stdout_preview": stdout[:500]},
+            details={
+                "stdout_preview": stdout[:500],
+                "payload_preview": str(payload)[:800],
+            },
         )
     if parsed.get("error"):
         raise AppError(
@@ -1548,7 +1553,11 @@ async def _unzip_file(integration: Integration, arguments: dict[str, Any]) -> di
 async def _system_info(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
     body = (
         "import importlib.metadata, platform, shutil, sys\n"
-        "_usage = shutil.disk_usage('/content')\n"
+        "try:\n"
+        "    _usage = shutil.disk_usage('/content')\n"
+        "    _disk = {'total': _usage.total, 'used': _usage.used, 'free': _usage.free}\n"
+        "except Exception:\n"
+        "    _disk = {}\n"
         "_mem = {}\n"
         "try:\n"
         "    with open('/proc/meminfo') as _f:\n"
@@ -1556,15 +1565,18 @@ async def _system_info(integration: Integration, arguments: dict[str, Any]) -> d
         "            _k, _, _v = _line.partition(':')\n"
         "            if _k in {'MemTotal', 'MemAvailable'}:\n"
         "                _mem[_k] = int(_v.split()[0])\n"
-        "except OSError:\n"
+        "except Exception:\n"
         "    pass\n"
-        "_pkgs = sorted(\n"
-        "    (d.metadata.get('Name') or '') for d in importlib.metadata.distributions()\n"
-        ")\n"
-        "_pkgs = [p for p in _pkgs if p]\n"
+        "try:\n"
+        "    _pkgs = sorted(\n"
+        "        (d.metadata.get('Name') or '') for d in importlib.metadata.distributions()\n"
+        "    )\n"
+        "    _pkgs = [p for p in _pkgs if p]\n"
+        "except Exception:\n"
+        "    _pkgs = []\n"
         "_out = {'python': platform.python_version(), 'executable': sys.executable, "
         "'cpu_count': os.cpu_count(), "
-        "'disk': {'total': _usage.total, 'used': _usage.used, 'free': _usage.free}, "
+        "'disk': _disk, "
         "'memory_kb': _mem, 'packages': _pkgs[:100], 'package_count': len(_pkgs)}\n"
     )
     return await _exec_snippet(integration, arguments, _snippet(body))
@@ -1766,7 +1778,8 @@ async def _direct_put_from_colab(
             f"_put_url = {presigned_url!r}\n"
             "os.makedirs(os.path.dirname(_dest) or '/content', exist_ok=True)\n"
             "_h = hashlib.sha256(); _size = 0\n"
-            "with urllib.request.urlopen(_src_url, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
+            "_req0 = urllib.request.Request(_src_url, headers={'User-Agent': 'AgentMesh-Colab/1.0'})\n"
+            "with urllib.request.urlopen(_req0, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
             "    while True:\n"
             "        _c = _r.read(1024 * 1024)\n"
             "        if not _c: break\n"
