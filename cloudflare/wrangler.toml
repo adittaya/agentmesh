@@ -5,6 +5,10 @@ workers_dev = true
 
 [vars]
 LEGACY_ORIGINS = "https://sandbox-commander.adityazyrogami.workers.dev,https://sandbox-commander-9f3a.web.app"
+S3_REGION = "auto"
+S3_FORCE_PATH_STYLE = "true"
+MAX_UPLOAD_BYTES = "2147483648"
+FILE_TTL_DAYS = "7"
 
 # Cloudflare D1 (created): agentmesh-db
 [[d1_databases]]
