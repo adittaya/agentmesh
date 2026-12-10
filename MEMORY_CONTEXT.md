@@ -181,6 +181,29 @@ A substantial incremental rebrand and platform-extension pass is in the working 
 - Validation: `pytest -q` 106 passed, `make lint`, `compileall`, `git diff --check`, `make demo` clean. Playwright responsive QA covered 108 page/viewport/theme combinations with zero issues. Functional Playwright QA covered 10 flows (project create/switch/search/delete confirmations, GitHub search/filter/permission toggles, orchestration warning/submit/rows, Universal API calls, package plans) with zero failures.
 - Pushed to `adittaya/agentmesh` using the `adittaya` gh credential because the default `GITHUB_TOKEN` belongs to another account. Render auto-deployed; public `https://agentmesh-aoq.pages.dev` serves the new JS bundle, and `GET`/`HEAD /healthz` return 200 on both the public front door and the private Render origin. Updated `docs/DOCUMENTARY.md` as the source of truth; refreshed public GoFile copy: `https://gofile.io/d/BHGfjxGp`.
 
+## 2026-12-10 live-fix + migration-plan session (this session)
+
+### Pushed fixes
+- `c72106c` `Make agent file dropzone public and harden storage routing`:
+  - Removed API-scope auth from agent file dropzone routes so agent uploads work without API token: `POST /api/v1/agent/upload`, `GET /api/v1/agent/files`, `DELETE /api/v1/agent/files/{token}` made public (`app/routers/agent_files.py`). Download remained tokenized/public.
+  - Hardened storage (`app/services/files.py`): fixed R2 client init bug (`debug=False` removed), wired R2 upload/download/delete, added safe backend selection (R2 preferred when configured; fallback to Supabase on R2 upload failure when Supabase enabled). Added R2 config fields (`r2_bucket`, `r2_endpoint`, `r2_public_url`) in `app/config.py`.
+- `879c6a4` `Prefer Cloudflare R2 storage with safe fallback`: made R2 preferred when configured (Cloudflare-first) while keeping safe fallback.
+- `098bf77` `Add Cloudflare D1 binding for agentmesh`: created Cloudflare D1 DB `agentmesh-db` (id `156e2193-0e09-4144-b9bc-663bd78426fc`, APAC) via API and bound it in `cloudflare/wrangler.toml` (R2 bucket binding commented pending account R2 enablement).
+
+### Verified locally
+- `python3 -m py_compile` passed for changed files.
+- Local TestClient: upload without auth `201`; download `307` signed URL; content matched. 1MB upload/download matched. Chunked/range download (`206`+`206`) reassembled and matched exactly.
+- Cloudflare API token verified for account access (Pages/workers/D1 ok). R2 bucket creation blocked by account state: `403 code 10042 "Please enable R2 through the Cloudflare Dashboard"` (billing activation required; cannot be done via API/token). No secrets printed.
+
+### Important live/deploy reality
+- Live `https://agentmesh-aoq.pages.dev` still serves old code until redeploy (hosted upload returned 401 before deploy). Pushed commits need deploy.
+- Current production file-byte path remains: client/Colab -> Cloudflare Worker proxy -> Render FastAPI -> Supabase Storage. This is the real upload/download bottleneck (Render bandwidth/sleep/timeouts, Supabase free limits 50MB upload/1GB stored/5GB egress, Worker proxying full bodies). DB stores metadata only (not file bytes). App allows 2GiB streamed uploads (`max_upload_bytes`).
+- User constraints for next migration: Gemini custom MCP client (sandbox network-restricted, cannot run curl); all execution/file work must happen in Google Colab. MCP must stay Gemini-compatible. Need compact MCP outputs (previews + artifact refs), no large payloads.
+
+### Requested target architecture (plan requested, do not blindly rewrite)
+- Frontend: Cloudflare Pages (keep). Backend: Cloudflare Workers + TypeScript + Hono + MCP SDK. DB: Cloudflare D1 (replace Supabase Postgres). Auth: Better Auth + Google OAuth (replace Supabase Auth). File storage: Tigris S3-compatible object storage. Execution: Google Colab (keep). Large transfers: direct multipart presigned upload/download between Colab and Tigris (bytes never through backend/DB). Output handling: compact previews + artifact references via MCP. Remove Render/Supabase deps; prioritize free tier/no billing.
+- Migration plan must be proposed after inspection; keep existing functionality working during migration (no big-bang rewrite).
+
 ## Repository Notes
 - Working tree is clean on `main`, pushed to `adittaya/agentmesh`. The default environment `GITHUB_TOKEN` belongs to a different account, so pushes require explicit auth (`gh auth token --user adittaya` or an equivalent credential).
 - `.env.example`, `render.yaml` and deploy-facing docs/config now keep provider credentials website-managed; deploy-critical service names/origins/DB defaults are preserved for compatibility. Rotate all credentials previously pasted in chat before production use.
