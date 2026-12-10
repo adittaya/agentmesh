@@ -348,7 +348,9 @@ async def _download_file(
     path = _remote_path(arguments)
     base_url, proxy_token = await _runtime_connection(integration, arguments)
     encoding = str(arguments.get("encoding") or "text").lower()
-    save_to_dropzone = bool(arguments.get("save_to_dropzone"))
+    # Default to dropzone when DB context exists: returns compact artifact ref
+    # (download_url/token) instead of large inline MCP payloads.
+    save_to_dropzone = bool(arguments.get("save_to_dropzone")) or db is not None
     expires_in = str(arguments.get("expires_in") or "7d")
 
     temp_path = None
@@ -435,6 +437,25 @@ async def _download_file(
             raise
         if temp_path.exists():
             temp_path.unlink(missing_ok=True)
+        # Compact preview for Gemini/MCP (no large payloads)
+        preview = None
+        if content_bytes:
+            try:
+                preview = bytes(content_bytes[:2048]).decode("utf-8", errors="replace")
+            except Exception:
+                preview = None
+        result["artifact"] = {
+            "artifact_id": result.get("token"),
+            "token": result.get("token"),
+            "download_url": result.get("download_url"),
+            "filename": result.get("stored_as"),
+            "size_bytes": result.get("bytes"),
+            "sha256": result.get("sha256"),
+            "expires_at": result.get("expires_at"),
+        }
+        if preview:
+            result["preview"] = preview
+            result["preview_truncated"] = size > len(content_bytes[:2048])
         return result
 
     if temp_path and temp_path.exists():
@@ -507,6 +528,8 @@ async def _store_temp_file(
     from app.services.execution import iso_utc as _iso_utc
     from app.services.files import (
         build_download_url,
+        create_presigned_download,
+        create_presigned_upload,
         make_stored_name,
         make_token,
         resolve_file_expiry,

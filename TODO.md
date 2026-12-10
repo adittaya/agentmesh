@@ -13,8 +13,8 @@
 - [x] Generic S3 config/client/presign support.
 - [x] Artifact presign init/complete/download-url routes.
 - [x] Add S3 multipart presign (create/upload_part/complete/abort) for >1GB/resumable.
-- [ ] Make MCP/Colab tool outputs compact (artifact refs + preview only; no inline large/base64).
-- [ ] Add artifact-aware Colab helper tools (upload local runtime file via presigned URL, return ref).
+- [x] Make MCP/Colab tool outputs compact (artifact refs + preview only; no inline large/base64 for large downloads; dropzone default when DB context).
+- [~] Add artifact-aware Colab helper tools (upload local runtime file via presigned URL, return ref). Partial: colab download now returns compact artifact ref/preview; direct runtime->presigned upload helper still pending.
 - [x] Add tests for presign routes (mocked S3).
 
 ## Phase 2 - Cloudflare Worker backend (strangler)
