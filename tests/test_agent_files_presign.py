@@ -50,3 +50,20 @@ def test_presigned_upload_init_complete_and_download_url(client: TestClient, mon
     assert ref_body["direct"] is True
     assert ref_body["download_url"].startswith("https://storage.example/download/")
     assert ref_body["filename"] == "result.txt"
+
+def test_multipart_init_returns_parts(client: TestClient, monkeypatch):
+    from app.routers import agent_files
+
+    monkeypatch.setattr(agent_files, "s3_multipart_init", lambda stored_name, content_type: {"upload_id": "u1", "key": stored_name, "bucket": "b"})
+    monkeypatch.setattr(agent_files, "s3_multipart_part_url", lambda stored_name, upload_id, part_number, expires_in=3600: f"https://storage.example/{stored_name}?partNumber={part_number}&uploadId={upload_id}")
+
+    init = client.post(
+        "/api/v1/agent/uploads/multipart/init",
+        data={"filename": "big.bin", "content_type": "application/octet-stream", "expires_in": "7d", "part_count": "2"},
+    )
+    assert init.status_code == 201
+    body = init.json()
+    assert body["upload_id"] == "u1"
+    assert len(body["parts"]) == 2
+    assert body["parts"][0]["part_number"] == 1
+    assert "partNumber=1" in body["parts"][0]["url"]
