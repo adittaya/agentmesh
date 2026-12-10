@@ -252,14 +252,18 @@ def _runtime_name(arguments: dict[str, Any]) -> str:
         or arguments.get("runtime")
         or arguments.get("runtime_name")
         or arguments.get("parent")
+        or arguments.get("session")
         or ""
     )
     name = str(value).strip()
     if not name:
         raise AppError("A runtime name is required.", status_code=400, code="colab_runtime_required")
-    if "/" in name:
-        name = name.rsplit("/", 1)[-1]
-    return f"runtimes/{name}"
+    parts = [part for part in name.split("/") if part]
+    if "runtimes" in parts:
+        index = parts.index("runtimes")
+        if index + 1 < len(parts):
+            return f"runtimes/{parts[index + 1]}"
+    return f"runtimes/{parts[-1]}" if parts else name
 
 
 def _remote_path(arguments: dict[str, Any]) -> str:
@@ -267,8 +271,10 @@ def _remote_path(arguments: dict[str, Any]) -> str:
     path = str(value).strip().replace("\\", "/").lstrip("/")
     if not path or path.startswith("..") or ".." in path.split("/"):
         raise AppError("A safe runtime file path is required.", status_code=400, code="colab_file_path_invalid")
-    if not path.startswith("content/"):
-        path = f"content/{path}"
+    if path.startswith("content/"):
+        # The contents/files APIs are relative to the runtime /content root,
+        # so strip the prefix instead of nesting under /content/content/.
+        path = path[len("content/") :]
     return path
 
 
@@ -371,7 +377,7 @@ async def _upload_file(integration: Integration, arguments: dict[str, Any]) -> d
             status_code=502,
             code="colab_upload_failed",
         )
-    return {"ok": True, "path": f"/{path}", "status_code": response.status_code, "bytes_written": len(payload)}
+    return {"ok": True, "path": f"/content/{path}", "status_code": response.status_code, "bytes_written": len(payload)}
 
 
 async def _download_file(
@@ -502,7 +508,7 @@ async def _download_file(
         content = bytes(content_bytes).decode("utf-8", errors="replace")
     return {
         "ok": True,
-        "path": f"/{path}",
+        "path": f"/content/{path}",
         "encoding": encoding,
         "status_code": 200,
         "bytes": size,
@@ -657,7 +663,7 @@ async def _save_downloaded_file(
     )
     return {
         "ok": True,
-        "path": f"/{path}",
+        "path": f"/content/{path}",
         "encoding": "dropzone",
         "status_code": 200,
         "bytes": stored["size_bytes"],
@@ -750,7 +756,7 @@ async def _upload_file_from_agent_file(
         )
     return {
         "ok": True,
-        "path": f"/{path}",
+        "path": f"/content/{path}",
         "status_code": response.status_code,
         "bytes_uploaded": len(data),
         "source_file_token": token,
@@ -836,7 +842,7 @@ async def _upload_file_from_url(
             )
         return {
             "ok": True,
-            "path": f"/{path}",
+            "path": f"/content/{path}",
             "status_code": response.status_code,
             "bytes_uploaded": len(data),
             "source_url": url,
@@ -1056,7 +1062,7 @@ async def _execute_script(
         "execution": payload,
     }
     if remote_path is not None:
-        result["path"] = f"/{remote_path}"
+        result["path"] = f"/content/{remote_path}"
     return result
 
 

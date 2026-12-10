@@ -189,7 +189,7 @@ async def test_upload_file_from_url_small_file(monkeypatch: pytest.MonkeyPatch) 
     assert result["ok"] is True
     assert result["bytes_uploaded"] == 5
     assert result["inline"] is True
-    assert upload_calls[0][1] == "/api/contents/content/a.txt"
+    assert upload_calls[0][1] == "/api/contents/a.txt"
     assert upload_calls[0][2]["format"] == "base64"
     assert base64.b64decode(upload_calls[0][2]["content"]) == b"hello"
 

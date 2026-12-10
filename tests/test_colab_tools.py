@@ -157,7 +157,7 @@ async def test_upload_and_download_transfer_real_file_bytes(monkeypatch: pytest.
     assert downloaded["bytes"] == len(b"uploaded bytes\n")
 
     assert _FakeClient.calls[0][0] == "PUT"
-    assert _FakeClient.calls[0][1] == "https://abc123.colab.dev/api/contents/content/data.txt"
+    assert _FakeClient.calls[0][1] == "https://abc123.colab.dev/api/contents/data.txt"
     assert _FakeClient.calls[0][2] == {
         "type": "file",
         "format": "text",
