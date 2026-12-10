@@ -221,3 +221,31 @@ bridge needs long-lived WebSockets to CodeSandbox, which Cloudflare Workers
 cannot host. D1 now covers identity, OAuth config, provider connections and
 artifact metadata, but removing Render/Supabase still requires replacing the
 Python app (and the CodeSandbox bridge) with a container or equivalent runtime.
+
+## Free hosting alternatives that fix the bandwidth limit (Dec 2026 research)
+
+Context: Render cut free-tier bandwidth from 100 GB to **5 GB/month** (Apr
+2026; $0.15/GB overage or suspension without a card). Artifact bytes already
+bypass the backend via edge-presigned direct-to-Tigris transfers, so the
+remaining backend traffic is small JSON — but 5 GB is still easy to burn with
+legacy inline downloads or dashboard traffic. Options that can run the
+FastAPI app + Node bridge (long-lived WebSockets) for free:
+
+| Option | Cost | Bandwidth | Bridge/WebSockets | Catch |
+| --- | --- | --- | --- | --- |
+| **Oracle Cloud Always Free** | $0 forever | **10 TB/month outbound** | Full VM, Docker, always on | Card required at signup; ARM capacity can be scarce; idle instances may be reclaimed (~7 days very low usage) |
+| Northflank Sandbox | $0 (up to $20/mo resources) | Within resource allowance | Always on, no sleeping; 2 services + 1 DB fits this stack | Valid payment method now required (anti-abuse); pay-as-you-go beyond allowance |
+| Fly.io Free plan | $5/mo credit with card | Egress $0.02/GB (NA/EU) | Machines always on | Smallest machines $2.19–$3.69/mo; this stack likely exceeds the $5 credit by a few dollars |
+| Cloud Run (GCP) | Free quota only | **1 GB/month egress** | Scale-to-zero + per-second billing for held WebSockets | Unsuitable |
+| Hugging Face Spaces | Docker needs PRO ($9/mo) | — | Sleeps after 48h | Not free for Docker anymore |
+| Home server + Cloudflare Tunnel | $0 | Your ISP's cap | Always on while powered | Uptime/power at home |
+
+**Recommendation: Oracle Cloud Always Free.** It is the only genuinely free,
+no-expiry tier with a bandwidth ceiling high enough to ignore (10 TB/month ≈
+2,000× Render's 5 GB). Current ARM allowance is 2 OCPU / 12 GB RAM (reduced
+from 4 OCPU / 24 GB in mid-2026) plus 200 GB storage — far more than this app
+needs. Migration path: one A1 VM running Docker Compose (existing app
+container + Postgres, replacing Supabase) behind Caddy for TLS, then point the
+Pages `BACKEND_ORIGIN` secret at the VM and retire Render. Mitigations: stay
+within Always Free quotas even after attaching a card (bill stays $0), and
+keep the VM non-idle (normal traffic/health checks) to avoid reclamation.
