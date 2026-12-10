@@ -283,3 +283,26 @@ hold), Fly.io/Railway trials (card or expiring credit).
   and would fit the existing Dockerfile, but there is no free/no-card path in.
 - **Revised combo:** Neon for Postgres (free, no card) + backend on Render
   free (current), Serv00, or a home machine behind Cloudflare Tunnel.
+
+### Extended no-card research (Dec 2026, round 2)
+
+| Option | Card? | Fit for FastAPI + bridge | Why / why not |
+| --- | --- | --- | --- |
+| **Home machine + Tailscale Funnel** | No | ✅ Best no-card fit | Free Personal plan, stable `*.ts.net` hostname (no domain needed), ports 443/8443/10000, TLS terminates on your machine. Bandwidth is an unpublished "non-configurable" relay cap — fine for this app's small JSON traffic (bytes go direct Colab↔Tigris). Machine must stay on. |
+| Railway Free | No | ⚠️ Test only | Permanent $0 plan with $1/month credit, no card. At $10/GB-mo memory, holding 512 MB awake costs ~$5/mo, so the credit dies within days of real use and the service hard-stops until the 1st. Sleeps after 5–10 min without outbound traffic. |
+| SnapDeploy free | No | ❌ | 100 container-hours/month, 512 MB. Wakes only on a *browser* visit — scripts/bots (i.e. Gemini MCP calls) do not wake it; WebSockets/custom domains need the $12/mo Always-On plan. |
+| Replit Starter (free) | No | ❌ | 512 MB, sleeps after ~5 min, 10–30 s cold starts, published-app links expire monthly. Always-on needs Core ($20–25/mo). |
+| PythonAnywhere free | No | ❌ | 1-month expiry (manual renew), no always-on tasks for new free accounts, and outbound internet is allowlist-restricted — the bridge's CodeSandbox WebSocket would be blocked. |
+| Qoddi free | **Yes** | ❌ | Card required even for free static sites (prepaid rejected); app hosting starts at $6/mo. |
+| Glitch | — | ❌ Dead | Project hosting shut down 8 Jul 2025. |
+
+Correction to the home-tunnel note above: Cloudflare **partial/CNAME tunnel
+setup is Business-plan ($200/mo) only**, so pointing a free-domain CNAME
+(e.g. afraid.org) at a tunnel does not work on the free plan — a named tunnel
+needs a zone with Cloudflare nameservers (full setup) or a quick tunnel
+(random URL, 200 in-flight cap, watchdog-updated `BACKEND_ORIGIN`).
+Tailscale Funnel avoids the domain problem entirely.
+
+**Updated no-card ranking:** home machine + Tailscale Funnel (or quick tunnel
++ watchdog) → Serv00 → stay on Render free. Pair any of them with Neon for
+Postgres.
