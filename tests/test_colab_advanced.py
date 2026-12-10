@@ -381,7 +381,12 @@ async def test_snippet_marker_from_progress_notification(monkeypatch: pytest.Mon
         "method": "notifications/progress",
         "params": {"message": marker},
     }
-    final = {"id": "agentmesh-colab_gpu", "result": {"structuredContent": {"stdout": ""}}}
+    # Final result carries only a truncated copy of stdout: the parser must
+    # fall back to the complete progress-stream marker.
+    final = {
+        "id": "agentmesh-colab_gpu",
+        "result": {"structuredContent": {"stdout": marker[:40]}},
+    }
     raw = json.dumps(progress) + json.dumps(final)
 
     async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:

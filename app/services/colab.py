@@ -1140,16 +1140,50 @@ def _normalize_colab_path(value: str) -> str:
     return "/content/" + p
 
 
+def _extract_json_object(text: str, start: int) -> dict[str, Any] | None:
+    """Extract the first complete JSON object at/after ``start`` (brace-balanced)."""
+
+    begin = text.find("{", start)
+    if begin == -1:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(begin, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                try:
+                    parsed = json.loads(text[begin : index + 1])
+                except ValueError:
+                    return None
+                return parsed if isinstance(parsed, dict) else None
+    return None
+
+
 def _parse_marker(stdout: str) -> dict[str, Any] | None:
+    # The marker JSON may appear several times (progress chunks + a possibly
+    # truncated final stdout copy); try occurrences from last to first.
     marker = "AGENTMESH_RESULT="
     index = stdout.rfind(marker)
-    if index == -1:
-        return None
-    try:
-        parsed = json.loads(stdout[index + len(marker) :].strip().splitlines()[0])
-    except (ValueError, IndexError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    while index != -1:
+        parsed = _extract_json_object(stdout, index + len(marker))
+        if parsed is not None:
+            return parsed
+        index = stdout.rfind(marker, 0, index)
+    return None
 
 
 def _stream_objects(text: str) -> list[Any]:
