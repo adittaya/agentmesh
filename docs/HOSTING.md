@@ -1,10 +1,12 @@
 # AgentMesh hosting and deployment (November 2026)
 
-The application needs **two long-running processes**:
-
-1. FastAPI control plane (Python).
-2. Node bridge built on `@codesandbox/sdk`, which keeps a WebSocket open to
-   CodeSandbox while commands run.
+The application is a **single Python process** (FastAPI control plane). It
+formerly also ran a Node bridge built on `@codesandbox/sdk` holding WebSockets
+to CodeSandbox; that bridge was retired in Dec 2026 after CodeSandbox ended
+free VM credits and Google Colab MCP became the sandbox system. Colab
+runtimes/sessions live server-side at Google, so the backend is stateless
+across restarts. (The provider table below is the original Nov 2026
+assessment, kept for history.)
 
 That requirement eliminates static hosts and most serverless platforms. The
 table below reflects the providers checked for this project.
@@ -389,3 +391,13 @@ restarts harmless and opens plain-Python hosts (Serv00 WSGI, Cloud Run
 scale-to-zero with egress/timeout caveats, Python-only Docker). It does
 **not** fix the other Python Workers blockers (async SQLAlchemy, httpx,
 10 ms CPU, Jinja) or ngrok's caps.
+
+**Implemented (Dec 2026):** the Node bridge was deleted (Python-only
+Dockerfile/entrypoint; `BridgeClient` is a retired stub returning 410 with
+`colab_*` guidance for legacy REST/package paths). The `sandbox_*` MCP tools
+now execute on Colab with the semantics above; `/healthz` reports
+`bridge: retired` and stays 200. Verified live after deploy: `/Collab/MCP`
+still lists 22 tools and Colab calls succeed. Note the `/Sandbox/MCP`
+endpoint remains gated by the `codesandbox_compute` toggle (relabeled
+"Sandbox (Colab-backed)" in MCP Connections) — enable it there to use the
+legacy sandbox_* tools, or just use `colab_*` on `/Collab/MCP`.

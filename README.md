@@ -2,21 +2,20 @@
 
 AgentMesh is a unified, extensible MCP bridge platform for AI agents, MCP servers, APIs, cloud computing, and automation. It evolves the existing control plane into a modular integration platform while preserving current sandbox and deployment capabilities.
 
-It combines a FastAPI control plane, an async database layer, a local Node.js bridge, a server-rendered website/dashboard, website-managed connection capabilities, modular MCP/integration tooling, parallel orchestration, automatic wake-up, and a configurable-retention file dropzone.
+It combines a FastAPI control plane, an async database layer, a server-rendered website/dashboard, website-managed connection capabilities, modular MCP/integration tooling, parallel orchestration, automatic runtime resolution, and a configurable-retention file dropzone.
 
 ```
 Browser / agent
       │  HTTP (bearer token / basic auth)
       ▼
-FastAPI control plane ──────────────► SQLite (WAL)
-      │  httpx + X-Bridge-Secret
-      ▼
-Node bridge (127.0.0.1:8787) ──────► @codesandbox/sdk ──► CodeSandbox devboxes
-      │
-      └── session cache / auto-resume / command capture
+FastAPI control plane ──────────────► SQLite (WAL) / Postgres
+      │  httpx (server-side credentials)
+      ├──► Google Colab MCP ────────► Colab runtimes/sessions (execution)
+      ├──► GitHub MCP / Drive MCP
+      └──► Tigris S3 presigned ────► direct Colab ↔ storage file transfer
 ```
 
-The CodeSandbox API key is encrypted with Fernet (derived from `SECRET_KEY`) and never returned by the API or rendered by the dashboard.
+Provider credentials (Google/Colab, GitHub) are encrypted with Fernet (derived from `SECRET_KEY`) and never returned by the API or rendered by the dashboard. The legacy CodeSandbox bridge was retired in Dec 2026 — sandboxes run on Google Colab, and the legacy `sandbox_*` MCP tools are Colab-backed aliases.
 
 For the complete story, architecture, and full feature catalogue, see the [**AgentMesh documentary**](docs/DOCUMENTARY.md).
 
@@ -98,7 +97,7 @@ Render while it exists; `/console` is additive and safe to use now.
 
 Render runs the real backend on a stable `https://<service>.onrender.com` origin,
 not a tunnel from your laptop. The included `Dockerfile` runs FastAPI **and** the
-Node bridge in one free container; `render.yaml` is a one-click blueprint.
+single Python container; `render.yaml` is a one-click blueprint.
 
 The production origin is private behind the Cloudflare Worker above. Open the
 Cloudflare URL and create the owner account at `/signup` (sign-up closes after
@@ -131,7 +130,7 @@ because they live in Supabase Postgres and a private Supabase Storage bucket. Se
 
 ## Local HTTPS tunnel (no account, laptop must stay on)
 
-`make https` starts the real FastAPI + Node bridge and exposes them through a free
+`make https` starts the real FastAPI app and exposes it through a free
 Cloudflare quick tunnel. No Cloudflare account or payment details are needed, but
 the process must keep running.
 
@@ -182,12 +181,12 @@ any VPS; the app itself is unchanged.
 
 - **Mobile-first dashboard** — a self-contained app shell with bottom navigation, fleet controls, live task polling, Fluent/Material-inspired light and dark themes with a saved theme toggle, and no Tailwind/HTMX/Alpine CDN dependency.
 - **API keys & MCP** — generate scoped keys with 1-day, 1-week, 1-month, or never expiry; copy a tokenized `/agent.md` manifest URL; revoke instantly. Keys are stored as SHA-256 hashes plus an encrypted copy for URL regeneration.
-- **Agent API** — list profiles, run shell/Python, read/write files, collect specs, check status, resume, hibernate.
-- **Parallel orchestration** — round-robin or least-loaded scheduling across active sandboxes with `asyncio.gather` and bounded concurrency.
-- **Auto-wake** — bridge reconnects hibernated sessions and retries once; FastAPI adds a second resume/retry layer.
+- **Agent API** — Colab-backed (legacy sandbox names): list runtimes, run shell/Python, read/write files, collect specs, check status, resume, hibernate.
+- **Parallel orchestration** — independent tasks in parallel Colab sessions with `asyncio.gather` and bounded concurrency (legacy `orchestrate_parallel`).
+- **Auto-resolve** — sandbox tools resolve (or create) a Colab runtime/session automatically; Colab execution is stateless across backend restarts.
 - **File dropzone** — dashboard upload with 1-day, 1-week, 1-month, or never expiry; public link plus a copy-ready `curl` command; streamed uploads with a hard size cap, SHA-256, atomic move, hourly cleanup, and lazy expiry checks.
-- **Website-managed authorization** — single-owner sign-up/login, multiple encrypted Colab and GitHub provider connections with an active selection, per-tool access toggles, hashed API keys, optional bearer auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling, and bridge shared secret.
-- **Universal Package Downloader** — a modular plugin with `download_package`, `install_package`, `resolve_dependencies` and `get_package_status`. Detects APT/RPM/APK/pip/uv/npm/pnpm/Cargo targets, resolves dependencies, builds SHA-256-verified offline bundles, transfers them through the bridge in chunks, and requires explicit approval before privileged installation.
+- **Website-managed authorization** — single-owner sign-up/login, multiple encrypted Colab and GitHub provider connections with an active selection, per-tool access toggles, hashed API keys, optional bearer auth, CSRF tokens, strict same-origin CSP/security headers, trusted proxy handling.
+- **Universal Package Downloader** — a modular plugin with `download_package`, `install_package`, `resolve_dependencies` and `get_package_status`. Detects APT/RPM/APK/pip/uv/npm/pnpm/Cargo targets, resolves dependencies, builds SHA-256-verified offline bundles, and requires explicit approval before privileged installation. (Deprecated since the CodeSandbox bridge retirement; use `colab_install_packages`.)
 - **Project workspaces** — each project has its own connected accounts, active/default account, tool permissions, integration settings, API keys, sandboxes and files. Switch projects from the header, or address a workspace directly with URLs such as `/{project_id}/Collab/MCP` and `/{project_id}/GitHub/MCP`. Unprefixed MCP/API URLs keep using the `default` project.
 - **Public friendly MCP URLs** — no bearer token required. Dedicated endpoints (`/{project_id}/Collab/MCP`, `/{project_id}/Sandbox/MCP`, `/{project_id}/Package/MCP`, `/{project_id}/GitHub/MCP`, `/{project_id}/UniversalAPI/MCP`) plus an all-in-one `/{project_id}/MCP` (alias `/{project_id}/UniversalMCP`) that routes every tool to its owning integration. Each call uses that project's active provider connection and is gated by integration and per-tool toggles; `tools/list` only shows enabled tools.
 - **GitHub full control** — all official GitHub MCP tools plus REST-backed release, release asset, Actions artifact, repository archive and GitHub Package tools. Toolsets, read-only/lockdown/insiders headers and per-tool access are managed on the website; see `docs/GITHUB_CONTROL_REFERENCE.md`.
@@ -196,24 +195,18 @@ any VPS; the app itself is unchanged.
 ## Requirements
 
 - Python 3.11+
-- Node.js 20+
-- A CodeSandbox account and API token (for real mode)
+- A Google account connected for Colab (via the website; see `/console`)
 - SQLite (bundled with Python)
 
-## Quickstart (mock mode, no CodeSandbox account)
+## Quickstart
 
 ```bash
 cd /path/to/sandbox-commander
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 
-cd bridge
-npm install
-cd ..
-
 cp .env.example .env
-# Edit .env: set SECRET_KEY and BRIDGE_SHARED_SECRET.
-# For a no-credentials demo, set MOCK_CODESANDBOX=true.
+# Edit .env: set SECRET_KEY (and CONTROL_API_TOKEN for the agent API).
 ```
 
 Generate secrets:
@@ -222,17 +215,13 @@ Generate secrets:
 python3 -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Start both processes (two terminals):
+Start the API:
 
 ```bash
-# Terminal 1 — Node bridge
-cd bridge && npm start
-
-# Terminal 2 — FastAPI
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Open <http://127.0.0.1:8000/>. Add a sandbox with any display name, any sandbox ID, and any API key; in mock mode the bridge does not validate credentials.
+Open <http://127.0.0.1:8000/>. Sign in, connect Google (Colab), then use the `colab_*` MCP tools.
 
 For a one-command dev start:
 
@@ -243,17 +232,12 @@ make dev
 ## Production setup
 
 1. Copy `.env.example` to `.env`.
-2. Set a strong `SECRET_KEY`, `CONTROL_API_TOKEN`, and `BRIDGE_SHARED_SECRET`. Dashboard credentials are optional legacy fallback only.
+2. Set a strong `SECRET_KEY` and `CONTROL_API_TOKEN`. Dashboard credentials are optional legacy fallback only.
 3. Set `ENVIRONMENT=production`. The app refuses to start in production with weak/default secrets or a missing API token.
 4. Set `PUBLIC_BASE_URL` to the external HTTPS URL and `COOKIE_SECURE=true`.
-5. Set `MOCK_CODESANDBOX=false` and `BRIDGE_SHARED_SECRET` to the same value used by FastAPI.
-6. Start the bridge and API behind a reverse proxy.
+5. Start the API behind a reverse proxy (or use the Docker image / `scripts/serve_prod.sh`).
 
 ```bash
-cd bridge
-npm ci --omit=dev
-
-cd ..
 .venv/bin/pip install -r requirements.txt
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
 ```
@@ -262,11 +246,12 @@ Example systemd units and Nginx configuration are not bundled; add them under
 [`deploy/`](deploy/) for your host. The repository ships the Cloudflare Worker
 config in [`cloudflare/`](cloudflare/) and the static exporter.
 
-### CodeSandbox IDs
+### Sandbox IDs (Colab)
 
-The dashboard URL slug (`fast-water-gl24xk`) is **not** the API sandbox ID. Use the
-short ID (`gl24xk`) returned by `GET /v1/sandboxes` through the SDK; the long slug
-returns `sandbox_not_found` from CodeSandbox.
+Legacy `sandbox_*` tools accept Colab resource names (`runtimes/{id}` or
+`runtimes/{id}/sessions/{id}`) as `sandbox_id`. Old CodeSandbox profile IDs
+are ignored and the default runtime is resolved automatically. Prefer the
+`colab_*` tools on `/Collab/MCP`.
 
 
 ## Environment variables
