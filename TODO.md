@@ -14,7 +14,8 @@
 - [x] Artifact presign init/complete/download-url routes.
 - [x] Add S3 multipart presign (create/upload_part/complete/abort) for >1GB/resumable.
 - [x] Make MCP/Colab tool outputs compact (artifact refs + preview only; no inline large/base64 for large downloads; dropzone default when DB context).
-- [~] Add artifact-aware Colab helper tools (upload local runtime file via presigned URL, return ref). Partial: colab download now returns compact artifact ref/preview; direct runtime->presigned upload helper still pending.
+- [x] Add artifact-aware MCP tools for Gemini orchestration (no Gemini curl): `artifact_upload_init`, `artifact_upload_complete`, `artifact_get_download_url` exposed on public `/Collab/MCP` (and universal MCP) with schemas.
+- [x] Colab downloads default to compact artifact ref + small preview when DB context exists (no large inline MCP payloads).
 - [x] Add tests for presign routes (mocked S3).
 
 ## Phase 2 - Cloudflare Worker backend (strangler)

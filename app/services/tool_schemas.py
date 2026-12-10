@@ -855,6 +855,32 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
             ("url", "path", "name"),
             description="Download a file from a URL and upload it to a runtime path; large files go through AgentMesh dropzone.",
         ),
+        "artifact_upload_init": _obj(
+            {
+                "filename": _s("File name to create."),
+                "content_type": _s("MIME type.", default="application/octet-stream"),
+                "expires_in": _s("Expiry like 7d, 24h, 30m.", default="7d"),
+                "size_bytes": _i("Expected file size in bytes (optional)."),
+            },
+            ("filename",),
+            description="Create a presigned direct upload URL (Tigris/S3). Upload bytes from Colab via HTTP PUT to upload.url (no Gemini curl, no backend proxy), then call artifact_upload_complete.",
+        ),
+        "artifact_upload_complete": _obj(
+            {
+                "token": _s("Artifact token returned by artifact_upload_init."),
+                "size_bytes": _i("Final uploaded size in bytes."),
+                "sha256": _s("Optional SHA256 hex."),
+            },
+            ("token",),
+            description="Finalize a direct artifact upload and return compact artifact reference (token/download_url/sha256/size).",
+        ),
+        "artifact_get_download_url": _obj(
+            {
+                "token": _s("Artifact token."),
+            },
+            ("token",),
+            description="Get a direct presigned download URL for an artifact so Colab can download via HTTP GET (no backend proxy).",
+        ),
     },
     "universal_api": {
         "api_call": _obj(

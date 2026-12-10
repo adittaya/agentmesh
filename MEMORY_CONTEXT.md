@@ -33,6 +33,9 @@ File bytes were proxied through Cloudflare Worker -> Render -> Supabase Storage.
 - `b290422`: added multipart presigned routes for large/resumable uploads (`/api/v1/agent/uploads/multipart/init|complete|abort`) and S3 env vars in `.env.example`.
 - `cde9e12`: added `env.sh`/`env.example.sh` (Tigris S3 + core vars) and made Colab download-to-dropzone return compact artifact ref + small preview (no large inline payload when DB context exists).
 
+- `d60a.../this session`: added public MCP artifact tools (`artifact_upload_init/complete/get_download_url`) to `/Collab/MCP` + universal MCP, with input schemas and integration catalog entries. This lets Gemini orchestrate upload lifecycle (small JSON) while Colab does actual HTTP PUT/GET to presigned Tigris/S3 URLs (no Gemini curl, no backend byte proxy). Colab download defaults to compact artifact ref+preview when DB context exists. Added `env.sh` and `env.example.sh`. Tests pass (pytest). 
+
+
 ## Constraints / decisions
 - Gemini custom MCP: must remain compatible; Gemini sandbox cannot run `curl`.
 - All execution/file movement for jobs must happen in Google Colab (Python `requests`/SDK), not Gemini shell.

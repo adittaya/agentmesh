@@ -29,6 +29,7 @@ from typing import Annotated, Any, Awaitable, Callable
 from fastapi import APIRouter, Depends
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -41,7 +42,8 @@ from app.features.packages.schemas import (
     InstallPackageRequest,
     ResolveDependenciesRequest,
 )
-from app.models import Integration
+from app.models import AgentFile, Integration, as_utc, utcnow
+from app.project_context import get_project_id
 from app.routers import api as api_router
 from app.routers import orchestrate as orchestrate_router
 from app.routers import universal_api as universal_router
@@ -55,6 +57,17 @@ from app.services.accounts import (
 )
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.colab import call_colab_tool
+from app.services.execution import iso_utc
+from app.services.files import (
+    create_presigned_download,
+    create_presigned_upload,
+    expires_in_days,
+    make_stored_name,
+    make_token,
+    resolve_file_expiry,
+    safe_content_type,
+    safe_original_name,
+)
 from app.services.github_catalog import github_catalog_tools
 from app.services.github_mcp import call_github_mcp
 from app.services.github_rest import call_github_rest_tool
@@ -398,6 +411,120 @@ PACKAGE_TOOL_NAMES: dict[str, ToolHandler] = {
     "resolve_dependencies": _package_tool,
     "get_package_status": _package_tool,
 }
+
+# ── Artifact / file dropzone tools (compact refs; direct-to-storage) ──────────
+
+async def _artifact_upload_init(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    filename = _arg(args, "filename")
+    content_type = safe_content_type(str(args.get("content_type") or "application/octet-stream"))
+    expires_in = str(args.get("expires_in") or "7d")
+    size_bytes = args.get("size_bytes")
+    try:
+        expires_at = resolve_file_expiry(expires_in, default_days=settings.file_ttl_days)
+    except ValueError as exc:
+        raise _RpcError(INVALID_PARAMS, str(exc))
+    if size_bytes is not None and int(size_bytes) > settings.max_upload_bytes:
+        raise _RpcError(INVALID_PARAMS, f"size_bytes exceeds {settings.max_upload_bytes} limit")
+
+    token = make_token()
+    original_name = safe_original_name(filename)
+    stored_name = make_stored_name(original_name, token)
+    try:
+        upload = create_presigned_upload(stored_name, content_type)
+    except Exception as exc:
+        raise _RpcError(APP_ERROR, f"Direct upload unavailable: {exc}")
+
+    record = AgentFile(
+        project_id=get_project_id(db),
+        token=token,
+        original_name=original_name,
+        stored_name=stored_name,
+        content_type=content_type,
+        size_bytes=int(size_bytes or 0),
+        sha256="",
+        expires_at=expires_at,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+    base = (settings.public_base_url or "").rstrip("/")
+    download_url = f"{base}/api/v1/agent/download/{token}" if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "artifact_id": token,
+        "token": token,
+        "filename": original_name,
+        "download_url": download_url,
+        "expires_at": iso_utc(record.expires_at) or "",
+        "expires_in_days": expires_in_days(record.expires_at),
+        "upload": upload,
+        "note": "Upload bytes directly to upload.url via HTTP PUT from Colab (not Gemini shell). Then call artifact_upload_complete.",
+    }
+
+
+async def _artifact_upload_complete(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    token = _arg(args, "token")
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise _RpcError(INVALID_PARAMS, "Artifact token not found.")
+    if args.get("size_bytes") is not None:
+        record.size_bytes = int(args["size_bytes"])
+    if args.get("sha256"):
+        record.sha256 = str(args["sha256"])[:64]
+    await db.commit()
+    await db.refresh(record)
+    base = (settings.public_base_url or "").rstrip("/")
+    download_url = f"{base}/api/v1/agent/download/{token}" if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "artifact_id": record.token,
+        "token": record.token,
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "download_url": download_url,
+        "expires_at": iso_utc(record.expires_at) or "",
+    }
+
+
+async def _artifact_get_download_url(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    token = _arg(args, "token")
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+    if record is None:
+        raise _RpcError(INVALID_PARAMS, "Artifact not found.")
+    if as_utc(record.expires_at) <= utcnow():
+        raise _RpcError(APP_ERROR, "Artifact has expired.")
+    direct = create_presigned_download(record.stored_name)
+    base = (settings.public_base_url or "").rstrip("/")
+    fallback = f"{base}/api/v1/agent/download/{token}" if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "artifact_id": record.token,
+        "token": record.token,
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "content_type": record.content_type,
+        "download_url": direct or fallback,
+        "direct": bool(direct),
+        "expires_at": iso_utc(record.expires_at) or "",
+    }
+
+
+ARTIFACT_TOOL_NAMES: dict[str, ToolHandler] = {
+    "artifact_upload_init": _artifact_upload_init,
+    "artifact_upload_complete": _artifact_upload_complete,
+    "artifact_get_download_url": _artifact_get_download_url,
+}
+
+# Expose artifact tools through Collab MCP too (same endpoint Gemini uses).
+COLAB_TOOL_NAMES = {**COLAB_TOOL_NAMES, **ARTIFACT_TOOL_NAMES}
 
 ENDPOINTS: dict[str, _Endpoint] = {
     "/Collab/MCP": _Endpoint("colab_gpu", True, COLAB_TOOL_NAMES),

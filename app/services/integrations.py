@@ -67,6 +67,9 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
             {"name": "colab_execute_script", "description": "Resolve a script from inline code, an AgentMesh file or a URL and execute it on a runtime."},
             {"name": "colab_download_file_to_dropzone", "description": "Download a runtime file and force it into AgentMesh dropzone, returning a download URL."},
             {"name": "colab_upload_file_from_url", "description": "Download a file from a URL and upload it to a runtime path; large files go through AgentMesh dropzone."},
+            {"name": "artifact_upload_init", "description": "Create a presigned direct upload URL (Tigris/S3). Upload bytes from Colab via HTTP PUT to upload.url (no Gemini curl, no backend proxy), then call artifact_upload_complete."},
+            {"name": "artifact_upload_complete", "description": "Finalize a direct artifact upload and return compact artifact reference (token/download_url/sha256/size)."},
+            {"name": "artifact_get_download_url", "description": "Get a direct presigned download URL for an artifact so Colab can download via HTTP GET (no backend proxy)."},
         ],
     },
     {
