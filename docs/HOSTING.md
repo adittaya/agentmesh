@@ -366,3 +366,26 @@ there.
   and Actions restarts break bridge sessions 4×/day. On a home machine,
   Tailscale Funnel / Cloudflare quick tunnel impose no published monthly
   request/byte caps and need no job-chaining babysitter.
+
+### Colab replaced CodeSandbox — the bridge is optional (Dec 2026)
+
+CodeSandbox removed included VM credits from its free Build plan in
+Sep 2026 (new accounts get 0; VM sandboxes are metered ~$0.15/hr Nano,
+Pro from ~$9–12/mo), which is why Colab became the sandbox. Production
+data confirms the bridge path is unused: `sandbox_profiles` has **0 rows**
+and the `codesandbox_compute` integration has never been health-checked
+(`last_checked_at` null), while the working `/Collab/MCP` endpoint never
+touches the bridge (its handlers ignore the bridge client).
+
+Dropping the bridge removes the only long-lived-process requirement:
+Colab runtimes/sessions live server-side at Google, so the FastAPI backend
+becomes stateless (state in Postgres/D1, Google token in DB) and survives
+restarts/resizing freely. Trade-off: `sandbox_*` tools on `/Sandbox/MCP`
+and the universal endpoint depend on the bridge and would break unless
+remapped onto Colab (list→`list_runtimes`, run→`execute_code` with shell via
+Python subprocess, fs read/write→Colab file tools,
+specs→`list_runtime_specs`). Statelessness also makes 6-hour Actions
+restarts harmless and opens plain-Python hosts (Serv00 WSGI, Cloud Run
+scale-to-zero with egress/timeout caveats, Python-only Docker). It does
+**not** fix the other Python Workers blockers (async SQLAlchemy, httpx,
+10 ms CPU, Jinja) or ngrok's caps.
