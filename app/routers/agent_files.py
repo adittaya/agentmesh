@@ -27,7 +27,6 @@ from app.exceptions import UploadTooLarge
 from app.models import AgentFile, as_utc, utcnow
 from app.project_context import get_project_id
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
-from app.security import require_api_scope
 from app.services.execution import iso_utc
 from app.services.files import (
     StorageObjectMissing,
@@ -41,12 +40,12 @@ from app.services.files import (
     make_stored_name,
     make_token,
     resolve_file_expiry,
-    safe_content_type,
-    safe_original_name,
     s3_multipart_abort,
     s3_multipart_complete,
     s3_multipart_init,
     s3_multipart_part_url,
+    safe_content_type,
+    safe_original_name,
     storage_path,
     store_upload_stream,
 )

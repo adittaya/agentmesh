@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import aiohttp
 import json
 import logging
 import math
@@ -26,7 +25,7 @@ from botocore.config import Config
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import BASE_DIR, settings
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models import AgentFile, as_utc, utcnow
 
