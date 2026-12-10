@@ -439,7 +439,7 @@ Response (abridged):
 
 Results are returned in input order. `status` is `success` or `error`; inspect `result.exit_code` even when the task status is `success`.
 
-### 3.8 Artifact dropzone
+### 3.8 Artifact dropzone (legacy)
 
 Uploads are streamed to disk, capped while streaming, atomically moved into place, and retained for **7 days** by default. Pass `expires_in=1d`, `7d`, `30d`, or `never` to choose a different retention.
 
@@ -465,7 +465,7 @@ curl -s -X POST "$SC_BASE/api/v1/agent/upload" \
 
 `expires_in_days` is `null` for a never-expiring file.
 
-Public download:
+**Public download:**
 
 ```http
 GET /api/v1/agent/download/{token}
@@ -481,6 +481,439 @@ DELETE /api/v1/agent/files/{token}
 ```
 
 The cleanup worker runs every hour, removes expired rows and bytes, deletes orphaned files older than the retention period, and removes stale temporary upload files. Expired links are also deleted lazily on first access.
+
+---
+
+### 3.8 Artifact presigned flow (Gemini/Colab — no Gemini `curl`)
+
+**New direct-to-storage flow** (primary, recommended for large files). Gemini custom MCP + Colab execute Python `requests`; bytes go Colab <-> Tigris/S3 directly, never through Render/Worker/DB.
+
+**Step 1 — init (MCP small JSON):**
+
+```http
+POST /api/v1/agent/uploads/init
+Content-Type: application/x-www-form-urlencoded
+
+filename=output.zip&content_type=application/octet-stream&expires_in=1h&size_bytes=4194304
+```
+
+Response (201):
+
+```json
+{
+  "token": "d02d6d27...",
+  "artifact_id": "d02d6d27...",
+  "upload": {
+    "provider": "s3",
+    "method": "PUT",
+    "url": "https://fly.storage.tigris.dev/agentmesh-artifacts-1796912168/1796914517998_d02d6d27502d43f0aaa82179e7f3910a1a939f8303ed6b85_output.zip?X-Amz-...",
+    "headers": {"Content-Type": "application/octet-stream"},
+    "expires_in_seconds": 3600
+  },
+  "download_url": "https://agentmesh-aoq.pages.dev/api/v1/agent/download/d02d6d27...",
+  "expires_at": "2026-12-10T15:55:17.998Z",
+  "max_bytes": 2147483648,
+  "note": "Upload bytes directly to upload.url via HTTP PUT from Google Colab. Do not use Gemini shell/curl. Then call complete endpoint."
+}
+```
+
+**Step 2 — upload (Colab direct PUT, NOT via Gemini/backend):**
+
+```python
+import requests, hashlib
+data = open("output.zip", "rb").read()
+put = requests.put(upload_url, data=data)   # direct to Tigris
+put.raise_for_status()
+```
+
+**Step 3 — complete (MCP):**
+
+```http
+POST /api/v1/agent/uploads/complete
+Content-Type: application/x-www-form-urlencoded
+
+token=d02d6d27...&size_bytes=4194304&sha256=2f...
+```
+
+Response (200):
+
+```json
+{
+  "ok": true,
+  "token": "d02d6d27...",
+  "artifact_id": "d02d6d27...",
+  "download_url": "https://agentmesh-aoq.pages.dev/api/v1/agent/download/d02d6d27...",
+  "filename": "output.zip",
+  "size_bytes": 4194304,
+  "sha256": "2f..."
+}
+```
+
+**Step 4 — download (Colab direct GET, NOT via Gemini):**
+
+```python
+dl = requests.get(download_url, headers={"User-Agent": "Mozilla/5.0"})
+out = dl.content   # bytes from Tigris, SHA256 verified
+```
+
+**Step 5 — MCP artifact tools (Colab-friendly)**
+
+| Tool | MCP call | Returns |
+|---|---|---|
+| `artifact_upload_init` | `tools/call {name: "artifact_upload_init", arguments:{filename, content_type, size_bytes, expires_in}}` | `{token, upload.url, download_url, expires_at}` |
+| `artifact_upload_complete` | `tools/call {name: "artifact_upload_complete", arguments:{token, size_bytes, sha256}}` | `{ok, token, download_url, filename, size_bytes, sha256}` |
+| `artifact_get_download_url` | `tools/call {name: "artifact_get_download_url", arguments:{token}}` | `{token, artifact_id, filename, content_type, size_bytes, sha256, download_url, direct}` |
+
+All three are available on `/Collab/MCP` (and universal `/MCP`). Gemini orchestrates small JSON; Colab does HTTP PUT/GET to presigned URLs.
+
+---
+
+### 3.9 Integration registry and tool discovery
+
+AgentMesh exposes a modular integration registry managed from the website. Provider credentials are stored encrypted server-side and never returned to MCP clients.
+
+```http
+GET /api/v1/integrations
+GET /api/v1/integrations/tools
+GET /api/v1/integrations/{key}
+```
+
+Use these endpoints to discover enabled integrations, status/health/configuration state (masked), and available tool metadata.
+
+### 3.10 Google Colab GPU MCP (server-side authorized)
+
+When the `colab_gpu` integration is enabled and configured in the website with server-side Colab/Google credentials, AgentMesh can proxy authorized tool calls to Google's official Colab MCP endpoint (`https://colaboratory.googleapis.com/mcp` by default).
+
+Endpoints:
+
+- `POST /api/v1/integrations/colab/tools/{tool_name}`
+- Convenience routes: `/start-runtime`, `/list-runtimes`, `/get-runtime`, `/check-gpu`, `/create-session`, `/execute-code`, `/get-execution`, `/install-packages`, `/upload-file`, `/download-file`, `/list-sessions`, `/delete-session`, `/stop-runtime`
+
+Request body:
+
+```json
+{ "arguments": { "...": "tool-specific" } }
+```
+
+Notes:
+
+- Actual runtime creation, GPU availability, and execution depend on Colab account/subscription, quota, and service capacity. AgentMesh does not simulate Colab GPUs.
+- If not configured/authorized, requests return a clear configuration/authorization error without exposing secrets.
+
+### 3.11 Universal API Bridge
+
+The `universal_api` integration lets AgentMesh execute configured external HTTP API requests with server-side credentials.
+
+- `GET /api/v1/integrations/universal-api/endpoints`
+- `POST /api/v1/integrations/universal-api/call`
+- `POST /api/v1/integrations/universal-api/health`
+
+Call body (example):
+
+```json
+{
+  "endpoint_name": "list_items",
+  "query": {"limit": 10},
+  "body": null
+}
+```
+
+Configuration is managed in the website (e.g. `base_url`, `headers`, `bearer_token`/`api_key`, and named `endpoints`). Requests are executed server-side; upstream credentials are not exposed to MCP clients.
+
+### 3.12 GitHub MCP
+
+When the `github_mcp` integration is enabled, AgentMesh resolves the active website GitHub connection and proxies authorized calls to GitHub's MCP service (default `https://api.githubcopilot.com/mcp/`). Legacy server-side integration config remains a fallback.
+
+- `POST /GitHub/MCP` — public JSON-RPC endpoint; no bearer token, gated by website toggles.
+- `POST /api/v1/integrations/github-mcp/tools/{tool_name}`
+- `POST /api/v1/integrations/github-mcp/call` with body `{ "tool": "tool_name", "arguments": { ... } }`
+
+The catalog covers all official GitHub MCP tools plus AgentMesh REST-backed tools for releases, release assets, Actions artifacts, repository archives and GitHub Packages. Website controls can set `X-MCP-Toolsets`, `X-MCP-Tools`, `X-MCP-Exclude-Tools`, read-only, lockdown, insiders and features headers. Package tools require a classic PAT with `read:packages`. See `docs/GITHUB_CONTROL_REFERENCE.md` for the full inventory and scope guidance.
+
+### 3.13 Universal Package Downloader
+
+A modular feature (integration key `package_downloader`) that installs OS and language packages in **online or fully offline** sandboxes. It uses the existing bridge for detection, chunked file transfer and installation; it does not run a second MCP server and the sandbox never needs internet access when an MCP download service is configured.
+
+Supported package managers: **APT** (Ubuntu/Debian and derivatives, highest priority), **RPM** (Fedora/RHEL/Rocky/AlmaLinux), **APK** (Alpine), **pip/uv**, **npm/pnpm**, and **Cargo**. The manager is auto-detected from `/etc/os-release` and `uname -m`; an explicit `target` (`os`, `distro?`, `codename?`, `arch`, `manager?`) can be supplied when a sandbox cannot be queried.
+
+**Workflow**
+
+1. `resolve_dependencies` — dry-run resolution (MCP service, sandbox dry-run, or request-only when no sandbox/service exists).
+2. `download_package` — fetches artifacts on the control plane, writes `manifest.json` + per-artifact SHA-256 sums into a `tar.gz` bundle, stores it in a private 0700 directory, and pushes it to the sandbox in base64 chunks through `fs/write`.
+3. The response includes a **one-time `approval_token`** and a `plan_id`. Show the plan to a human before continuing.
+4. `install_package` — re-verifies checksums, reassembles and extracts the bundle in the sandbox, verifies its SHA-256 there, then runs the manager's **offline-only** install command. Privileged commands use `sudo` when available.
+5. `get_package_status` — read-only check of installed state and plan status.
+6. `DELETE /api/v1/packages/plans/{plan_id}` — cleanup (or set `cleanup_after_install: true` on install).
+
+Configuration on the `package_downloader` integration (MCP Connections dashboard):
+
+| Config key | Purpose |
+|---|---|
+| `service_endpoint` | HTTPS URL of the internet-connected MCP download service (JSON-RPC `tools/call`). This value wins over any other configured endpoint for download-service calls. |
+| `download_tool` | Service tool for artifact retrieval (default `download_package`). |
+| `access_token` / `api_key` | Server-side credential for the download service. |
+| `allowed_tools` / `denied_tools` | Tool allow/deny lists, enforced by the shared MCP gateway. |
+| `allowed_repositories` | URL prefixes permitted for direct downloads; defaults to public Debian/Ubuntu/Fedora/Alpine/PyPI/npm/crates.io roots. |
+| `require_approval` | Default `true`. Explicitly set `false` only for trusted automation. |
+| `max_bundle_bytes` | Maximum bundle size in bytes (default 268435456). |
+| `service_timeout_seconds` | Download-service timeout (default 120). |
+
+For offline sandboxes, configure `service_endpoint` and keep `offline: true` (the default). Without a service, only language registries can be used and only with `offline: false`. Native OS packages always require the MCP download service.
+
+```bash
+# 1) Resolve dependencies against the detected Ubuntu/Debian target
+curl -s -X POST "$SC_BASE/api/v1/packages/resolve-dependencies" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","packages":[{"name":"nginx","version":"1.24.0"}]}'
+
+# 2) Download + transfer a verified offline bundle
+curl -s -X POST "$SC_BASE/api/v1/packages/download" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","packages":[{"name":"nginx","version":"1.24.0"}],"offline":true'
+# -> {"plan_id":"...","approval_token":"...","bundle":{"sha256":"..."}, ...}
+
+# 3) Install only after explicit approval
+curl -s -X POST "$SC_BASE/api/v1/packages/install" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","plan_id":"PLAN_ID","approval_token":"APPROVAL_TOKEN","verify_checksums":true}'
+
+# 4) Inspect state
+curl -s -X POST "$SC_BASE/api/v1/packages/status" \
+  -H "Authorization: Bearer $SC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sandbox_id":"PROFILE_ID","package":"nginx","plan_id":"PLAN_ID"}'
+```
+
+Errors are stable: `incompatible_package_manager` (422), `download_service_not_configured` (409), `package_approval_required` (403), `package_bundle_error` (500), `package_install_failed` (502), and `package_already_installed` (409).
+
+### 3.14 Friendly MCP endpoints (no bearer token)
+
+AgentMesh offers two public JSON-RPC 2.0 shapes. Neither requires an AgentMesh bearer token — access is controlled by the integration on/off switch, the active provider connection, and per-tool toggles in the website (Connections). Turning an integration off there immediately returns a JSON-RPC `-32001` error; disabling one tool returns `-32003`. Human dashboard login is unaffected.
+
+**Dedicated endpoints** expose one integration each:
+
+| Path | Integration key | Requires server-side credentials |
+|---|---|---|
+| `/Collab/MCP` | `colab_gpu` | Yes |
+| `/Sandbox/MCP` | `codesandbox_compute` | No (toggle only) |
+| `/Package/MCP` | `package_downloader` | No (toggle only) |
+| `/GitHub/MCP` | `github_mcp` | Yes |
+| `/Drive/MCP` | `google_drive` | Yes |
+| `/UniversalAPI/MCP` | `universal_api` | Yes |
+
+**All-in-one endpoint**: `POST /MCP` (alias `/UniversalMCP`) exposes every tool from every enabled integration through a single URL. Each `tools/call` is routed to its owning integration and checked against that integration's toggle before execution. `tools/list` only returns tools whose integration is currently enabled, so the tool list is an exact reflection of website toggle state. `GET /MCP` reports each integration's `enabled` and `configured` flags plus its dedicated path.
+
+Supported methods on all paths: `initialize`, `tools/list`, `tools/call`. A `GET` on any path returns a usage document.
+
+```bash
+BASE="https://agentmesh-aoq.pages.dev"
+
+# Discover available tools for an integration
+curl -s -X POST "$BASE/Collab/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+
+# Run a command — no Authorization header required
+curl -s -X POST "$BASE/Sandbox/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":2,
+       "params":{"name":"sandbox_run","arguments":{"sandbox_id":"PROFILE_ID","command":"uname -a"}}}'
+
+# Call a Colab tool (requires the Colab connection enabled + authorized on the website)
+curl -s -X POST "$BASE/Collab/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":3,
+       "params":{"name":"colab_check_gpu","arguments":{}}}'
+
+# Call a Drive tool (requires the Google connection with Drive scopes + Drive toggle on)
+curl -s -X POST "$BASE/Drive/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":7,
+       "params":{"name":"drive_search_files","arguments":{"query":"title contains '\''Report'\''"}}}'
+
+# Call a package tool (requires the Package Downloader toggle on)
+curl -s -X POST "$BASE/Package/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":4,
+       "params":{"name":"resolve_dependencies",
+                  "arguments":{"target":{"os":"ubuntu","arch":"amd64"},"packages":[{"name":"curl"}]}}}'
+
+# All-in-one: list only the tools whose integrations are enabled on the website
+curl -s -X POST "$BASE/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":5}'
+
+# All-in-one: the same call is routed to its owning integration and toggle
+curl -s -X POST "$BASE/MCP" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","method":"tools/call","id":6,
+       "params":{"name":"sandbox_list","arguments":{}}}'
+
+# Inspect toggle/configuration state and the dedicated path for each integration
+curl -s "$BASE/MCP"
+```
+
+Successful `tools/call` responses use MCP content blocks and also include `structuredContent` when the tool result is an object:
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{...}"}],"structuredContent":{...}}}
+```
+
+JSON-RPC error codes: `-32600` invalid request, `-32601` method/tool not found, `-32602` invalid params, `-32603` internal error, `-32600` invalid request, `-32601` method/tool not found, `-32602` invalid params, `-32603` internal error, `-32000` application error (details in `error.data.code`), `-32001` integration disabled, `-32002` integration enabled but not authorized, `-32003` tool disabled in website tool-access controls.
+
+### 3.15 Website owner accounts and provider connections
+
+AgentMesh is a personal, single-owner website. The first visit to `/signup` creates the owner account; sign-up then closes and `/login` handles later sessions. Legacy `DASHBOARD_USERNAME` / `DASHBOARD_PASSWORD` HTTP Basic still works as a fallback, but is no longer required in production.
+
+All provider credentials are managed in the website, not in `.env`:
+
+1. Open **Connections** (`/connections`) and add a Google **Web application** OAuth client ID, secret, and redirect URI. The secret is Fernet-encrypted in the database. Leave the secret field blank on later saves to keep the stored value.
+2. Enable the Colab API in Google Cloud and add the displayed redirect URI to the OAuth client. For Drive, also enable the Google Drive API and Drive MCP API, add the `drive.readonly` and `drive.file` scopes to the consent screen, and enable the OAuth client for AI-powered agents. Click **Connect Google account** once per Google account. Google authorization-code responses are verified with a short-lived session `state`; access and refresh tokens are encrypted at rest and refreshed automatically. One Google connection backs both the Colab and Drive bridges for that project.
+3. Add one or more GitHub personal access tokens in the same page. Their `/user` identity is looked up when possible; the token is encrypted at rest.
+4. Use **Make active** to choose which Colab or GitHub account the friendly MCP endpoints use. Only one connection per provider is active; inactive connections remain available as standby accounts.
+5. Use **MCP tool access** to enable or disable every registered tool. Toggles apply to both the dedicated and all-in-one MCP paths and to the authenticated `/api/v1/*` tool routes. A disabled tool returns JSON-RPC `-32003` (or HTTP 403 on REST routes).
+
+Legacy integration-config credentials still work as a fallback when no active website connection exists, so existing deployments keep working after the upgrade.
+
+### 3.16 Google Drive MCP (server-side authorized)
+
+When the `google_drive` integration is enabled, AgentMesh resolves the project's active website Google connection (the same credential as Colab) and proxies authorized calls to Google's official Drive MCP API (default `https://drivemcp.googleapis.com/mcp/v1`, Developer Preview). Legacy server-side integration config remains a fallback.
+
+- `POST /Drive/MCP` — public JSON-RPC endpoint; no bearer token, gated by website toggles.
+- `POST /{project_id}/Drive/MCP` — the same endpoint for a non-default project.
+- `POST /api/v1/integrations/google-drive/tools/{tool_name}`
+- `POST /api/v1/integrations/google-drive/call` with body `{ "tool": "drive_search_files", "arguments": { ... } }`
+
+Tools (website names map 1:1 to the official upstream tools): `drive_search_files`, `drive_list_recent_files`, `drive_get_file_metadata`, `drive_get_file_permissions`, `drive_read_file_content`, `drive_download_file_content`, `drive_create_file`, `drive_copy_file`.
+
+Requirements on the Google Cloud side: Drive API (`drive.googleapis.com`) and Drive MCP API (`drivemcp.googleapis.com`) enabled, OAuth consent screen scopes `https://www.googleapis.com/auth/drive.readonly` and `https://www.googleapis.com/auth/drive.file`, and an agent-enabled OAuth client. Connecting with the Drive scopes granted auto-enables the Drive bridge; the owner can still disable it or individual tools in Connections.
+
+---
+
+### 3.17 AgentMesh artifact management (storage cleanup)
+
+To prevent storage from filling up, Gemini/agents can list, check stats, and delete artifacts.
+
+**List artifacts:**
+
+```http
+GET /api/v1/agent/files?limit=50
+```
+
+Response includes token, filename, size_bytes, content_type, expires_at, created_at, expired flag.
+
+**Storage stats:**
+
+```http
+POST /api/v1/agent/artifact_storage_stats
+```
+
+```json
+{
+  "count": 23,
+  "total_bytes": 10485760,
+  "expired_count": 5,
+  "expired_bytes": 2097152,
+  "truncated": false
+}
+```
+
+**List artifacts with cleanup info:**
+
+```http
+POST /api/v1/agent/artifact_list
+```
+
+```json
+{
+  "count": 23,
+  "truncated": false,
+  "artifacts": [
+    {
+      "token": "d02d6d27...",
+      "filename": "output.zip",
+      "size_bytes": 4194304,
+      "content_type": "application/octet-stream",
+      "expires_at": "2026-12-17T09:30:00Z",
+      "created_at": "2026-12-10T09:30:00Z",
+      "expired": false
+    }
+  ]
+}
+```
+
+**Delete artifact:**
+
+```http
+POST /api/v1/agent/artifact_delete
+```
+
+```json
+{
+  "token": "d02d6d27..."
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "token": "d02d6d27...",
+  "filename": "output.zip",
+  "size_bytes": 4194304
+}
+```
+
+**Cleanup expired artifacts (dry-run):**
+
+```http
+POST /api/v1/agent/artifact_cleanup_expired
+```
+
+```json
+{
+  "dry_run": true,
+  "scanned": 200,
+  "would_delete_count": 5,
+  "would_delete": [
+    {"token": "d02d6d27...", "filename": "output.zip", "size_bytes": 4194304, "expires_at": "2026-05-01T09:30:00Z"}
+  ]
+}
+```
+
+**Full cleanup (not dry-run):**
+
+```http
+POST /api/v1/agent/artifact_cleanup_expired
+```
+
+```json
+{
+  "ok": true,
+  "scanned": 200,
+  "deleted_count": 5,
+  "deleted": [
+    {"token": "d02d6d27...", "filename": "output.zip", "size_bytes": 4194304}
+  ]
+}
+```
+
+**Update artifact expiry:**
+
+```http
+POST /api/v1/agent/artifact_update_expiry
+```
+
+```json
+{
+  "token": "d02d6d27...",
+  "expires_in": "30d"
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "token": "d02d6d27...",
+  "filename": "output.zip",
+  "expires_at": "2026-12-10T09:30:00Z"
+}
+```
 
 ### 3.9 Integration registry and tool discovery
 
