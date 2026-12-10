@@ -1181,17 +1181,21 @@ def _stdout_of(response: Any) -> str:
         raw = payload.get("raw")
         if isinstance(raw, str) and raw.strip():
             # execute_code streams progress notifications (which may carry
-            # the printed output) followed by the final result object.
-            for obj in reversed(_stream_objects(raw)):
+            # the printed output, chunked across messages for large prints)
+            # followed by the final result object. Reassemble in order.
+            parts: list[str] = []
+            for obj in _stream_objects(raw):
                 if not isinstance(obj, dict):
                     continue
                 inner = _tool_payload(obj)
                 if isinstance(inner, dict) and isinstance(inner.get("stdout"), str) and inner["stdout"]:
-                    return inner["stdout"]
+                    parts.append(inner["stdout"])
+                    continue
                 params = obj.get("params")
                 message = params.get("message") if isinstance(params, dict) else None
-                if isinstance(message, str) and "AGENTMESH_RESULT=" in message:
-                    return message
+                if isinstance(message, str) and message:
+                    parts.append(message)
+            return "".join(parts)
     return ""
 
 

@@ -64,7 +64,9 @@ async function presignV4(env, method, key, expiresIn = 3600, extraQuery = {}) {
   qp.set('X-Amz-SignedHeaders', 'host');
   for (const [k, v] of Object.entries(extraQuery || {})) qp.set(k, String(v));
   // sort
-  const sorted = Array.from(qp.entries()).sort((a,b)=> a[0]===b[0]? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0]));
+  // Byte-order sort (S3 canonical query); localeCompare would mis-order
+  // mixed-case keys such as partNumber vs X-Amz-* and break signatures.
+  const sorted = Array.from(qp.entries()).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   const canonicalQuery = sorted.map(([k,v]) => `${uriEncode(k)}=${uriEncode(v)}`).join('&');
 
   const canonicalHeaders = `host:${host}\n`;
