@@ -715,6 +715,7 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "executionId": _s("Optional execution id for resuming a previous run."),
                 "runtime": _s("Runtime resource name; mutually exclusive with 'session'."),
                 "session": _s("Session resource name; mutually exclusive with 'runtime'."),
+                "timeout_seconds": _i("Optional server-side timeout in seconds for long-running executions."),
             },
             ("code",),
             description="Execute Python code in a runtime or session.",
@@ -748,16 +749,28 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
                 "format": _s("Content format.", enum=("text", "base64"), default="text"),
             },
             ("path", "name"),
-            description="Upload a text or base64 file to a runtime.",
+            description="Upload a text or base64 file to a runtime. For large files, upload to AgentMesh dropzone first and use colab_upload_file_from_agent_file.",
+        ),
+        "colab_upload_file_from_agent_file": _obj(
+            {
+                "path": _s("Destination path inside the runtime (content/...)."),
+                "name": _s("Runtime resource name."),
+                "file_token": _s("AgentMesh dropzone file token previously returned by /api/v1/agent/upload."),
+                "max_bytes": _i("Maximum bytes to transfer in a single request (default 5242880).", default=5242880),
+            },
+            ("path", "name", "file_token"),
+            description="Upload an existing AgentMesh dropzone file into a Colab runtime. Avoids embedding large file content in MCP tool arguments.",
         ),
         "colab_download_file": _obj(
             {
                 "path": _s("Path of the file in the runtime."),
                 "name": _s("Runtime resource name."),
-                "encoding": _s("Output encoding.", enum=("text", "base64"), default="text"),
+                "encoding": _s("Output encoding for small inline responses.", enum=("text", "base64"), default="text"),
+                "save_to_dropzone": _b("Store the downloaded file in AgentMesh dropzone and return a download URL instead of inline content.", default=False),
+                "expires_in": _s("Dropzone retention when save_to_dropzone is true.", enum=("1d", "7d", "30d", "never"), default="7d"),
             },
             ("path", "name"),
-            description="Download a file from a runtime as text or base64.",
+            description="Download a file from a Colab runtime. Large files are automatically saved to AgentMesh dropzone and returned as a download URL.",
         ),
         "colab_list_sessions": _obj(
             {"parent": _s("Parent runtime, e.g. runtimes/{id}.")},
@@ -780,6 +793,68 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
             description="Stop and delete a runtime.",
         ),
         "colab_get_subscription": _obj({}, description="Check the connected Colab subscription tier."),
+        "colab_run_parallel": _obj(
+            {
+                "tasks": _a(
+                    {
+                        "type": "object",
+                        "properties": {
+                            "name": _s("Task display name."),
+                            "code": _s("Python source to execute."),
+                            "script": _s("Python source to execute (alias of code)."),
+                            "file_token": _s("AgentMesh dropzone file token whose text is executed."),
+                            "session": _s("Session resource name to run the task in."),
+                            "runtime": _s("Runtime resource name to run the task in."),
+                            "target": _s("Alternative target (session or runtime resource name)."),
+                            "timeout": _i("Per-task timeout in seconds; omit for no timeout."),
+                        },
+                    },
+                    "Independent tasks to execute in parallel.",
+                    min_items=1,
+                ),
+                "runtime": _s("Default runtime/session target for tasks."),
+                "max_concurrency": _i("Maximum number of tasks running at once.", default=4),
+                "timeout": _i("Default per-task timeout in seconds; omit for no timeout."),
+            },
+            ("tasks",),
+            description="Run independent code tasks in parallel.",
+        ),
+        "colab_execute_script": _obj(
+            {
+                "code": _s("Python source to execute."),
+                "script": _s("Python source to execute (alias of code)."),
+                "file_token": _s("AgentMesh dropzone file token whose text is executed."),
+                "url": _s("http(s) URL to download and execute."),
+                "path": _s("Optional runtime path to store the script in (content/...)."),
+                "session": _s("Session resource name to run the script in."),
+                "runtime": _s("Runtime resource name to run the script in."),
+                "target": _s("Alternative target (session or runtime resource name)."),
+            },
+            description="Resolve a script from inline code, an AgentMesh file or a URL and execute it on a runtime.",
+        ),
+        "colab_download_file_to_dropzone": _obj(
+            {
+                "path": _s("Path of the file in the runtime."),
+                "name": _s("Runtime resource name."),
+                "expires_in": _s(
+                    "Dropzone retention.",
+                    enum=("1d", "7d", "30d", "never"),
+                    default="7d",
+                ),
+            },
+            ("path", "name"),
+            description="Download a runtime file and force it into AgentMesh dropzone; returns a download URL.",
+        ),
+        "colab_upload_file_from_url": _obj(
+            {
+                "url": _s("http(s) URL to download."),
+                "path": _s("Destination path inside the runtime (content/...)."),
+                "name": _s("Runtime resource name."),
+                "max_bytes": _i("Maximum inline bytes before routing through dropzone (default 5242880).", default=5242880),
+            },
+            ("url", "path", "name"),
+            description="Download a file from a URL and upload it to a runtime path; large files go through AgentMesh dropzone.",
+        ),
     },
     "universal_api": {
         "api_call": _obj(

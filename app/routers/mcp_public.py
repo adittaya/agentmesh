@@ -31,6 +31,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.exceptions import AppError
 from app.features.packages import service as package_service
@@ -208,7 +209,16 @@ async def _colab_tool(
     name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, integration: Integration
 ) -> Any:
     try:
-        result = await call_colab_tool(integration, name, args)
+        try:
+            result = await call_colab_tool(
+                integration,
+                name,
+                args,
+                db=db,
+                request_base_url=settings.public_base_url or "",
+            )
+        except TypeError:
+            result = await call_colab_tool(integration, name, args)
     except Exception as exc:
         await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
         raise
@@ -306,12 +316,23 @@ COLAB_TOOL_NAMES = {
     "colab_get_execution": _colab_tool,
     "colab_install_packages": _colab_tool,
     "colab_upload_file": _colab_tool,
+    "colab_upload_file_from_agent_file": _colab_tool,
     "colab_download_file": _colab_tool,
     "colab_list_sessions": _colab_tool,
     "colab_delete_session": _colab_tool,
     "colab_stop_runtime": _colab_tool,
     "colab_delete_runtime": _colab_tool,
     "colab_get_subscription": _colab_tool,
+    "colab_run_parallel": _colab_tool,
+    "colab_execute_script": _colab_tool,
+    "colab_download_file_to_dropzone": _colab_tool,
+    "colab_upload_file_from_url": _colab_tool,
+    # Short aliases for the advanced Colab tools.
+    "run_parallel": _colab_tool,
+    "execute_script": _colab_tool,
+    "parallel": _colab_tool,
+    "download_file_to_dropzone": _colab_tool,
+    "upload_file_from_url": _colab_tool,
     # Native Colab MCP names can also be called directly. They share the same
     # website permission rows as the legacy aliases below.
     "create_runtime": _colab_tool,
@@ -405,6 +426,15 @@ TOOL_ALIASES: dict[str, dict[str, str]] = {
         "execute_code": "colab_execute_code",
         "get_subscription": "colab_get_subscription",
         "list_runtime_specs": "colab_check_gpu",
+        "run_parallel": "colab_run_parallel",
+        "execute_script": "colab_execute_script",
+        "parallel": "colab_run_parallel",
+        "colab_run_parallel": "colab_run_parallel",
+        "colab_execute_script": "colab_execute_script",
+        "colab_download_file_to_dropzone": "colab_download_file_to_dropzone",
+        "colab_upload_file_from_url": "colab_upload_file_from_url",
+        "download_file_to_dropzone": "colab_download_file_to_dropzone",
+        "upload_file_from_url": "colab_upload_file_from_url",
     },
     "codesandbox_compute": {
         "list_sandboxes": "sandbox_list",

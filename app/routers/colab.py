@@ -37,11 +37,16 @@ COLAB_TOOLS = {
     "colab_get_execution",
     "colab_install_packages",
     "colab_upload_file",
+    "colab_upload_file_from_agent_file",
     "colab_download_file",
     "colab_list_sessions",
     "colab_delete_session",
     "colab_stop_runtime",
     "colab_get_subscription",
+    "colab_run_parallel",
+    "colab_execute_script",
+    "colab_download_file_to_dropzone",
+    "colab_upload_file_from_url",
 }
 
 
@@ -52,7 +57,7 @@ async def _run_tool(db: AsyncSession, tool_name: str, arguments: dict[str, Any])
     if not await is_tool_enabled(db, "colab_gpu", tool_name):
         raise HTTPException(status_code=403, detail=f"Colab tool '{tool_name}' is disabled in MCP Connections.")
     try:
-        result = await call_colab_tool(integration, tool_name, arguments)
+        result = await call_colab_tool(integration, tool_name, arguments, db=db)
     except Exception as exc:
         from app.services.integrations import record_integration_result
         await record_integration_result(db, "colab_gpu", ok=False, message=str(exc))
@@ -125,3 +130,19 @@ async def colab_stop_runtime(body: ToolCallRequest, db: DbDep) -> dict[str, Any]
 @router.post("/get-subscription")
 async def colab_get_subscription(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
     return await _run_tool(db, "colab_get_subscription", body.arguments)
+
+@router.post("/run-parallel")
+async def colab_run_parallel(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_run_parallel", body.arguments)
+
+@router.post("/execute-script")
+async def colab_execute_script(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_execute_script", body.arguments)
+
+@router.post("/download-file-to-dropzone")
+async def colab_download_file_to_dropzone(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_download_file_to_dropzone", body.arguments)
+
+@router.post("/upload-file-from-url")
+async def colab_upload_file_from_url(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
+    return await _run_tool(db, "colab_upload_file_from_url", body.arguments)

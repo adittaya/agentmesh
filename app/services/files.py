@@ -385,6 +385,36 @@ async def write_upload_stream(file_obj: Any, destination: Path, max_bytes: int) 
     return size, hasher.hexdigest()
 
 
+async def store_file_path(
+    source_path: Path,
+    stored_name: str,
+    content_type: str,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[int, str]:
+    """Store an existing local temp file in the configured backend."""
+    import hashlib
+
+    size = source_path.stat().st_size
+    if max_bytes is not None and size > max_bytes:
+        raise ValueError(f"Upload exceeds the {max_bytes} byte limit.")
+    hasher = hashlib.sha256()
+    async with aiofiles.open(source_path, "rb") as handle:
+        while True:
+            chunk = await handle.read(_CHUNK_SIZE)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    sha256 = hasher.hexdigest()
+    if settings.supabase_storage_enabled:
+        await _upload_to_supabase(source_path, stored_name, content_type)
+        await asyncio.to_thread(source_path.unlink, missing_ok=True)
+    else:
+        destination = storage_path(stored_name)
+        await asyncio.to_thread(os.replace, source_path, destination)
+    return size, sha256
+
+
 async def store_upload_stream(
     file_obj: Any,
     stored_name: str,

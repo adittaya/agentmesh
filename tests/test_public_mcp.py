@@ -163,6 +163,27 @@ def test_tools_list_uses_catalog(client: TestClient) -> None:
     assert {"sandbox_list", "sandbox_run", "sandbox_fs_write"} <= names
 
 
+def test_colab_advanced_tools_are_advertised(client: TestClient) -> None:
+    project_id = client.portal.call(_create_project, "Project A", "project-a")
+    client.portal.call(_enable_colab, DEFAULT_PROJECT_ID, "default-token")
+    client.portal.call(_enable_colab, project_id, "project-a-token")
+
+    response = client.post("/Collab/MCP", json={"jsonrpc": "2.0", "method": "tools/list", "id": 5})
+    data = response.json()
+    names = {item["name"] for item in data["result"]["tools"]}
+    for name in (
+        "colab_run_parallel",
+        "colab_execute_script",
+        "colab_download_file_to_dropzone",
+        "colab_upload_file_from_url",
+    ):
+        assert name in names, name
+    schema = next(item for item in data["result"]["tools"] if item["name"] == "colab_run_parallel")
+    assert schema["inputSchema"]["type"] == "object"
+    assert "properties" in schema["inputSchema"] and schema["inputSchema"]["properties"]
+    assert "tasks" in schema["inputSchema"]["properties"]
+
+
 def test_initialize_returns_server_info(client: TestClient) -> None:
     response = client.post("/Sandbox/MCP", json={"jsonrpc": "2.0", "method": "initialize", "id": 3})
     assert response.json()["result"]["capabilities"] == {"tools": {}}
@@ -265,12 +286,17 @@ def test_colab_tool_through_public_endpoint(
             "colab_get_execution",
             "colab_install_packages",
             "colab_upload_file",
+            "colab_upload_file_from_agent_file",
             "colab_download_file",
             "colab_list_sessions",
             "colab_delete_session",
             "colab_stop_runtime",
             "colab_delete_runtime",
             "colab_get_subscription",
+            "colab_run_parallel",
+            "colab_execute_script",
+            "colab_download_file_to_dropzone",
+            "colab_upload_file_from_url",
         }
     ),
 )

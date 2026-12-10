@@ -14,6 +14,7 @@ from app.models import Integration
 from app.security import encrypt_secret
 from app.services.accounts import set_tool_permission
 from app.services.colab import (
+    ADVANCED_TOOLS,
     CANONICAL_TOOLS,
     LEGACY_TOOLS,
     SUPPORTED_TOOLS,
@@ -95,6 +96,7 @@ async def test_all_documented_tools_are_dispatchable() -> None:
     assert set(LEGACY_TOOLS).issubset(SUPPORTED_TOOLS)
     assert "colab_upload_file" in SUPPORTED_TOOLS
     assert "colab_download_file" in SUPPORTED_TOOLS
+    assert set(ADVANCED_TOOLS).issubset(SUPPORTED_TOOLS)
 
 
 class _FakeResponse:

@@ -126,7 +126,7 @@ POST {base_url}/api/v1/integrations/colab/{{operation}}
 Headers: {{ {json_headers} }}
 Body:
 {{"arguments": {{}}}}
-- Operations/tools include: `colab_start_runtime`, `colab_list_runtimes`, `colab_get_runtime`, `colab_check_gpu`, `colab_create_session`, `colab_execute_code`, `colab_get_execution`, `colab_install_packages`, `colab_upload_file`, `colab_download_file`, `colab_list_sessions`, `colab_delete_session`, `colab_stop_runtime`.
+- Operations/tools include: `colab_start_runtime`, `colab_list_runtimes`, `colab_get_runtime`, `colab_check_gpu`, `colab_create_session`, `colab_execute_code`, `colab_get_execution`, `colab_install_packages`, `colab_upload_file`, `colab_upload_file_from_agent_file`, `colab_download_file`, `colab_run_parallel`, `colab_execute_script`, `colab_download_file_to_dropzone`, `colab_upload_file_from_url`, `colab_list_sessions`, `colab_delete_session`, `colab_stop_runtime`.
 - Requires server-side Colab/Google authorization configured in the website. GPU availability depends on Colab account/subscription, quota, and capacity.
 
 ### 12) Universal API Bridge (configured integration)

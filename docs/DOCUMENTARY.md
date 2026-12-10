@@ -271,7 +271,7 @@ Session behavior:
 | Key | Name | Tools | Notes |
 |---|---|---|---|
 | `codesandbox_compute` | CodeSandbox Compute | 9 | Sandbox + orchestration |
-| `colab_gpu` | Google Colab GPU MCP | 14 | Requires active Google connection |
+| `colab_gpu` | Google Colab GPU MCP | 19 | Requires active Google connection; advanced parallel/script/URL/dropzone tools included |
 | `universal_api` | Universal API Bridge | 3 (6 aliases) | Configured outbound endpoints |
 | `github_mcp` | GitHub MCP | 117 controls | Official MCP + REST-backed |
 | `package_downloader` | Universal Package Downloader | 4 | Approval-gated installs |
