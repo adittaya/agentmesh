@@ -1585,7 +1585,7 @@ async def _system_info(integration: Integration, arguments: dict[str, Any]) -> d
         "_out = {'python': platform.python_version(), 'executable': sys.executable, "
         "'cpu_count': os.cpu_count(), "
         "'disk': _disk, "
-        "'memory_kb': _mem, 'packages': _pkgs[:100], 'package_count': len(_pkgs)}\n"
+        "'memory_kb': _mem, 'packages': _pkgs[:500], 'package_count': len(_pkgs)}\n"
     )
     return await _exec_snippet(integration, arguments, _snippet(body))
 
