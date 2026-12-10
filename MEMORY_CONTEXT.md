@@ -7,7 +7,7 @@ AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini cu
 - Live: `https://agentmesh-aoq.pages.dev` (Cloudflare Pages front door) -> Cloudflare Worker edge + Render FastAPI backend (fallback)
 - Branch status: latest `main` (`25a51c8`) pushed; live deploy in progress/env being set.
 
-## Current architecture (as of 2026-12-12)
+## Current architecture (as of 2026-12-10)
 
 ### Frontend / Edge
 - **Cloudflare Pages** (`agentmesh-aoq.pages.dev`) serves the Worker edge proxy + UI.
@@ -20,7 +20,7 @@ AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini cu
 
 ### DB
 - **Supabase Postgres** in prod (`DATABASE_URL`) for legacy routes and app metadata.
-- **Cloudflare D1** `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) used by Worker edge for artifact metadata. Tigris S3-compatible is the active storage.
+- **Cloudflare D1** `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) now carries the full Phase 3 schema (`worker/migrations/0001_init.sql`, `0002_agent_files.sql`) and is bound to **both** the Worker and the Pages project (`agentmesh`) as `DB`. Artifact metadata is dual-written to D1 + Tigris `__agentmesh_meta/`. Tigris S3-compatible is the active storage.
 
 ### Auth
 - Custom owner session cookie + CSRF on backend; Google OAuth credentials stored encrypted for provider connections (Colab/GitHub/Drive). Not Supabase Auth.
@@ -101,16 +101,25 @@ This removes Render bandwidth limits, Supabase free caps (50MB/1GB/5GB), and Wor
 
 ## Verification (as of this session)
 - `python3 -m py_compile` passed on changed Python files.
-- pytest passed (55+ tests including presign/mock S3).
+- Full pytest suite passed: **269 tests**, including 19 new D1 migration tests.
+- Ruff passed on `app`, `tests` and `scripts`.
 - Live E2E 2 MiB upload/download via presigned Tigris URLs: `MCP_ARTIFACT_E2E_OK=True` (verified against `https://agentmesh-aoq.pages.dev`).
 - Cloudflare Worker/pages deployed and serving public artifact endpoints.
 - `finish_setup.sh` one-shot script added and committed for future reuse.
 - Cloudflare auth UA fix applied; `cf auth login` / `cf auth whoami` working.
 - Direct PUT/GET to/from Tigris verified with SHA256 match (2 MiB payload).
 
+### Phase 3 (D1) verification
+- Remote D1 migrations applied: `0001_init.sql`, `0002_agent_files.sql` (13 tables incl. `d1_migrations`).
+- Live `agent_files` columns: `token, project_id, original_name, stored_name, content_type, size_bytes, sha256, expires_at, created_at, id, download_count, last_downloaded_at`.
+- Pages project `agentmesh` redeployed with the `DB` D1 binding (secret env vars preserved).
+- Production MCP E2E after deploy: `MCP_ARTIFACT_E2E_OK=True`; the same token was then found in D1 with the right project/filename/size/sha256, confirming dual-write.
+- Re-run anytime: `make mcp-e2e` (or `python3 scripts/production_mcp_e2e.py`).
+
 ## Open issues / remaining
 - Render backend still handles legacy routes; full cutover to Worker planned in Phase 5.
-- D1 migration from Supabase Postgres not yet started (Phase 3).
+- D1 migration from Supabase Postgres: schema + migration tooling complete and applied; data copy from live Postgres still to run when cutover begins (`make d1-migrate`).
 - Better Auth + Google OAuth integration not yet started (Phase 4).
 - Frontend cutover (Phase 5) — move API base to Worker, keep Pages/UI working.
 - Render/Supabase cleanup after full verification (Phase 6).
+- Final E2E still to run: Gemini MCP -> Colab `execute_code` -> direct Tigris upload -> compact artifact ref download (needs the production Google/Colab connection).

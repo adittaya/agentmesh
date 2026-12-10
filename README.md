@@ -61,6 +61,21 @@ and `Location` headers even if the backend still generates an old URL. A
 50 MB upload and download through the Worker were verified with matching
 SHA-256; see [`docs/HOSTING.md`](docs/HOSTING.md).
 
+### D1 metadata (Phase 3)
+
+Artifact metadata is dual-written to Cloudflare D1 (`agentmesh-db`) and the
+Tigris `__agentmesh_meta/` object, and read D1-first with an S3 fallback. The
+schema and migration tooling live in [`worker/`](worker/README.md):
+
+```bash
+make d1-migrations          # apply worker/migrations/*.sql to remote D1
+make d1-export              # export Postgres metadata to build/d1-export.sql
+make d1-migrate             # export + apply to remote D1 (needs DATABASE_URL)
+```
+
+The Pages project `agentmesh` and the Worker both bind D1 as `DB`. Secrets are
+managed with `wrangler pages secret put` and are never committed.
+
 ## Permanent HTTPS on Render (free, no card)
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/adittaya/agentmesh)
@@ -309,9 +324,10 @@ The optional `expires_in` field accepts `1d`, `7d`, `30d`, or `never` (default: 
 ## Tests
 
 ```bash
-make test    # 106 pytest tests (temp SQLite + fake bridge)
+make test    # 269 pytest tests (temp SQLite + fake bridge)
 make lint    # Ruff
 make e2e     # real Node bridge in mock mode, 20 API checks
+make mcp-e2e # live production MCP artifact E2E (direct Tigris PUT/GET, SHA-256)
 make https   # real API on a public HTTPS URL (free Cloudflare quick tunnel)
 ```
 
@@ -374,8 +390,9 @@ bridge/
   src/config.js           Bridge env config
   src/errors.js           Error classification
 deploy/hosting/demo.js   Client-side shim for the static Firebase preview
-scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test
-tests/                    Pytest suite (106 tests)
+scripts/                  Dev start, cleanup, E2E smoke, static export, HTTPS tunnel, production test, Postgres->D1 migration, production MCP E2E
+tests/                    Pytest suite (269 tests)
+worker/                   Cloudflare Worker scaffold + D1 migrations + migration docs
 firebase.json             Firebase Hosting config (public: dist/)
 render.yaml               Render free Docker blueprint (single container)
 Dockerfile                FastAPI + Node bridge production image

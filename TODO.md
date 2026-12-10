@@ -26,12 +26,19 @@
 - [x] Route only MCP/artifact paths to Worker; keep existing UI on Render.
 - [x] Verify Gemini custom MCP compatibility.
 
-## Phase 3 - D1 migration
-- [ ] Design D1 schema for projects/connections/tool permissions/api keys/artifacts/tasks.
-- [ ] Migration script from Supabase Postgres -> D1.
-- [ ] Dual-read/write for artifacts metadata; cutover.
+## Phase 3 - D1 migration (complete, live)
+- [x] Design D1 schema for projects/connections/tool permissions/api keys/artifacts/tasks.
+  - `worker/migrations/0001_init.sql` (projects, users, oauth config, provider connections, tool permissions, integrations, sandbox profiles, task runs, api keys, package plans).
+  - `worker/migrations/0002_agent_files.sql` (artifact metadata; edge-compatible base + additive columns).
+- [x] Migration script from Supabase Postgres -> D1 (`scripts/migrate_supabase_to_d1.py`, dry-run/export/apply, idempotent upserts, `make d1-export` / `make d1-migrate`).
+- [x] Dual-read/write for artifacts metadata; cutover.
+  - D1-first read with S3 metadata fallback; upsert preserves D1-only columns.
+  - Applied both migrations to remote D1 `agentmesh-db`.
+  - Added the `DB` D1 binding to the Pages project and deployed it.
+  - Verified live: MCP upload writes the artifact row to D1 (token, project, size, sha256).
+- [x] Tests: `tests/test_d1_migration.py` (19 cases) + full suite green.
 
-## Phase 4 - Auth
+## Phase 4 - Auth (next)
 - [ ] Integrate Better Auth + Google OAuth in Worker.
 - [ ] Migrate owner/session model; preserve encrypted provider tokens.
 - [ ] Remove custom session auth after parity.
@@ -43,5 +50,12 @@
 
 ## Phase 6 - Cleanup / cutover
 - [ ] Remove Render/Supabase dependencies after verification.
-- [ ] Update docs/AGENT.md/env examples.
+- [x] Update docs (`README`, `AGENT.md`, `MEMORY_CONTEXT`) and env examples for the D1/edge flow.
 - [ ] Final E2E: Gemini MCP -> Colab execute -> direct Tigris upload -> compact artifact ref download.
+
+## Production verification (2026-12-10)
+- [x] Remote D1 `agentmesh-db` migrated with `0001_init.sql` + `0002_agent_files.sql`.
+- [x] Pages project `agentmesh` bound to D1 (`DB`) and redeployed.
+- [x] Live MCP artifact E2E: `initialize` -> `artifact_upload_init` -> direct PUT to Tigris -> `artifact_upload_complete` -> `artifact_get_download_url` -> direct GET; 2 MiB SHA-256 match (`MCP_ARTIFACT_E2E_OK=True`).
+- [x] D1 dual-write confirmed for the live artifact token (project, filename, size, sha256).
+- [ ] Remaining final E2E: Gemini -> Colab `execute_code` -> direct Tigris upload -> compact artifact ref download (relies on the production Google/Colab connection; Phases 4-6).

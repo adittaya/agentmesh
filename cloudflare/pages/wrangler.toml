@@ -1,0 +1,20 @@
+# Cloudflare Pages project configuration (Wrangler v4).
+#
+# The Pages project `agentmesh` serves `agentmesh-aoq.pages.dev` with
+# `_worker.js` in advanced mode. Adding a Pages config makes these bindings
+# explicit so the edge can dual-write artifact metadata to D1 (Phase 3).
+#
+# Secrets (BACKEND_ORIGIN, LEGACY_ORIGINS, S3_*) are managed separately with
+# `wrangler pages secret put` and are never stored here.
+#
+# Deploy with:
+#   cd cloudflare && npm install
+#   cd pages && npx wrangler@4 pages deploy --project-name agentmesh --branch main
+name = "agentmesh"
+pages_build_output_dir = "."
+compatibility_date = "2026-11-20"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agentmesh-db"
+database_id = "156e2193-0e09-4144-b9bc-663bd78426fc"

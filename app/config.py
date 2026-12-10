@@ -136,7 +136,7 @@ class Settings(BaseSettings):
         asyncpg dialect needs ``postgresql+asyncpg://...?ssl=require``.
         """
 
-        value = os.getenv("DATABASE_URL", "").strip()
+        value = (value or "").strip()
         if not value:
             return f"sqlite+aiosqlite:///{BASE_DIR / 'data' / 'sandbox_commander.db'}"
         if value.startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")):

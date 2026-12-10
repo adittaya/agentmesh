@@ -238,6 +238,9 @@ function metaKey(token) { return `__agentmesh_meta/${token}.json`; }
 
 async function putMeta(env, record) {
   // Store metadata as JSON object in S3 (no D1 required). Also best-effort D1.
+  // D1 is the primary read path for the edge; S3 metadata is the durable
+  // fallback. The upsert keeps columns the edge does not own (id, counters)
+  // intact instead of replacing the whole row.
   const body = JSON.stringify(record);
   const url = objectUrl(env, metaKey(record.token));
   const client = s3Client(env);
@@ -245,8 +248,18 @@ async function putMeta(env, record) {
   if (env.DB) {
     try {
       await ensureSchema(env);
-      await env.DB.prepare(`INSERT OR REPLACE INTO agent_files (token, project_id, original_name, stored_name, content_type, size_bytes, sha256, expires_at, created_at)
-        VALUES (?, 'default', ?, ?, ?, ?, ?, ?, ?)`).bind(record.token, record.original_name, record.stored_name, record.content_type, record.size_bytes||0, record.sha256||'', record.expires_at||null, record.created_at).run();
+      await env.DB.prepare(`INSERT INTO agent_files (token, project_id, original_name, stored_name, content_type, size_bytes, sha256, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(token) DO UPDATE SET
+          project_id = excluded.project_id,
+          original_name = excluded.original_name,
+          stored_name = excluded.stored_name,
+          content_type = excluded.content_type,
+          size_bytes = excluded.size_bytes,
+          sha256 = excluded.sha256,
+          expires_at = excluded.expires_at,
+          created_at = excluded.created_at`)
+        .bind(record.token, record.project_id || 'default', record.original_name, record.stored_name, record.content_type, record.size_bytes||0, record.sha256||'', record.expires_at||null, record.created_at).run();
     } catch (_) {}
   }
 }
