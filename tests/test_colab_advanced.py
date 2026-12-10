@@ -397,6 +397,28 @@ async def test_snippet_marker_from_progress_notification(monkeypatch: pytest.Mon
     assert result["total"] == 0 and result["path"] == "/content"
 
 
+async def test_snippet_result_fetched_via_files_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Large results bypass streamed stdout: the snippet writes _out to a
+    # result file in Colab and prints only its path; the handler fetches it.
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        code = str((args or {}).get("code") or "")
+        assert ".agentmesh-result-" in code and "json.dump(_out, _rf)" in code
+        return _marker_reply({"path": "/content/.agentmesh-result-deadbeef.json"})
+
+    async def fake_runtime_request(_integration: Any, _args: Any, method: str, path_suffix: str, **_: Any) -> Any:
+        assert method == "GET"
+        assert path_suffix == "/files/content/.agentmesh-result-deadbeef.json"
+        payload = {"path": "/content", "entries": [{"name": "a.txt"}], "total": 1}
+        return SimpleNamespace(status_code=200, content=json.dumps(payload).encode())
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    monkeypatch.setattr("app.services.colab._runtime_request", fake_runtime_request)
+    result = await call_colab_tool(
+        _integration(), "colab_list_files", {"session": "runtimes/r/sessions/s"}
+    )
+    assert result["total"] == 1 and result["entries"][0]["name"] == "a.txt"
+
+
 async def test_list_files_executes_snippet_and_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 

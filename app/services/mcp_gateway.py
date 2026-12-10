@@ -168,12 +168,33 @@ def _decode_mcp_response(response: httpx.Response) -> dict[str, Any]:
                 continue
             if isinstance(event, dict) and ("result" in event or "error" in event):
                 payload = event
-        return payload or {"raw": response.text[:4000]}
+        return payload or {"raw": response.text[:4_000_000]}
     try:
         data = response.json()
     except ValueError:
-        return {"raw": response.text[:4000]}
-    return data if isinstance(data, dict) else {"raw": str(data)[:4000]}
+        # Some upstreams (Colab execute_code) stream concatenated JSON
+        # objects (progress notifications + final result) as plain text.
+        # Decode the stream and keep the last result/error object instead
+        # of truncating the payload.
+        decoder = json.JSONDecoder()
+        text = response.text
+        payload = {}
+        index = 0
+        while index < len(text):
+            while index < len(text) and text[index] not in "{[":
+                index += 1
+            if index >= len(text):
+                break
+            try:
+                obj, end = decoder.raw_decode(text, index)
+            except ValueError:
+                index += 1
+                continue
+            if isinstance(obj, dict) and ("result" in obj or "error" in obj):
+                payload = obj
+            index = end
+        return payload or {"raw": text[:4_000_000]}
+    return data if isinstance(data, dict) else {"raw": str(data)[:4_000_000]}
 
 
 def _is_tool_allowed(integration: Integration, tool_name: str) -> bool:

@@ -16,6 +16,7 @@ import json
 import os
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -1124,7 +1125,10 @@ _MAX_CHUNK_BYTES = 4 * 1024 * 1024
 
 
 def _snippet(body: str) -> str:
-    return _FS_SNIPPET_HEADER + body + "\nprint('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+    # The result footer (file write + tiny path marker) is appended by
+    # _exec_snippet, which fetches the payload over the files API so large
+    # results are not constrained by streamed-stdout truncation.
+    return _FS_SNIPPET_HEADER + body
 
 
 def _normalize_colab_path(value: str) -> str:
@@ -1233,6 +1237,35 @@ def _stdout_of(response: Any) -> str:
     return ""
 
 
+async def _fetch_result_file(
+    integration: Integration,
+    arguments: dict[str, Any],
+    response: Any,
+    path: str,
+) -> dict[str, Any] | None:
+    """Fetch a snippet result JSON file from inside the Colab runtime."""
+
+    fetch_args = dict(arguments)
+    if not any(
+        fetch_args.get(key)
+        for key in ("name", "runtime", "runtime_name", "parent", "session")
+    ):
+        payload = _tool_payload(response) if isinstance(response, dict) else {}
+        session = payload.get("session") if isinstance(payload, dict) else None
+        if isinstance(session, str) and session:
+            fetch_args["name"] = session
+    resp = await _runtime_request(
+        integration, fetch_args, "GET", f"/files/{path.lstrip('/')}"
+    )
+    if resp.status_code >= 400:
+        return None
+    try:
+        parsed = json.loads(resp.content.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 async def _exec_snippet(
     integration: Integration,
     arguments: dict[str, Any],
@@ -1256,7 +1289,14 @@ async def _exec_snippet(
         )
         if target:
             call_args["session" if "/sessions/" in str(target) else "runtime"] = target
-    call_args["code"] = code
+    result_path = f"/content/.agentmesh-result-{uuid.uuid4().hex}.json"
+    wrapped_code = (
+        code
+        + f"\nwith open({result_path!r}, 'w') as _rf:\n"
+        + "    json.dump(_out, _rf)\n"
+        + f"print('AGENTMESH_RESULT=' + json.dumps({{'path': {result_path!r}}}))\n"
+    )
+    call_args["code"] = wrapped_code
     response: Any = None
     for attempt in range(2):
         try:
@@ -1272,7 +1312,19 @@ async def _exec_snippet(
             await asyncio.sleep(2)
     stdout = _stdout_of(response)
     parsed = _parse_marker(stdout)
-    if parsed is None:
+    result: dict[str, Any] | None = None
+    if (
+        isinstance(parsed, dict)
+        and isinstance(parsed.get("path"), str)
+        and parsed["path"].startswith("/content/.agentmesh-result-")
+    ):
+        try:
+            result = await _fetch_result_file(integration, arguments, response, parsed["path"])
+        except Exception:
+            result = None
+    if result is None:
+        result = parsed
+    if result is None:
         payload = _tool_payload(response) if isinstance(response, dict) else {}
         raise AppError(
             "Colab execution did not return a result marker.",
@@ -1283,11 +1335,11 @@ async def _exec_snippet(
                 "payload_preview": str(payload)[:800],
             },
         )
-    if parsed.get("error"):
+    if result.get("error"):
         raise AppError(
-            str(parsed["error"])[:500], status_code=400, code="colab_tool_error"
+            str(result["error"])[:500], status_code=400, code="colab_tool_error"
         )
-    return parsed
+    return result
 
 
 async def _list_files(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
