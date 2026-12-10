@@ -239,9 +239,12 @@ log "Checking live endpoints at ${LIVE_BASE_URL}"
 LIVE_BASE_URL="$LIVE_BASE_URL" python3 - <<'PY'
 import json, os, urllib.request, urllib.error
 base=os.environ.get('LIVE_BASE_URL','https://agentmesh-aoq.pages.dev').rstrip('/')
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
 def show(method, path, data=None, headers=None):
-    req=urllib.request.Request(base+path, data=data, method=method, headers=headers or {})
+    h={'User-Agent': UA}
+    if headers: h.update(headers)
+    req=urllib.request.Request(base+path, data=data, method=method, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             body=r.read().decode('utf-8', errors='replace')
@@ -268,11 +271,12 @@ if [ "$RENDER_CONFIGURED" = "yes" ]; then
   LIVE_BASE_URL="$LIVE_BASE_URL" python3 - <<'PY'
 import os, time, urllib.request, urllib.error
 base=os.environ.get('LIVE_BASE_URL','https://agentmesh-aoq.pages.dev').rstrip('/')
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 url=base+'/api/v1/agent/uploads/init'
 ready=False
 for i in range(60):
     try:
-        req=urllib.request.Request(url, data=b'filename=probe.txt&content_type=text/plain&expires_in=1h', headers={'Content-Type':'application/x-www-form-urlencoded'}, method='POST')
+        req=urllib.request.Request(url, data=b'filename=probe.txt&content_type=text/plain&expires_in=1h', headers={'Content-Type':'application/x-www-form-urlencoded','User-Agent':UA}, method='POST')
         with urllib.request.urlopen(req, timeout=30) as r:
             status=r.status; body=r.read().decode()
     except urllib.error.HTTPError as e:
@@ -311,9 +315,11 @@ size=int(os.environ.get('E2E_BYTES','1048576'))
 payload=os.urandom(size)
 sha=hashlib.sha256(payload).hexdigest()
 
+UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
 def post_form(path, data):
     body=urllib.parse.urlencode(data).encode()
-    req=urllib.request.Request(base+path, data=body, headers={'Content-Type':'application/x-www-form-urlencoded'}, method='POST')
+    req=urllib.request.Request(base+path, data=body, headers={'Content-Type':'application/x-www-form-urlencoded','User-Agent':UA}, method='POST')
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode()
@@ -321,7 +327,7 @@ def post_form(path, data):
         return e.code, e.read().decode()
 
 def get_json(path):
-    req=urllib.request.Request(base+path, headers={'Accept':'application/json'})
+    req=urllib.request.Request(base+path, headers={'Accept':'application/json','User-Agent':UA})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read().decode()
