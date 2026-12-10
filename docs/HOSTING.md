@@ -265,3 +265,21 @@ is also out without any payment instrument. The remaining no-card options:
 Rejected: Back4app free container (256 MB RAM and stopped ~60 minutes after
 deploy), Hugging Face Docker Spaces (PRO required, sleeps), Koyeb ($29 card
 hold), Fly.io/Railway trials (card or expiring credit).
+
+### Koyeb + Neon combo (assessed Dec 2026)
+
+- **Neon (database) — works, and needs no card.** Free plan: 100 CU-hours and
+  5 GB egress per project/month, 1 GB storage per project (20 GB/account),
+  10 branches, 100 projects. Compute scales to zero after 5 minutes idle
+  (fixed on Free — cannot be disabled) and wakes in a few hundred ms; unlike
+  Supabase Free it never pauses/deletes idle projects, and limits suspend
+  compute instead of billing. AgentMesh metadata is a few MB total, so the
+  free allowances are ample; use the `-pooler` connection string as
+  `DATABASE_URL` (same pattern as the current Supabase pooler).
+- **Koyeb (backend) — blocked for new users.** The free Starter plan closed
+  to new signups in Feb 2026 (Koyeb joined Mistral AI); the official pricing
+  page now starts at Pro $29/month + compute, with a credit card ($29
+  pre-authorization hold) required. Paid plans include 1 TB/month bandwidth
+  and would fit the existing Dockerfile, but there is no free/no-card path in.
+- **Revised combo:** Neon for Postgres (free, no card) + backend on Render
+  free (current), Serv00, or a home machine behind Cloudflare Tunnel.
