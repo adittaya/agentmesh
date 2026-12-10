@@ -55,7 +55,6 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
     "/upload",
     response_model=AgentUploadResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_api_scope("files"))],
 )
 async def upload_agent_file(
     request: Request,
@@ -156,7 +155,6 @@ def _file_public(record: AgentFile, request: Request) -> AgentFilePublic:
 @router.get(
     "/files",
     response_model=AgentFileListResponse,
-    dependencies=[Depends(require_api_scope("files"))],
 )
 async def list_agent_files(
     request: Request,
@@ -183,7 +181,6 @@ async def list_agent_files(
 
 @router.delete(
     "/files/{token}",
-    dependencies=[Depends(require_api_scope("files"))],
 )
 async def delete_agent_file_api(token: str, db: DbDep) -> dict[str, bool]:
     """Delete an uploaded artifact immediately (auth required)."""

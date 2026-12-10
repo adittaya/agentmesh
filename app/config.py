@@ -1,12 +1,13 @@
 """Application configuration.
 
-All runtime settings come from environment variables (or the project ``.env``
-file).  Secrets are never printed by the application.
+All runtime settings come from environment variables (loaded via python-dotenv
+or os.getenv()).  Secrets are never printed by the application.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -41,10 +42,19 @@ class Settings(BaseSettings):
     debug: bool = False
 
     # Used for session signing, CSRF protection and encryption of CodeSandbox keys.
-    secret_key: str = "dev-insecure-change-this-secret-key"
+    secret_key: str = ""
 
     # Optional control-plane API token. When blank the API is unauthenticated.
     control_api_token: str = ""
+
+    # Cloudflare R2 Configuration for file storage (replaces Supabase Storage)
+    # Set these to enable Cloudflare R2 integration:
+    # - R2_BUCKET: Your R2 bucket name
+    # - R2_ENDPOINT: Your R2 endpoint (e.g., abc123.r2.cloudflarestorage.com)
+    # - R2_PUBLIC_URL: Public URL for file access (optional)
+    r2_bucket: str = ""
+    r2_endpoint: str = ""
+    r2_public_url: str = ""
 
     # Optional HTTP Basic auth for the dashboard.
     dashboard_username: str = ""
@@ -56,7 +66,7 @@ class Settings(BaseSettings):
     # Comma-separated proxy addresses allowed to set X-Forwarded-* headers.
     trusted_proxy_hosts: str = "127.0.0.1,::1"
 
-    database_url: str = f"sqlite+aiosqlite:///{BASE_DIR / 'data' / 'sandbox_commander.db'}"
+    database_url: str = ""
     storage_dir: Path = BASE_DIR / "storage" / "drops"
     max_upload_bytes: int = 2 * 1024 * 1024 * 1024  # 2 GiB
     file_ttl_days: int = 7
@@ -71,7 +81,7 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "agent-files"
 
     bridge_url: str = "http://127.0.0.1:8787"
-    bridge_shared_secret: str = "dev-bridge-secret"
+    bridge_shared_secret: str = ""
     bridge_timeout_seconds: float = 180.0
 
     # Optional bootstrap profile for ephemeral free hosts. When both values are
@@ -116,7 +126,7 @@ class Settings(BaseSettings):
         asyncpg dialect needs ``postgresql+asyncpg://...?ssl=require``.
         """
 
-        value = value.strip()
+        value = os.getenv("DATABASE_URL", "").strip()
         if not value:
             return f"sqlite+aiosqlite:///{BASE_DIR / 'data' / 'sandbox_commander.db'}"
         if value.startswith(("postgres://", "postgresql://", "postgresql+asyncpg://")):
@@ -219,32 +229,37 @@ class Settings(BaseSettings):
             Path(raw).parent.mkdir(parents=True, exist_ok=True)
 
     def log_security_warnings(self) -> None:
+        # Use os.getenv() never to print secret values; only check patterns.
+        sk = os.getenv("SECRET_KEY", "")
         if (
-            self.secret_key.startswith("dev-")
-            or len(self.secret_key) < 32
-            or _is_placeholder(self.secret_key)
+            sk.startswith("dev-")
+            or len(sk) < 32
+            or _is_placeholder(sk)
         ):
             logger.warning(
                 "SECRET_KEY is weak/default. Set a long random SECRET_KEY before production."
             )
-        if not self.api_auth_enabled:
+        cat = os.getenv("CONTROL_API_TOKEN", "")
+        if not cat:
             logger.warning(
                 "CONTROL_API_TOKEN is not set — the agent API is unauthenticated. "
                 "Set it before exposing this service."
             )
-        if not self.dashboard_auth_enabled:
+        dw = os.getenv("DASHBOARD_USERNAME", "")
+        dw2 = os.getenv("DASHBOARD_PASSWORD", "")
+        if bool(dw) != bool(dw2):
             logger.warning(
                 "DASHBOARD_USERNAME/PASSWORD are not set — use /signup to create the owner account; "
                 "the legacy Basic dashboard fallback is disabled."
             )
-        if self.bridge_shared_secret == "dev-bridge-secret" or _is_placeholder(
-            self.bridge_shared_secret
-        ):
+        bs = os.getenv("BRIDGE_SHARED_SECRET", "")
+        if bs == "dev-bridge-secret" or _is_placeholder(bs):
             logger.warning(
                 "BRIDGE_SHARED_SECRET is a default value. Generate a unique secret and use it "
                 "for both FastAPI and the Node bridge."
             )
-        if (self.public_base_url or "").startswith("https://") and not self.cookie_secure:
+        pb = os.getenv("PUBLIC_BASE_URL", "")
+        if (pb or "").startswith("https://") and not os.getenv("COOKIE_SECURE"):
             logger.warning(
                 "PUBLIC_BASE_URL is HTTPS but COOKIE_SECURE is false. Set COOKIE_SECURE=true."
             )

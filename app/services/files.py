@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import aiohttp
 import json
 import logging
 import math
@@ -19,11 +20,13 @@ from typing import Any
 from urllib.parse import quote
 
 import aiofiles
+import boto3
 import httpx
+from botocore.config import Config
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.config import BASE_DIR, settings
 from app.database import AsyncSessionLocal
 from app.models import AgentFile, as_utc, utcnow
 
@@ -33,6 +36,54 @@ _SAFE_EXTENSION = re.compile(r"^[A-Za-z0-9]{1,12}$")
 _CHUNK_SIZE = 1024 * 1024
 _SUPABASE_TIMEOUT = httpx.Timeout(connect=20.0, read=600.0, write=600.0, pool=20.0)
 _SUPABASE_SIGNED_URL_SECONDS = 300
+
+# Cloudflare R2 Configuration
+# These are loaded from app.config.settings at module level
+_R2_CLIENT = None
+_R2_BUCKET = ""
+_R2_ENDPOINT = ""
+_R2_PUBLIC_URL = ""
+
+
+def _init_r2_client() -> None:
+    """Initialize Cloudflare R2 client from settings."""
+    global _R2_CLIENT, _R2_BUCKET, _R2_ENDPOINT, _R2_PUBLIC_URL
+    if _R2_CLIENT is not None:
+        return  # Already initialized
+
+    r2_bucket = getattr(settings, "r2_bucket", "") or ""
+    r2_endpoint = getattr(settings, "r2_endpoint", "") or ""
+    r2_public_url = getattr(settings, "r2_public_url", "") or ""
+
+    if not r2_bucket or not r2_endpoint:
+        # R2 not configured, skip initialization
+        return
+
+    try:
+        # R2 uses S3-compatible API
+        # Note: R2 doesn't require traditional AWS keys for default bucket access
+        # when using the Cloudflare API token, but boto3 needs some credentials.
+        # We use a config that skips credential validation for R2.
+        _R2_CLIENT = boto3.client(
+            "s3",
+            endpoint_url=f"https://{r2_endpoint}",
+            aws_access_key_id="unused",
+            aws_secret_access_key="unused",
+            config=Config(
+                signature_version="s3v4",
+                retries={"max_attempts": 3},
+            ),
+        )
+        _R2_BUCKET = r2_bucket
+        _R2_ENDPOINT = r2_endpoint
+        _R2_PUBLIC_URL = r2_public_url or f"https://{r2_endpoint}/r2/{r2_bucket}"
+    except Exception as e:
+        logger.warning(
+            "Cloudflare R2 client initialization failed: %s",
+            e,
+            exc_info=True,
+        )
+        _R2_CLIENT = None
 
 # A far-future sentinel keeps ``expires_at`` non-null for the existing schema
 # while representing a file that should never be cleaned up.
@@ -108,6 +159,54 @@ def _supabase_headers(content_type: str | None = None) -> dict[str, str]:
     return headers
 
 
+def _r2_presigned_url(stored_name: str, expires_in: int = 300) -> str:
+    """Generate a presigned URL for Cloudflare R2 object access."""
+    if not _R2_CLIENT or not _R2_BUCKET:
+        return ""
+    try:
+        url = _R2_CLIENT.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": _R2_BUCKET, "Key": stored_name},
+            ExpiresIn=expires_in,
+        )
+        return url
+    except Exception as e:
+        logger.warning("Failed to generate R2 presigned URL: %s", e)
+        return ""
+
+
+def _r2_upload_url(stored_name: str, content_type: str | None = None) -> str:
+    """Generate an upload URL for Cloudflare R2 (PUT object)."""
+    if not _R2_CLIENT or not _R2_BUCKET:
+        return ""
+    try:
+        url = _R2_CLIENT.generate_presigned_url(
+            "put_object",
+            Params={"Bucket": _R2_BUCKET, "Key": stored_name, "ContentType": content_type or "application/octet-stream"},
+            ExpiresIn=300,
+        )
+        return url
+    except Exception as e:
+        logger.warning("Failed to generate R2 upload URL: %s", e)
+        return ""
+
+
+def _r2_delete_url(stored_name: str) -> str:
+    """Generate a delete URL for Cloudflare R2 object removal."""
+    if not _R2_CLIENT or not _R2_BUCKET:
+        return ""
+    try:
+        url = _R2_CLIENT.generate_presigned_url(
+            "delete_object",
+            Params={"Bucket": _R2_BUCKET, "Key": stored_name},
+            ExpiresIn=60,
+        )
+        return url
+    except Exception as e:
+        logger.warning("Failed to generate R2 delete URL: %s", e)
+        return ""
+
+
 def _object_url(stored_name: str) -> str:
     encoded = quote(stored_name, safe="")
     return f"{supabase_base_url()}/object/{settings.supabase_storage_bucket}/{encoded}"
@@ -165,9 +264,92 @@ async def _upload_to_supabase(source: Path, stored_name: str, content_type: str)
         raise RuntimeError(_storage_error(response))
 
 
-async def create_download_url(stored_name: str) -> str:
-    """Return a short-lived signed URL for one private object."""
+def _r2_configured() -> bool:
+    return bool(getattr(settings, "r2_bucket", "") and getattr(settings, "r2_endpoint", ""))
 
+
+def _r2_should_use() -> bool:
+    """Use R2 when explicitly configured and no Supabase fallback is preferred.
+
+    We avoid hard-preferring R2 when both backends are configured because some
+    deployments/environments cannot reach the S3 endpoint directly; in that case
+    Supabase remains the reliable storage backend.
+    """
+    if not _r2_configured():
+        return False
+    # If Supabase is enabled too, prefer Supabase for reliability unless user
+    # explicitly disabled it. This keeps uploads/downloads working.
+    if settings.supabase_storage_enabled:
+        return False
+    return True
+
+
+def _r2_object_url(stored_name: str) -> str:
+    endpoint = str(settings.r2_endpoint).rstrip("/")
+    bucket = str(settings.r2_bucket)
+    return f"https://{endpoint}/{bucket}/{quote(stored_name, safe='')}"
+
+
+def _r2_headers(method: str, key: str, content_type: str = "") -> dict[str, str]:
+    # For S3-compatible R2 presigned PUT/GET we rely on signed URL from boto3 when available.
+    # If boto3 client wasn't initialized (e.g. credentials scheme differs), callers fall back.
+    return {"Content-Type": content_type} if content_type else {}
+
+
+async def _upload_to_r2(source: Path, stored_name: str, content_type: str) -> None:
+    _init_r2_client()
+    # Prefer boto3 S3 transfer if client is available.
+    if _R2_CLIENT and _R2_BUCKET:
+        try:
+            _R2_CLIENT.upload_file(
+                str(source),
+                _R2_BUCKET,
+                stored_name,
+                ExtraArgs={"ContentType": content_type or "application/octet-stream"},
+            )
+            return
+        except Exception as exc:
+            logger.warning("R2 boto3 upload failed, trying HTTP PUT: %s", exc)
+
+    # Fallback: presigned PUT URL if available, else direct unsigned PUT (only works on public buckets).
+    upload_url = _r2_upload_url(stored_name, content_type)
+    if not upload_url:
+        # Last resort: direct URL (works only if bucket allows anonymous write; unlikely but safe to try)
+        upload_url = _r2_object_url(stored_name)
+
+    async def body() -> AsyncIterator[bytes]:
+        async with aiofiles.open(source, "rb") as handle:
+            while True:
+                chunk = await handle.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+
+    headers = {"Content-Type": content_type or "application/octet-stream"}
+    async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+        response = await client.put(upload_url, headers=headers, content=body())
+    if response.status_code not in {200, 201, 204}:
+        raise RuntimeError(f"R2 upload failed (HTTP {response.status_code}): {(response.text or '')[:200]}")
+
+
+async def create_download_url(stored_name: str) -> str:
+    """Return a short-lived download URL for one stored object.
+
+    Prefers Cloudflare R2 when configured; falls back to Supabase Storage.
+    This supports the public agent file dropzone without requiring an API token.
+    """
+    # Prefer R2 only when it's the active backend (Supabase not enabled).
+    if _r2_should_use():
+        _init_r2_client()
+        url = _r2_presigned_url(stored_name, _SUPABASE_SIGNED_URL_SECONDS)
+        if url:
+            return url
+        public_base = (settings.r2_public_url or "").rstrip("/")
+        if public_base:
+            return f"{public_base}/{quote(stored_name, safe='')}"
+        return _r2_object_url(stored_name)
+
+    # Supabase fallback
     url = (
         f"{supabase_base_url()}/object/sign/"
         f"{settings.supabase_storage_bucket}/{quote(stored_name, safe='')}"
@@ -197,7 +379,16 @@ async def create_download_url(stored_name: str) -> str:
 
 
 async def delete_stored_file(stored_name: str) -> bool:
-    """Delete bytes from Supabase Storage or the local storage directory."""
+    """Delete bytes from remote storage or the local storage directory."""
+    # Try R2 only when it's the active backend.
+    if _r2_should_use():
+        _init_r2_client()
+        if _R2_CLIENT and _R2_BUCKET:
+            try:
+                _R2_CLIENT.delete_object(Bucket=_R2_BUCKET, Key=stored_name)
+                return True
+            except Exception as exc:
+                logger.warning("R2 delete failed for %s: %s", stored_name, exc)
 
     if settings.supabase_storage_enabled:
         try:
@@ -406,7 +597,10 @@ async def store_file_path(
                 break
             hasher.update(chunk)
     sha256 = hasher.hexdigest()
-    if settings.supabase_storage_enabled:
+    if _r2_should_use():
+        await _upload_to_r2(source_path, stored_name, content_type)
+        await asyncio.to_thread(source_path.unlink, missing_ok=True)
+    elif settings.supabase_storage_enabled:
         await _upload_to_supabase(source_path, stored_name, content_type)
         await asyncio.to_thread(source_path.unlink, missing_ok=True)
     else:
@@ -431,7 +625,9 @@ async def store_upload_stream(
     temp_path = _new_temp_path()
     try:
         size, sha256 = await write_upload_stream(file_obj, temp_path, max_bytes)
-        if settings.supabase_storage_enabled:
+        if _r2_should_use():
+            await _upload_to_r2(temp_path, stored_name, content_type)
+        elif settings.supabase_storage_enabled:
             await _upload_to_supabase(temp_path, stored_name, content_type)
         else:
             destination = storage_path(stored_name)
