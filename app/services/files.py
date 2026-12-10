@@ -306,6 +306,58 @@ def create_presigned_download(stored_name: str, expires_in: int = 300) -> str:
     # Supabase path is handled by create_download_url() async
     return ""
 
+def s3_multipart_init(stored_name: str, content_type: str | None = None) -> dict[str, str]:
+    if not _s3_configured():
+        raise RuntimeError("S3-compatible storage is not configured.")
+    _init_s3_client()
+    if not _S3_CLIENT or not _S3_BUCKET:
+        raise RuntimeError("S3 client unavailable.")
+    resp = _S3_CLIENT.create_multipart_upload(
+        Bucket=_S3_BUCKET,
+        Key=stored_name,
+        ContentType=content_type or "application/octet-stream",
+    )
+    return {"upload_id": resp["UploadId"], "key": stored_name, "bucket": _S3_BUCKET}
+
+
+def s3_multipart_part_url(stored_name: str, upload_id: str, part_number: int, expires_in: int = 3600) -> str:
+    if not _s3_configured():
+        raise RuntimeError("S3-compatible storage is not configured.")
+    _init_s3_client()
+    if not _S3_CLIENT or not _S3_BUCKET:
+        raise RuntimeError("S3 client unavailable.")
+    return _S3_CLIENT.generate_presigned_url(
+        "upload_part",
+        Params={"Bucket": _S3_BUCKET, "Key": stored_name, "UploadId": upload_id, "PartNumber": int(part_number)},
+        ExpiresIn=expires_in,
+    )
+
+
+def s3_multipart_complete(stored_name: str, upload_id: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+    if not _s3_configured():
+        raise RuntimeError("S3-compatible storage is not configured.")
+    _init_s3_client()
+    if not _S3_CLIENT or not _S3_BUCKET:
+        raise RuntimeError("S3 client unavailable.")
+    norm = [{"ETag": str(p["ETag"]).strip('"').join(['"', '"']) if not str(p["ETag"]).startswith('"') else str(p["ETag"]), "PartNumber": int(p["PartNumber"])} for p in parts]
+    resp = _S3_CLIENT.complete_multipart_upload(
+        Bucket=_S3_BUCKET,
+        Key=stored_name,
+        UploadId=upload_id,
+        MultipartUpload={"Parts": norm},
+    )
+    return {"location": resp.get("Location", ""), "etag": resp.get("ETag", ""), "key": stored_name}
+
+
+def s3_multipart_abort(stored_name: str, upload_id: str) -> None:
+    if not _s3_configured():
+        raise RuntimeError("S3-compatible storage is not configured.")
+    _init_s3_client()
+    if not _S3_CLIENT or not _S3_BUCKET:
+        raise RuntimeError("S3 client unavailable.")
+    _S3_CLIENT.abort_multipart_upload(Bucket=_S3_BUCKET, Key=stored_name, UploadId=upload_id)
+
+
 
 def _r2_delete_url(stored_name: str) -> str:
     """Generate a delete URL for Cloudflare R2 object removal."""

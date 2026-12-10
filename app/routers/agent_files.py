@@ -43,6 +43,10 @@ from app.services.files import (
     resolve_file_expiry,
     safe_content_type,
     safe_original_name,
+    s3_multipart_abort,
+    s3_multipart_complete,
+    s3_multipart_init,
+    s3_multipart_part_url,
     storage_path,
     store_upload_stream,
 )
@@ -157,6 +161,119 @@ async def get_agent_file_download_url(
         "download_url": url,
         "direct": bool(direct),
     }
+
+
+@router.post(
+    "/uploads/multipart/init",
+    status_code=status.HTTP_201_CREATED,
+)
+async def init_multipart_upload(
+    request: Request,
+    db: DbDep,
+    filename: str = Form(...),
+    content_type: str = Form("application/octet-stream"),
+    expires_in: str = Form("7d"),
+    part_count: int = Form(1),
+) -> dict[str, object]:
+    """Create a direct multipart upload (S3/Tigris) for large files (1GB+).
+
+    Returns presigned part URLs. Colab uploads each part directly to storage.
+    """
+    try:
+        expires_at = resolve_file_expiry(expires_in, default_days=settings.file_ttl_days)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    part_count = max(1, min(int(part_count), 10000))
+    original_name = safe_original_name(filename)
+    token = make_token()
+    stored_name = make_stored_name(original_name, token)
+    safe_type = safe_content_type(content_type)
+    try:
+        init = s3_multipart_init(stored_name, safe_type)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Multipart init unavailable: {exc}") from exc
+    parts = []
+    for n in range(1, part_count + 1):
+        parts.append({"part_number": n, "url": s3_multipart_part_url(stored_name, init["upload_id"], n)})
+    record = AgentFile(
+        project_id=get_project_id(db),
+        token=token,
+        original_name=original_name,
+        stored_name=stored_name,
+        content_type=safe_type,
+        size_bytes=0,
+        sha256="",
+        expires_at=expires_at,
+    )
+    db.add(record)
+    await db.commit()
+    return {
+        "token": token,
+        "artifact_id": token,
+        "upload_id": init["upload_id"],
+        "key": stored_name,
+        "parts": parts,
+        "download_url": build_download_url(str(request.base_url), token),
+        "expires_at": iso_utc(record.expires_at) or "",
+        "note": "PUT each part to its URL, collect ETags, then POST /api/v1/agent/uploads/multipart/complete.",
+    }
+
+
+@router.post("/uploads/multipart/complete")
+async def complete_multipart_upload(
+    request: Request,
+    db: DbDep,
+    token: str = Form(...),
+    upload_id: str = Form(...),
+    parts_json: str = Form(...),
+    sha256: str = Form(""),
+    size_bytes: int | None = Form(None),
+) -> dict[str, object]:
+    import json as _json
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found.")
+    try:
+        parts = _json.loads(parts_json)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="parts_json must be valid JSON") from exc
+    try:
+        result = s3_multipart_complete(record.stored_name, upload_id, parts)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Multipart complete failed: {exc}") from exc
+    if size_bytes is not None:
+        record.size_bytes = int(size_bytes)
+    if sha256:
+        record.sha256 = sha256[:64]
+    await db.commit()
+    await db.refresh(record)
+    return {
+        "ok": True,
+        "token": record.token,
+        "artifact_id": record.token,
+        "download_url": build_download_url(str(request.base_url), record.token),
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "etag": result.get("etag", ""),
+    }
+
+
+@router.post("/uploads/multipart/abort")
+async def abort_multipart_upload(
+    db: DbDep,
+    token: str = Form(...),
+    upload_id: str = Form(...),
+) -> dict[str, object]:
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found.")
+    try:
+        s3_multipart_abort(record.stored_name, upload_id)
+    except Exception:
+        pass
+    await delete_agent_file(db, record)
+    return {"ok": True, "aborted": True}
 
 
 @router.post(

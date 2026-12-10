@@ -12,10 +12,10 @@
 ## Phase 1 - Direct transfer (current Python backend, no rewrite)
 - [x] Generic S3 config/client/presign support.
 - [x] Artifact presign init/complete/download-url routes.
-- [ ] Add S3 multipart presign (create/upload_part/complete/abort) for >1GB/resumable.
+- [x] Add S3 multipart presign (create/upload_part/complete/abort) for >1GB/resumable.
 - [ ] Make MCP/Colab tool outputs compact (artifact refs + preview only; no inline large/base64).
 - [ ] Add artifact-aware Colab helper tools (upload local runtime file via presigned URL, return ref).
-- [ ] Add tests for presign routes (mocked S3).
+- [x] Add tests for presign routes (mocked S3).
 
 ## Phase 2 - Cloudflare Worker backend (strangler)
 - [x] Scaffold `worker/` (TypeScript + Hono + MCP SDK + D1 binding).
