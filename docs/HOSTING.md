@@ -401,3 +401,36 @@ still lists 22 tools and Colab calls succeed. Note the `/Sandbox/MCP`
 endpoint remains gated by the `codesandbox_compute` toggle (relabeled
 "Sandbox (Colab-backed)" in MCP Connections) — enable it there to use the
 legacy sandbox_* tools, or just use `colab_*` on `/Collab/MCP`.
+
+### Advanced tools for small-payload clients (Dec 2026)
+
+Some MCP clients (e.g. Gemini) cap tool argument/result sizes (~10 MB
+assumed). The `colab_*` advanced tools keep **every payload compact** by
+doing file work inside Colab and returning metadata/ranges/hashes only:
+`colab_list_files`, `colab_file_info` (size+SHA-256), `colab_read_range`
+(≤1 MB pages with offset/next_offset), `colab_write_chunk`
+(append/overwrite/at-offset, ≤4 MB decoded per call), `colab_manage_file`
+(copy/move/delete/mkdir), `colab_grep_files` (capped previews),
+`colab_zip_files`/`colab_unzip_file`, `colab_system_info`,
+`colab_run_file`, `colab_upload_file_to_dropzone` (Colab PUTs directly to
+presigned storage), and `colab_fetch_url_to_dropzone` (Colab fetches the
+URL, then direct PUT). Arbitrary-size transfers use
+`artifact_multipart_create/complete/abort` (edge worker; presigned part
+URLs, ETags collected in Colab) or single-PUT `artifact_upload_init` from
+inside Colab.
+
+Implementation lessons from heavy live testing:
+
+- Colab `execute_code` streams progress notifications + final result as
+  concatenated JSON (not SSE); the gateway now decodes the stream (last
+  result object) instead of truncating `raw` at 4,000 chars (cap raised
+  to 4 MB).
+- Large printed output is chunked across progress messages and the final
+  `stdout` may be truncated — snippet results are therefore written to a
+  file inside Colab and fetched back via the files API.
+- Colab free quota rejects bursts with 429 (`Execute Code requests per
+  minute`): `execute_code` calls now retry with backoff (rejected calls
+  never ran, so retry is safe). Pace heavy bursts.
+- SigV4 canonical query sorting must be byte-order, not locale order —
+  `localeCompare` broke multipart part signatures (mixed-case
+  `partNumber` vs `X-Amz-*` keys).
