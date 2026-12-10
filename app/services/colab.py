@@ -180,6 +180,17 @@ async def call_colab_mcp(
     )
 
 
+def _artifact_ref(token: str, download_url: str, filename: str, size_bytes: int, sha256: str = "", expires_at: str = "") -> dict[str, Any]:
+    return {
+        "token": token,
+        "artifact_id": token,
+        "download_url": download_url,
+        "filename": filename,
+        "size_bytes": size_bytes,
+        "sha256": sha256,
+        "expires_at": expires_at,
+    }
+
 def _tool_payload(response: dict[str, Any]) -> dict[str, Any]:
     result = response.get("result", {}) if isinstance(response, dict) else {}
     if not isinstance(result, dict):

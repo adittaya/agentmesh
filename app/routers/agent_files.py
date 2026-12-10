@@ -33,6 +33,8 @@ from app.services.files import (
     StorageObjectMissing,
     build_download_url,
     create_download_url,
+    create_presigned_download,
+    create_presigned_upload,
     delete_agent_file,
     delete_stored_file,
     expires_in_days,
@@ -49,6 +51,136 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/agent", tags=["Agent files"])
 DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+
+@router.post(
+    "/uploads/init",
+    status_code=status.HTTP_201_CREATED,
+)
+async def init_agent_upload(
+    request: Request,
+    db: DbDep,
+    filename: str = Form(...),
+    content_type: str = Form("application/octet-stream"),
+    expires_in: str = Form("7d"),
+    size_bytes: int | None = Form(None),
+) -> dict[str, object]:
+    """Create a direct-to-storage presigned upload (no file bytes through backend).
+
+    Designed for Gemini MCP + Colab: Gemini gets a small JSON response; Colab
+    uploads bytes directly to S3-compatible storage (Tigris) using the URL.
+    """
+    try:
+        expires_at = resolve_file_expiry(expires_in, default_days=settings.file_ttl_days)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if size_bytes is not None and size_bytes > settings.max_upload_bytes:
+        raise UploadTooLarge(f"Upload exceeds the {settings.max_upload_bytes} byte limit.")
+
+    original_name = safe_original_name(filename)
+    token = make_token()
+    stored_name = make_stored_name(original_name, token)
+    safe_type = safe_content_type(content_type)
+
+    try:
+        upload = create_presigned_upload(stored_name, safe_type)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Direct upload unavailable: {exc}") from exc
+
+    record = AgentFile(
+        project_id=get_project_id(db),
+        token=token,
+        original_name=original_name,
+        stored_name=stored_name,
+        content_type=safe_type,
+        size_bytes=int(size_bytes or 0),
+        sha256="",
+        expires_at=expires_at,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+
+    return {
+        "token": token,
+        "artifact_id": token,
+        "download_url": build_download_url(str(request.base_url), token),
+        "filename": original_name,
+        "content_type": safe_type,
+        "expires_at": iso_utc(record.expires_at) or "",
+        "expires_in_days": expires_in_days(record.expires_at),
+        "upload": upload,
+        "method": "PUT",
+        "headers": upload.get("headers", {}),
+        "storage_key": stored_name,
+        "note": "Upload bytes directly to upload.url with PUT, then call /api/v1/agent/uploads/complete.",
+    }
+
+
+@router.get(
+    "/files/{token}/download-url",
+)
+async def get_agent_file_download_url(
+    request: Request,
+    db: DbDep,
+    token: str = Path(..., min_length=20, max_length=128),
+) -> dict[str, object]:
+    """Return a direct download URL/ref for an artifact (compact JSON).
+
+    For Gemini+Colab workflows: Colab can fetch this URL directly (no Gemini curl).
+    """
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found.")
+    if as_utc(record.expires_at) <= utcnow():
+        await delete_agent_file(db, record)
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This download link has expired.")
+    direct = create_presigned_download(record.stored_name)
+    url = direct or build_download_url(str(request.base_url), record.token)
+    return {
+        "ok": True,
+        "token": record.token,
+        "artifact_id": record.token,
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "content_type": record.content_type,
+        "expires_at": iso_utc(record.expires_at) or "",
+        "download_url": url,
+        "direct": bool(direct),
+    }
+
+
+@router.post(
+    "/uploads/complete",
+)
+async def complete_agent_upload(
+    request: Request,
+    db: DbDep,
+    token: str = Form(...),
+    sha256: str = Form(""),
+    size_bytes: int | None = Form(None),
+) -> dict[str, object]:
+    """Finalize a direct upload and return a compact artifact reference."""
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Upload not found.")
+    if size_bytes is not None:
+        record.size_bytes = int(size_bytes)
+    if sha256:
+        record.sha256 = sha256[:64]
+    await db.commit()
+    await db.refresh(record)
+    return {
+        "ok": True,
+        "token": record.token,
+        "artifact_id": record.token,
+        "download_url": build_download_url(str(request.base_url), record.token),
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "expires_at": iso_utc(record.expires_at) or "",
+    }
 
 
 @router.post(

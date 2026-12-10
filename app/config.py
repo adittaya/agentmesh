@@ -56,6 +56,16 @@ class Settings(BaseSettings):
     r2_endpoint: str = ""
     r2_public_url: str = ""
 
+    # Generic S3-compatible object storage (recommended for Tigris/direct uploads).
+    # When configured, this is preferred for presigned direct uploads/downloads.
+    s3_endpoint_url: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_bucket: str = ""
+    s3_region: str = "auto"
+    s3_public_url: str = ""
+    s3_force_path_style: bool = True
+
     # Optional HTTP Basic auth for the dashboard.
     dashboard_username: str = ""
     dashboard_password: str = ""

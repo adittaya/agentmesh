@@ -44,6 +44,11 @@ _R2_BUCKET = ""
 _R2_ENDPOINT = ""
 _R2_PUBLIC_URL = ""
 
+# Generic S3-compatible storage (Tigris/B2/MinIO/etc.)
+_S3_CLIENT = None
+_S3_BUCKET = ""
+_S3_PUBLIC_URL = ""
+
 
 def _init_r2_client() -> None:
     """Initialize Cloudflare R2 client from settings."""
@@ -84,6 +89,48 @@ def _init_r2_client() -> None:
             exc_info=True,
         )
         _R2_CLIENT = None
+
+
+def _init_s3_client() -> None:
+    """Initialize generic S3-compatible client (Tigris/B2/etc.)."""
+    global _S3_CLIENT, _S3_BUCKET, _S3_PUBLIC_URL
+    if _S3_CLIENT is not None:
+        return
+    bucket = (getattr(settings, "s3_bucket", "") or "").strip()
+    endpoint = (getattr(settings, "s3_endpoint_url", "") or "").strip()
+    access_key = (getattr(settings, "s3_access_key_id", "") or "").strip()
+    secret_key = (getattr(settings, "s3_secret_access_key", "") or "").strip()
+    region = (getattr(settings, "s3_region", "") or "auto").strip() or "auto"
+    public_url = (getattr(settings, "s3_public_url", "") or "").strip()
+    if not bucket or not endpoint or not access_key or not secret_key:
+        return
+    try:
+        _S3_CLIENT = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            region_name=region,
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path" if getattr(settings, "s3_force_path_style", True) else "auto"},
+                retries={"max_attempts": 3},
+            ),
+        )
+        _S3_BUCKET = bucket
+        _S3_PUBLIC_URL = public_url
+    except Exception as e:
+        logger.warning("S3-compatible client initialization failed: %s", e, exc_info=True)
+        _S3_CLIENT = None
+
+
+def _s3_configured() -> bool:
+    return bool(
+        getattr(settings, "s3_bucket", "")
+        and getattr(settings, "s3_endpoint_url", "")
+        and getattr(settings, "s3_access_key_id", "")
+        and getattr(settings, "s3_secret_access_key", "")
+    )
 
 # A far-future sentinel keeps ``expires_at`` non-null for the existing schema
 # while representing a file that should never be cleaned up.
@@ -191,6 +238,75 @@ def _r2_upload_url(stored_name: str, content_type: str | None = None) -> str:
         return ""
 
 
+def _s3_presigned_url(stored_name: str, expires_in: int = 300) -> str:
+    if not _S3_CLIENT or not _S3_BUCKET:
+        return ""
+    try:
+        return _S3_CLIENT.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": _S3_BUCKET, "Key": stored_name},
+            ExpiresIn=expires_in,
+        )
+    except Exception as e:
+        logger.warning("Failed to generate S3 presigned URL: %s", e)
+        return ""
+
+
+def _s3_upload_url(stored_name: str, content_type: str | None = None, expires_in: int = 3600) -> str:
+    if not _S3_CLIENT or not _S3_BUCKET:
+        return ""
+    try:
+        return _S3_CLIENT.generate_presigned_url(
+            "put_object",
+            Params={"Bucket": _S3_BUCKET, "Key": stored_name, "ContentType": content_type or "application/octet-stream"},
+            ExpiresIn=expires_in,
+        )
+    except Exception as e:
+        logger.warning("Failed to generate S3 upload URL: %s", e)
+        return ""
+
+
+def create_presigned_upload(stored_name: str, content_type: str | None = None, expires_in: int = 3600) -> dict[str, str]:
+    """Return a presigned PUT upload target for direct-to-storage uploads.
+
+    Prefers generic S3 (Tigris/B2/etc.), then R2, then Supabase signed upload URL.
+    This keeps large file bytes off the AgentMesh backend/worker.
+    """
+    if _s3_configured():
+        _init_s3_client()
+        url = _s3_upload_url(stored_name, content_type, expires_in)
+        if url:
+            return {"provider": "s3", "method": "PUT", "url": url, "headers": {"Content-Type": content_type or "application/octet-stream"}}
+    if _r2_configured():
+        _init_r2_client()
+        url = _r2_upload_url(stored_name, content_type)
+        if url:
+            return {"provider": "r2", "method": "PUT", "url": url, "headers": {"Content-Type": content_type or "application/octet-stream"}}
+    # Avoid exposing Supabase service-role headers to clients.
+    raise RuntimeError("No direct presigned upload backend is configured (configure S3/Tigris or R2).")
+
+
+def create_presigned_download(stored_name: str, expires_in: int = 300) -> str:
+    if _s3_configured():
+        _init_s3_client()
+        url = _s3_presigned_url(stored_name, expires_in)
+        if url:
+            return url
+        if _S3_PUBLIC_URL:
+            return f"{_S3_PUBLIC_URL.rstrip('/')}/{quote(stored_name, safe='')}"
+    if _r2_configured():
+        _init_r2_client()
+        url = _r2_presigned_url(stored_name, expires_in)
+        if url:
+            return url
+        public_base = (settings.r2_public_url or "").rstrip("/")
+        if public_base:
+            return f"{public_base}/{quote(stored_name, safe='')}"
+        return _r2_object_url(stored_name)
+    # Supabase path is handled by create_download_url() async
+    return ""
+
+
 def _r2_delete_url(stored_name: str) -> str:
     """Generate a delete URL for Cloudflare R2 object removal."""
     if not _R2_CLIENT or not _R2_BUCKET:
@@ -274,7 +390,11 @@ def _r2_should_use() -> bool:
     If both R2 and Supabase are configured, R2 is preferred and Supabase is used
     as fallback on upload failure for reliability.
     """
-    return _r2_configured()
+    return _r2_configured() and not _s3_configured()
+
+
+def _s3_should_use() -> bool:
+    return _s3_configured()
 
 
 def _r2_object_url(stored_name: str) -> str:
@@ -325,12 +445,51 @@ async def _upload_to_r2(source: Path, stored_name: str, content_type: str) -> No
         raise RuntimeError(f"R2 upload failed (HTTP {response.status_code}): {(response.text or '')[:200]}")
 
 
+async def _upload_to_s3(source: Path, stored_name: str, content_type: str) -> None:
+    _init_s3_client()
+    if _S3_CLIENT and _S3_BUCKET:
+        try:
+            _S3_CLIENT.upload_file(
+                str(source),
+                _S3_BUCKET,
+                stored_name,
+                ExtraArgs={"ContentType": content_type or "application/octet-stream"},
+            )
+            return
+        except Exception as exc:
+            logger.warning("S3 boto3 upload failed, trying presigned PUT: %s", exc)
+    upload_url = _s3_upload_url(stored_name, content_type)
+    if not upload_url:
+        raise RuntimeError("S3 upload URL not available.")
+
+    async def body() -> AsyncIterator[bytes]:
+        async with aiofiles.open(source, "rb") as handle:
+            while True:
+                chunk = await handle.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+
+    headers = {"Content-Type": content_type or "application/octet-stream"}
+    async with httpx.AsyncClient(timeout=_SUPABASE_TIMEOUT) as client:
+        response = await client.put(upload_url, headers=headers, content=body())
+    if response.status_code not in {200, 201, 204}:
+        raise RuntimeError(f"S3 upload failed (HTTP {response.status_code}): {(response.text or '')[:200]}")
+
+
 async def create_download_url(stored_name: str) -> str:
     """Return a short-lived download URL for one stored object.
 
-    Prefers Cloudflare R2 when configured; falls back to Supabase Storage.
+    Prefers S3-compatible storage (Tigris/B2/etc.), then R2, then Supabase.
     This supports the public agent file dropzone without requiring an API token.
     """
+    if _s3_should_use():
+        _init_s3_client()
+        url = _s3_presigned_url(stored_name, _SUPABASE_SIGNED_URL_SECONDS)
+        if url:
+            return url
+        if _S3_PUBLIC_URL:
+            return f"{_S3_PUBLIC_URL.rstrip('/')}/{quote(stored_name, safe='')}"
     # Prefer R2 only when it's the active backend (Supabase not enabled).
     if _r2_should_use():
         _init_r2_client()
@@ -373,6 +532,14 @@ async def create_download_url(stored_name: str) -> str:
 
 async def delete_stored_file(stored_name: str) -> bool:
     """Delete bytes from remote storage or the local storage directory."""
+    if _s3_should_use():
+        _init_s3_client()
+        if _S3_CLIENT and _S3_BUCKET:
+            try:
+                _S3_CLIENT.delete_object(Bucket=_S3_BUCKET, Key=stored_name)
+                return True
+            except Exception as exc:
+                logger.warning("S3 delete failed for %s: %s", stored_name, exc)
     # Try R2 only when it's the active backend.
     if _r2_should_use():
         _init_r2_client()
@@ -590,7 +757,22 @@ async def store_file_path(
                 break
             hasher.update(chunk)
     sha256 = hasher.hexdigest()
-    if _r2_should_use():
+    if _s3_should_use():
+        try:
+            await _upload_to_s3(source_path, stored_name, content_type)
+            await asyncio.to_thread(source_path.unlink, missing_ok=True)
+        except Exception:
+            if _r2_configured():
+                logger.warning("S3 upload failed; falling back to R2.", exc_info=True)
+                await _upload_to_r2(source_path, stored_name, content_type)
+                await asyncio.to_thread(source_path.unlink, missing_ok=True)
+            elif settings.supabase_storage_enabled:
+                logger.warning("S3 upload failed; falling back to Supabase storage.", exc_info=True)
+                await _upload_to_supabase(source_path, stored_name, content_type)
+                await asyncio.to_thread(source_path.unlink, missing_ok=True)
+            else:
+                raise
+    elif _r2_should_use():
         try:
             await _upload_to_r2(source_path, stored_name, content_type)
             await asyncio.to_thread(source_path.unlink, missing_ok=True)
@@ -626,7 +808,19 @@ async def store_upload_stream(
     temp_path = _new_temp_path()
     try:
         size, sha256 = await write_upload_stream(file_obj, temp_path, max_bytes)
-        if _r2_should_use():
+        if _s3_should_use():
+            try:
+                await _upload_to_s3(temp_path, stored_name, content_type)
+            except Exception:
+                if _r2_configured():
+                    logger.warning("S3 upload failed; falling back to R2.", exc_info=True)
+                    await _upload_to_r2(temp_path, stored_name, content_type)
+                elif settings.supabase_storage_enabled:
+                    logger.warning("S3 upload failed; falling back to Supabase storage.", exc_info=True)
+                    await _upload_to_supabase(temp_path, stored_name, content_type)
+                else:
+                    raise
+        elif _r2_should_use():
             try:
                 await _upload_to_r2(temp_path, stored_name, content_type)
             except Exception:
