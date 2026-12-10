@@ -338,3 +338,31 @@ a data-layer rewrite, bridge relocation, and Workers Paid. Hyperdrive also
 solves a problem already solved here (edge DB is D1; Postgres hosting is Neon
 free/no-card). The JS edge console already covers the auth/CRUD slice within
 Workers limits.
+
+### ngrok + GitHub Actions (assessed Dec 2026)
+
+Idea: run the app+bridge in a GitHub Actions job, expose it with an ngrok
+tunnel on a stable dev domain (`*.ngrok-free.app`), point `BACKEND_ORIGIN`
+there.
+
+- **ngrok Free limits (official pricing page):** 20,000 HTTP requests/month
+  (overage spendable from a one-time $5 credit at $2/100k; credit cannot buy
+  bandwidth), **1 GB/month data transfer out** (hard stop, `ERR_NGROK_725`),
+  3 endpoints/agents, 1 stable dev domain, 4,000 req/min, browser interstitial
+  warning page (skippable via the `ngrok-skip-browser-warning` header, which
+  the Pages worker could add). TCP endpoints need card verification. The 1 GB
+  cap is *tighter* than Render free's 5 GB — ngrok does not fix bandwidth.
+  Personal-use request volume (MCP calls + dashboard) would likely fit under
+  20k/month; total JSON bytes are the tighter constraint.
+- **GitHub Actions limits:** hosted-runner jobs are terminated at **6 hours**
+  (workflow runs cap at 35 days). A 24/7 server means chaining 6-hour jobs
+  4×/day — each restart kills in-memory bridge/CodeSandbox sessions and adds
+  setup-gap downtime; scheduling/queue delays widen gaps. Running an idle
+  "server" via chained jobs is outside Actions' intended CI use and risks
+  abuse enforcement on the account/repo, and all app secrets must live in
+  repo secrets (DATABASE_URL, SECRET_KEY, ngrok authtoken).
+- **Verdict:** possible as a fragile hack, but strictly worse than the
+  alternatives: ngrok caps bandwidth below Render's current free allowance,
+  and Actions restarts break bridge sessions 4×/day. On a home machine,
+  Tailscale Funnel / Cloudflare quick tunnel impose no published monthly
+  request/byte caps and need no job-chaining babysitter.
