@@ -159,7 +159,7 @@ async def test_execute_script_with_path_uploads_script(monkeypatch: pytest.Monke
     assert result["path"] == "/content/s.py"
     assert result["source"] == "code"
     assert upload_calls[0][0] == "PUT"
-    assert upload_calls[0][1] == "/api/contents/content/s.py"
+    assert upload_calls[0][1] == "/api/contents/s.py"
     assert upload_calls[0][2] == {"type": "file", "format": "text", "content": "print(1)"}
     assert calls[0][1]["code"] == "print(1)"
 
