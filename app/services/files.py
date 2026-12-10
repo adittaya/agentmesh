@@ -269,19 +269,12 @@ def _r2_configured() -> bool:
 
 
 def _r2_should_use() -> bool:
-    """Use R2 when explicitly configured and no Supabase fallback is preferred.
+    """Prefer Cloudflare R2 when configured (Cloudflare-first).
 
-    We avoid hard-preferring R2 when both backends are configured because some
-    deployments/environments cannot reach the S3 endpoint directly; in that case
-    Supabase remains the reliable storage backend.
+    If both R2 and Supabase are configured, R2 is preferred and Supabase is used
+    as fallback on upload failure for reliability.
     """
-    if not _r2_configured():
-        return False
-    # If Supabase is enabled too, prefer Supabase for reliability unless user
-    # explicitly disabled it. This keeps uploads/downloads working.
-    if settings.supabase_storage_enabled:
-        return False
-    return True
+    return _r2_configured()
 
 
 def _r2_object_url(stored_name: str) -> str:
@@ -598,8 +591,16 @@ async def store_file_path(
             hasher.update(chunk)
     sha256 = hasher.hexdigest()
     if _r2_should_use():
-        await _upload_to_r2(source_path, stored_name, content_type)
-        await asyncio.to_thread(source_path.unlink, missing_ok=True)
+        try:
+            await _upload_to_r2(source_path, stored_name, content_type)
+            await asyncio.to_thread(source_path.unlink, missing_ok=True)
+        except Exception:
+            if settings.supabase_storage_enabled:
+                logger.warning("R2 upload failed; falling back to Supabase storage.", exc_info=True)
+                await _upload_to_supabase(source_path, stored_name, content_type)
+                await asyncio.to_thread(source_path.unlink, missing_ok=True)
+            else:
+                raise
     elif settings.supabase_storage_enabled:
         await _upload_to_supabase(source_path, stored_name, content_type)
         await asyncio.to_thread(source_path.unlink, missing_ok=True)
@@ -626,7 +627,14 @@ async def store_upload_stream(
     try:
         size, sha256 = await write_upload_stream(file_obj, temp_path, max_bytes)
         if _r2_should_use():
-            await _upload_to_r2(temp_path, stored_name, content_type)
+            try:
+                await _upload_to_r2(temp_path, stored_name, content_type)
+            except Exception:
+                if settings.supabase_storage_enabled:
+                    logger.warning("R2 upload failed; falling back to Supabase storage.", exc_info=True)
+                    await _upload_to_supabase(temp_path, stored_name, content_type)
+                else:
+                    raise
         elif settings.supabase_storage_enabled:
             await _upload_to_supabase(temp_path, stored_name, content_type)
         else:
