@@ -249,3 +249,19 @@ container + Postgres, replacing Supabase) behind Caddy for TLS, then point the
 Pages `BACKEND_ORIGIN` secret at the VM and retire Render. Mitigations: stay
 within Always Free quotas even after attaching a card (bill stays $0), and
 keep the VM non-idle (normal traffic/health checks) to avoid reclamation.
+
+### No-card shortlist (no credit card / billing instrument available)
+
+Oracle, Fly.io's $5-credit plan and GCP all require a card. Northflank Sandbox
+changed in late Nov 2026 to require a valid payment method (anti-abuse), so it
+is also out without any payment instrument. The remaining no-card options:
+
+| Option | Cost | Bandwidth | Notes |
+| --- | --- | --- | --- |
+| **Home machine + Cloudflare Tunnel** | $0, no card | Limited only by home ISP | Named tunnels are free/unlimited but need a domain on Cloudflare (partial CNAME setup works). Quick tunnels (`trycloudflare.com`) need no account/domain but rotate URLs and cap 200 in-flight requests — usable with a watchdog that updates `BACKEND_ORIGIN`. Machine must stay on. |
+| **Serv00** (FreeBSD shared hosting) | $0, no card | Unlimited transfer | 512 MB RAM, 15 processes, 3 open ports, PostgreSQL available, EU only. Terms restrict accounts to website hosting (long-running daemons not guaranteed; no proxy/tunnel software), manual signup approval, account deleted after 90 days without login. |
+| Render free (current) | $0, no card | 5 GB/month | The architectural bypass (direct-to-Tigris presigned transfers) already keeps backend traffic to small JSON, which is what makes 5 GB survivable. |
+
+Rejected: Back4app free container (256 MB RAM and stopped ~60 minutes after
+deploy), Hugging Face Docker Spaces (PRO required, sleeps), Koyeb ($29 card
+hold), Fly.io/Railway trials (card or expiring credit).
