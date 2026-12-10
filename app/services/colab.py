@@ -532,6 +532,33 @@ async def _load_agent_file(db: Any, token: str) -> Any:
     return record
 
 
+async def _load_agent_file_bytes(db: Any, token: str) -> bytes:
+    """Agent-file bytes via DB record, falling back to the public edge URL.
+
+    Edge-created artifacts (worker presign) exist only in D1/Tigris, so a DB
+    miss falls back to fetching through the public download endpoint.
+    """
+
+    try:
+        record = await _load_agent_file(db, token)
+    except AppError as exc:
+        if getattr(exc, "code", "") != "agent_file_not_found":
+            raise
+        base = (settings.public_base_url or "").rstrip("/")
+        if not base:
+            raise
+        async with httpx.AsyncClient(timeout=FILE_TIMEOUT, follow_redirects=True) as client:
+            response = await client.get(f"{base}/api/v1/agent/download/{token}")
+        if response.status_code >= 400:
+            raise AppError(
+                "Agent file not found for this project.",
+                status_code=404,
+                code="agent_file_not_found",
+            ) from None
+        return response.content
+    return await _read_agent_file_bytes(record)
+
+
 async def _read_agent_file_bytes(record: Any) -> bytes:
     """Read stored agent file bytes from local storage or Supabase."""
 
@@ -655,8 +682,49 @@ async def _upload_file_from_agent_file(
     token = str(arguments.get("file_token") or arguments.get("token") or "").strip()
     if not token:
         raise AppError("file_token is required.", status_code=400, code="colab_file_token_required")
-    record = await _load_agent_file(db, token)
+    try:
+        record = await _load_agent_file(db, token)
+    except AppError as exc:
+        if getattr(exc, "code", "") != "agent_file_not_found":
+            raise
+        record = None
     path = _remote_path(arguments)
+    if record is None:
+        # Edge-created artifacts live in D1/Tigris, not this DB: fetch straight
+        # from the public edge download URL inside Colab (no backend bytes,
+        # no inline size cap).
+        base = (settings.public_base_url or "").rstrip("/")
+        if not base:
+            raise AppError(
+                "Agent file not found for this project.",
+                status_code=404,
+                code="agent_file_not_found",
+            ) from None
+        dest = _normalize_colab_path(str(arguments.get("path") or "content/download.bin"))
+        download_url = f"{base}/api/v1/agent/download/{token}"
+        body = (
+            "import hashlib, json, os, urllib.request\n"
+            f"_dest = {dest!r}\n"
+            f"_url = {download_url!r}\n"
+            "os.makedirs(os.path.dirname(_dest) or '/content', exist_ok=True)\n"
+            "_h = hashlib.sha256(); _size = 0\n"
+            "with urllib.request.urlopen(_url, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
+            "    while True:\n"
+            "        _c = _r.read(1024 * 1024)\n"
+            "        if not _c: break\n"
+            "        _f.write(_c); _h.update(_c); _size += len(_c)\n"
+            "_out = {'sha256': _h.hexdigest(), 'size': _size, 'path': _dest}\n"
+            "print('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+        )
+        meta = await _exec_snippet(integration, arguments, body, timeout=900.0)
+        return {
+            "ok": True,
+            "path": dest,
+            "bytes_uploaded": int(meta.get("size") or 0),
+            "sha256": meta.get("sha256"),
+            "source_file_token": token,
+            "via": "edge-download",
+        }
     max_bytes = int(arguments.get("max_bytes") or MAX_INLINE_FILE_BYTES)
     data = await _read_agent_file_bytes(record)
     if len(data) > max_bytes:
@@ -941,8 +1009,7 @@ async def _execute_script(
     elif file_token:
         if db is None:
             raise AppError("Database context is required for file_token sources.", status_code=500, code="colab_context_missing")
-        record = await _load_agent_file(db, file_token)
-        data = await _read_agent_file_bytes(record)
+        data = await _load_agent_file_bytes(db, file_token)
         try:
             source = data.decode("utf-8")
         except UnicodeDecodeError as exc:
