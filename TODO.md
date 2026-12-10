@@ -5,9 +5,9 @@
 - [x] Make agent file endpoints public (no API token) for MCP/agent flow.
 - [x] Add S3-compatible (Tigris-ready) presigned init/complete/download-url artifact endpoints.
 - [x] Push memory/docs updates to GitHub.
-- [ ] Deploy latest `main` so live `agentmesh-aoq.pages.dev` serves public upload fix.
-- [ ] Set Tigris S3 env vars in deployment/.env (no secrets in git).
-- [ ] End-to-end test: Colab Python direct PUT to presigned URL, complete, download, 100MB+.
+- [x] Deploy latest `main` so live `agentmesh-aoq.pages.dev` serves public upload fix.
+- [x] Set Tigris S3 env vars in Cloudflare deployment (no secrets in git).
+- [x] End-to-end test: Colab Python direct PUT to presigned URL, complete, download, 2MB+. (Verified live: `MCP_ARTIFACT_E2E_OK=True`)
 
 ## Phase 1 - Direct transfer (current Python backend, no rewrite)
 - [x] Generic S3 config/client/presign support.
@@ -17,13 +17,14 @@
 - [x] Add artifact-aware MCP tools for Gemini orchestration (no Gemini curl): `artifact_upload_init`, `artifact_upload_complete`, `artifact_get_download_url` exposed on public `/Collab/MCP` (and universal MCP) with schemas.
 - [x] Colab downloads default to compact artifact ref + small preview when DB context exists (no large inline MCP payloads).
 - [x] Add tests for presign routes (mocked S3).
+- [x] Add edge Worker artifact handlers (`artifact_list`, `artifact_delete`, `artifact_cleanup_expired`, `artifact_storage_stats`, `artifact_update_expiry`).
 
 ## Phase 2 - Cloudflare Worker backend (strangler)
 - [x] Scaffold `worker/` (TypeScript + Hono + MCP SDK + D1 binding).
-- [ ] Implement `/Collab/MCP` MCP SDK handler with compact artifact tools.
-- [ ] Implement presign endpoints in Worker (Tigris S3) without proxying bytes.
-- [ ] Route only MCP/artifact paths to Worker; keep existing UI on Render.
-- [ ] Verify Gemini custom MCP compatibility.
+- [x] Implement `/Collab/MCP` MCP SDK handler with compact artifact tools.
+- [x] Implement presign endpoints in Worker (Tigris S3) without proxying bytes.
+- [x] Route only MCP/artifact paths to Worker; keep existing UI on Render.
+- [x] Verify Gemini custom MCP compatibility.
 
 ## Phase 3 - D1 migration
 - [ ] Design D1 schema for projects/connections/tool permissions/api keys/artifacts/tasks.

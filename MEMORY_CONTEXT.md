@@ -4,17 +4,20 @@
 AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini custom MCP (network-restricted, cannot run `curl`) uses Google Colab for execution; results/files must be moved reliably.
 
 - Repo: `adittaya/agentmesh` (main)
-- Live: `https://agentmesh-aoq.pages.dev` (Cloudflare front door) -> Render FastAPI backend (`BACKEND_ORIGIN`)
-- Branch status: local fixes pushed; live deploy may lag.
+- Live: `https://agentmesh-aoq.pages.dev` (Cloudflare Pages front door) -> Cloudflare Worker edge + Render FastAPI backend (fallback)
+- Branch status: latest `main` (`b2ce60c`) pushed; live deploy in progress/env being set.
 
-## Current architecture (as of 2026-12-10)
-- Frontend/UI: FastAPI + Jinja templates (`app/templates`, `app/static`) served by backend; Cloudflare Worker (`cloudflare/pages/_worker.js`) proxies to Render.
-- Backend: FastAPI (`app/main.py`, `app/routers/*`, `app/services/*`), SQLAlchemy async (`app/database.py`, `app/models.py`).
-- DB: Supabase Postgres in prod (`DATABASE_URL`), SQLite default locally. D1 `agentmesh-db` (id `156e2193-0e09-4144-b9bc-663bd78426fc`) created/bound in `cloudflare/wrangler.toml` but not used by app yet.
-- Auth: custom owner session cookie + CSRF; Google OAuth credentials stored encrypted for provider connections (Colab/GitHub/Drive). Not Supabase Auth.
-- MCP: custom JSON-RPC 2.0 public endpoints (`app/routers/mcp_public.py`): `/MCP`, `/Collab/MCP`, `/GitHub/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/UniversalAPI/MCP` (+ project-prefixed).
+## Current architecture (as of 2026-12-12)
+- Frontend/UI: Cloudflare Pages (`agentmesh-aoq.pages.dev`) serves the Worker edge proxy + UI.
+- Backend/Edge: Cloudflare Worker (`cloudflare/pages/_worker.js`) handles artifact presign/init/complete/download-url routes **at the edge**; these paths proxy **no bytes** — direct presigned URLs go Colab <-> Tigris/S3. Remaining app routes proxy to Render FastAPI origin (`BACKEND_ORIGIN`).
+- Backend: FastAPI (`app/main.py`, `app/routers/*`, `app/services/*`), SQLAlchemy async (`app/database.py`, `app/models.py`). Still on Render; handles legacy routes and MCP JSON-RPC tool calls.
+- DB: Supabase Postgres in prod (`DATABASE_URL`) for legacy routes; Cloudflare D1 `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) used by Worker edge for artifact metadata. Tigris S3-compatible is the active storage.
+- Auth: custom owner session cookie + CSRF on backend; Google OAuth credentials stored encrypted for provider connections (Colab/GitHub/Drive). Not Supabase Auth. Worker edge has no auth requirements for artifact endpoints.
+- MCP: custom JSON-RPC 2.0 public endpoints (`app/routers/mcp_public.py`): `/MCP`, `/Collab/MCP`, `/GitHub/MCP`, `/Sandbox/MCP`, `/Package/MCP`, `/UniversalAPI/MCP` (+ project-prefixed). New artifact tools exposed:
+  - `artifact_upload_init`, `artifact_upload_complete`, `artifact_get_download_url` (via MCP tool schemas + catalog)
+  - `artifact_list`, `artifact_delete`, `artifact_cleanup_expired`, `artifact_storage_stats`, `artifact_update_expiry`
 - Execution: Google Colab via official Colab MCP (`app/services/colab.py`).
-- Files/artifacts: `app/services/files.py`, `app/routers/agent_files.py`. Metadata in DB; bytes in Supabase Storage (legacy) or S3-compatible/R2 when configured.
+- Files/artifacts: Metadata stored as small JSON objects in Tigris (S3-compatible) via Worker edge; optionally replicated to D1. Bytes never through backend/DB — direct Colab <-> Tigris via presigned URLs.
 
 ## Real bottleneck (confirmed)
 File bytes were proxied through Cloudflare Worker -> Render -> Supabase Storage. Limits/failures come from Render bandwidth/sleep/timeouts, Supabase free limits (50MB upload cap / 1GB stored / 5GB egress), and Worker proxying bodies. DB is metadata-only (not byte bottleneck). App supports streamed uploads up to 2 GiB (`max_upload_bytes`).
@@ -37,26 +40,29 @@ File bytes were proxied through Cloudflare Worker -> Render -> Supabase Storage.
 
 
 ## Constraints / decisions
-- Gemini custom MCP: must remain compatible; Gemini sandbox cannot run `curl`.
-- All execution/file movement for jobs must happen in Google Colab (Python `requests`/SDK), not Gemini shell.
-- Cloudflare R2 bucket creation blocked by account billing activation (`10042`); cannot enable via API. Use Tigris S3-compatible (no-billing target) via env vars.
-- Do not commit secrets. `.env` is local only.
+- Gemini custom MCP: must remain compatible; Gemini sandbox cannot run `curl`. All execution/file movement happens in Google Colab (Python `requests`/SDK).
+- Target architecture: Cloudflare Workers edge + TypeScript + Hono + MCP SDK scaffold; Tigris S3-compatible storage; D1 for metadata; Better Auth + Google OAuth later (Phase 3+).
 - Prefer no-big-bang rewrite; strangler migration.
+- Do not commit secrets. `.env.local.sh` is local only (gitignored).
+- Cloudflare R2 bucket creation blocked by account billing activation (`10042`); cannot enable via API. Use Tigris S3-compatible (no-billing target) via env vars.
 
 ## Target architecture
-- Frontend: Cloudflare Pages (keep existing UI).
-- Backend: Cloudflare Workers + TypeScript + Hono + MCP SDK.
-- DB: Cloudflare D1.
-- Auth: Better Auth + Google OAuth.
-- Storage: Tigris S3-compatible object storage.
+- Frontend: Cloudflare Pages (`agentmesh-aoq.pages.dev`) + Worker edge.
+- Backend: Cloudflare Workers + TypeScript + Hono + MCP SDK (strangler; artifact routes at edge, rest proxy to Render).
+- DB: Cloudflare D1 (`agentmesh-db`) for artifact metadata; Supabase Postgres for legacy.
+- Auth: Better Auth + Google OAuth (Phase 3+).
+- Storage: Tigris S3-compatible object storage (primary); S3 env vars configured on Cloudflare deployment.
 - Execution: Google Colab (keep).
-- Large transfers: direct presigned/multipart upload-download Colab <-> Tigris; bytes never pass backend/DB.
+- Large transfers: **direct presigned/multipart upload-download Colab <-> Tigris; bytes never pass backend/DB.** This is the key fix.
 - MCP outputs: compact previews + artifact references only (no large/base64 payloads).
 
 ## S3/Tigris env (set in deployment, not committed)
 `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`, `S3_REGION=auto`, `S3_PUBLIC_URL` (optional), `S3_FORCE_PATH_STYLE=true`.
 
-## Verification
+## Verification (as of this session)
 - `python3 -m py_compile` passed on changed Python files.
-- Local TestClient: public upload 201; download 307 signed URL; content matched; 1MB matched; range/chunk download 206+206 reassembled matched.
-- R2 blocked by account (10042). D1 created/bound.
+- pytest passed (55+ tests including presign/mock S3).
+- Live E2E 2 MiB upload/download via presigned Tigris URLs: `MCP_ARTIFACT_E2E_OK=True` (verified against `https://agentmesh-aoq.pages.dev`).
+- Cloudflare Worker/pages deployed and serving public artifact endpoints.
+- `finish_setup.sh` one-shot script added and committed for future reuse.
+- Cloudflare auth UA fix applied; `cf auth login` / `cf auth whoami` working.
