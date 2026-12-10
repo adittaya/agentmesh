@@ -306,3 +306,35 @@ Tailscale Funnel avoids the domain problem entirely.
 **Updated no-card ranking:** home machine + Tailscale Funnel (or quick tunnel
 + watchdog) → Serv00 → stay on Render free. Pair any of them with Neon for
 Postgres.
+
+### Python Workers + Hyperdrive (assessed Dec 2026)
+
+Hyperdrive (100k queries/day free, every statement counts) lets a Worker reach
+Postgres via a pooled proxy. Python Workers (GA Sep 2026) run FastAPI via
+ASGI connectors on Pyodide, but with hard limits: **10 ms CPU/request on Free**
+(30 s default, up to 5 min on Paid), **128 MB memory per isolate** including
+WASM, 64 MiB worker size. Verified against this codebase:
+
+- **Async SQLAlchemy is unsupported** (no greenlet in Pyodide) — the app uses
+  `create_async_engine`/`AsyncSession` in every router (`app/database.py`).
+  A move would mean rewriting the data layer to sync SQLAlchemy + pg8000 with
+  lock-serialized calls, or raw asyncpg queries everywhere.
+- **The bridge cannot move**: `bridge_url` defaults to `http://127.0.0.1:8787`
+  — a local Node subprocess holding long-lived CodeSandbox WebSockets
+  (`app/services/bridge.py`). Workers cannot spawn processes or reach
+  localhost, so the bridge still needs its own host even if FastAPI moved.
+- **10 ms CPU is below this app's floor**: PBKDF2 password hashing
+  (`app/services/accounts.py`), Jinja dashboard rendering, large tool-catalog
+  JSON (`github_tool_schemas.json`), and base64 file chunking in
+  `app/services/colab.py` all exceed it (Cloudflare staff note even trivial
+  warm FastAPI handlers straddle 10 ms). 128 MB is also far below the 512 MB
+  the app already needs on Render free. Needs Workers Paid ($5/mo + card).
+- **httpx everywhere** (`AsyncClient` to Colab/GitHub/Drive/bridge) assumes
+  real sockets/TLS; Pyodide outbound networking is limited to the Workers
+  fetch/socket APIs, so that layer would need rewriting too.
+
+Verdict: correct for CRUD/auth-only apps, **not viable for AgentMesh** without
+a data-layer rewrite, bridge relocation, and Workers Paid. Hyperdrive also
+solves a problem already solved here (edge DB is D1; Postgres hosting is Neon
+free/no-card). The JS edge console already covers the auth/CRUD slice within
+Workers limits.
