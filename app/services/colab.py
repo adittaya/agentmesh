@@ -18,16 +18,25 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.exceptions import AppError
-from app.models import Integration
+from app.models import AgentFile, Integration
 from app.security import decrypt_secret, encrypt_secret
 from app.services.accounts import resolve_active_token
+from app.services.files import (
+    build_download_url,
+    create_presigned_upload,
+    make_stored_name,
+    make_token,
+    resolve_file_expiry,
+    safe_content_type,
+    safe_original_name,
+)
 from app.services.mcp_gateway import call_mcp_http, load_config, require_enabled
 
 COLAB_MCP_URL = "https://colaboratory.googleapis.com/mcp"
@@ -98,6 +107,21 @@ TOOL_ALIASES = {
     "colab_execute_script": "__execute_script__",
     "colab_download_file_to_dropzone": "__download_file__",
     "colab_upload_file_from_url": "__upload_file_from_url__",
+    # Advanced server-side file management for clients with small payload
+    # limits (e.g. Gemini): everything runs inside Colab and only compact
+    # JSON (metadata, ranges, hashes, match previews) crosses the MCP boundary.
+    "colab_list_files": "__list_files__",
+    "colab_file_info": "__file_info__",
+    "colab_read_range": "__read_range__",
+    "colab_write_chunk": "__write_chunk__",
+    "colab_manage_file": "__manage_file__",
+    "colab_grep_files": "__grep_files__",
+    "colab_zip_files": "__zip_files__",
+    "colab_unzip_file": "__unzip_file__",
+    "colab_system_info": "__system_info__",
+    "colab_run_file": "__run_file__",
+    "colab_upload_file_to_dropzone": "__upload_to_dropzone__",
+    "colab_fetch_url_to_dropzone": "__fetch_url_to_dropzone__",
 }
 
 # Advanced server-side tools that extend the upstream Colab MCP toolset for
@@ -107,6 +131,18 @@ ADVANCED_TOOLS = (
     "colab_execute_script",
     "colab_download_file_to_dropzone",
     "colab_upload_file_from_url",
+    "colab_list_files",
+    "colab_file_info",
+    "colab_read_range",
+    "colab_write_chunk",
+    "colab_manage_file",
+    "colab_grep_files",
+    "colab_zip_files",
+    "colab_unzip_file",
+    "colab_system_info",
+    "colab_run_file",
+    "colab_upload_file_to_dropzone",
+    "colab_fetch_url_to_dropzone",
 )
 
 SUPPORTED_TOOLS = frozenset(CANONICAL_TOOLS) | frozenset(LEGACY_TOOLS) | frozenset(ADVANCED_TOOLS)
@@ -968,6 +1004,616 @@ async def _install_packages(integration: Integration, arguments: dict[str, Any])
     return await call_colab_mcp(integration, "execute_code", call_args, timeout=FILE_TIMEOUT)
 
 
+# ── Advanced server-side file tools (compact payloads for small-limit clients) ──
+# Everything runs inside the Colab session; only compact JSON (metadata,
+# ranges, hashes, previews) crosses the MCP boundary, so clients with ~10 MB
+# tool-payload caps can manage arbitrarily large files.
+
+_FS_SNIPPET_HEADER = (
+    "import base64, hashlib, json, os, re, shutil, zipfile\n"
+    "def _p(p):\n"
+    "    p = str(p or '')\n"
+    "    if p.startswith('~/'):\n"
+    "        p = p[2:]\n"
+    "    if p == 'content':\n"
+    "        p = ''\n"
+    "    elif p.startswith('content/'):\n"
+    "        p = p[len('content/'):]\n"
+    "    base = '/content'\n"
+    "    full = os.path.normpath(os.path.join(base, p.lstrip('/')))\n"
+    "    if full != base and not full.startswith(base + '/'):\n"
+    "        raise ValueError('path escapes /content')\n"
+    "    return full\n"
+)
+
+_MAX_RANGE_BYTES = 1_000_000
+_MAX_CHUNK_BYTES = 4 * 1024 * 1024
+
+
+def _snippet(body: str) -> str:
+    return _FS_SNIPPET_HEADER + body + "\nprint('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+
+
+def _normalize_colab_path(value: str) -> str:
+    p = str(value or "").strip()
+    if p.startswith("~/"):
+        p = p[2:]
+    if p in {"", "content"}:
+        return "/content"
+    if p.startswith("content/"):
+        return "/" + p
+    if p.startswith("/"):
+        return p
+    return "/content/" + p
+
+
+def _parse_marker(stdout: str) -> dict[str, Any] | None:
+    marker = "AGENTMESH_RESULT="
+    index = stdout.rfind(marker)
+    if index == -1:
+        return None
+    try:
+        parsed = json.loads(stdout[index + len(marker) :].strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _stdout_of(response: Any) -> str:
+    payload = _tool_payload(response) if isinstance(response, dict) else {}
+    if isinstance(payload, dict):
+        if isinstance(payload.get("stdout"), str):
+            return payload["stdout"]
+        raw = payload.get("raw")
+        if isinstance(raw, str) and raw.strip().startswith("{"):
+            try:
+                inner = json.loads(raw)
+            except ValueError:
+                return ""
+            inner_payload = _tool_payload(inner if isinstance(inner, dict) else {})
+            if isinstance(inner_payload, dict) and isinstance(inner_payload.get("stdout"), str):
+                return inner_payload["stdout"]
+    return ""
+
+
+async def _exec_snippet(
+    integration: Integration,
+    arguments: dict[str, Any],
+    code: str,
+    *,
+    timeout: float = FILE_TIMEOUT,
+) -> dict[str, Any]:
+    """Execute a snippet in Colab and return its AGENTMESH_RESULT payload."""
+
+    call_args: dict[str, Any] = {
+        key: value
+        for key, value in arguments.items()
+        if key in {"runtime", "session", "executionId"}
+    }
+    if "session" not in call_args and "runtime" not in call_args:
+        target = (
+            arguments.get("session")
+            or arguments.get("runtime")
+            or arguments.get("target")
+            or arguments.get("name")
+        )
+        if target:
+            call_args["session" if "/sessions/" in str(target) else "runtime"] = target
+    call_args["code"] = code
+    response = await call_colab_mcp(integration, "execute_code", call_args, timeout=timeout)
+    stdout = _stdout_of(response)
+    parsed = _parse_marker(stdout)
+    if parsed is None:
+        raise AppError(
+            "Colab execution did not return a result marker.",
+            status_code=502,
+            code="colab_exec_marker_missing",
+            details={"stdout_preview": stdout[:500]},
+        )
+    if parsed.get("error"):
+        raise AppError(
+            str(parsed["error"])[:500], status_code=400, code="colab_tool_error"
+        )
+    return parsed
+
+
+async def _list_files(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    path = str(arguments.get("path") or "content")
+    body = (
+        f"_path = _p({path!r})\n"
+        "if os.path.isfile(_path):\n"
+        "    _out = {'path': _path, 'entries': [{'name': os.path.basename(_path), "
+        "'size': os.path.getsize(_path), 'type': 'file'}], 'total': 1, 'truncated': False}\n"
+        "elif os.path.isdir(_path):\n"
+        "    _ents = []\n"
+        "    for _e in sorted(os.scandir(_path), key=lambda e: e.name):\n"
+        "        _ents.append({'name': _e.name, "
+        "'size': (_e.stat().st_size if not _e.is_dir() else None), "
+        "'type': 'dir' if _e.is_dir() else 'file'})\n"
+        "    _out = {'path': _path, 'entries': _ents[:200], 'total': len(_ents), "
+        "'truncated': len(_ents) > 200}\n"
+        "else:\n"
+        "    _out = {'path': _path, 'entries': [], 'total': 0, 'truncated': False, 'exists': False}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _file_info(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    path = str(arguments.get("path") or "")
+    if not path.strip():
+        raise AppError("path is required.", status_code=400, code="colab_file_path_required")
+    body = (
+        f"_path = _p({path!r})\n"
+        "if not os.path.exists(_path):\n"
+        "    _out = {'path': _path, 'exists': False}\n"
+        "elif os.path.isdir(_path):\n"
+        "    _out = {'path': _path, 'exists': True, 'is_dir': True, 'size': None}\n"
+        "else:\n"
+        "    _h = hashlib.sha256(); _size = 0\n"
+        "    with open(_path, 'rb') as _f:\n"
+        "        for _chunk in iter(lambda: _f.read(1024 * 1024), b''):\n"
+        "            _h.update(_chunk); _size += len(_chunk)\n"
+        "    _out = {'path': _path, 'exists': True, 'is_dir': False, 'size': _size, "
+        "'sha256': _h.hexdigest()}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _read_range(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    path = str(arguments.get("path") or "")
+    if not path.strip():
+        raise AppError("path is required.", status_code=400, code="colab_file_path_required")
+    try:
+        offset = int(arguments.get("offset") or 0)
+        max_bytes = int(arguments.get("max_bytes") or 262_144)
+    except (TypeError, ValueError):
+        raise AppError(
+            "offset and max_bytes must be integers.", status_code=400, code="colab_range_invalid"
+        ) from None
+    if offset < 0:
+        raise AppError("offset must be >= 0.", status_code=400, code="colab_range_invalid")
+    if max_bytes < 1 or max_bytes > _MAX_RANGE_BYTES:
+        raise AppError(
+            f"max_bytes must be between 1 and {_MAX_RANGE_BYTES}.",
+            status_code=400,
+            code="colab_range_too_large",
+        )
+    encoding = str(arguments.get("encoding") or "text").lower()
+    if encoding not in {"text", "base64"}:
+        raise AppError(
+            "encoding must be 'text' or 'base64'.", status_code=400, code="colab_range_encoding"
+        )
+    body = (
+        f"_path = _p({path!r})\n"
+        f"_offset = {offset!r}\n"
+        f"_max = {max_bytes!r}\n"
+        f"_enc = {encoding!r}\n"
+        "_size = os.path.getsize(_path)\n"
+        "with open(_path, 'rb') as _f:\n"
+        "    _f.seek(_offset)\n"
+        "    _data = _f.read(_max)\n"
+        "_content = _data.decode('utf-8', 'replace') if _enc == 'text' "
+        "else base64.b64encode(_data).decode('ascii')\n"
+        "_out = {'path': _path, 'size': _size, 'offset': _offset, "
+        "'next_offset': _offset + len(_data), 'truncated': _offset + len(_data) < _size, "
+        "'encoding': _enc, 'content': _content, "
+        "'range_sha256': hashlib.sha256(_data).hexdigest()}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _write_chunk(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    path = str(arguments.get("path") or "")
+    if not path.strip():
+        raise AppError("path is required.", status_code=400, code="colab_file_path_required")
+    mode = str(arguments.get("mode") or "append").lower()
+    if mode not in {"append", "overwrite", "offset"}:
+        raise AppError(
+            "mode must be 'append', 'overwrite' or 'offset'.",
+            status_code=400,
+            code="colab_chunk_mode_invalid",
+        )
+    content = arguments.get("content")
+    content_b64 = arguments.get("content_base64")
+    if content is None and content_b64 is None:
+        raise AppError(
+            "Provide 'content' or 'content_base64'.", status_code=400, code="colab_chunk_required"
+        )
+    if content is not None and content_b64 is not None:
+        raise AppError(
+            "Provide only one of 'content' and 'content_base64'.",
+            status_code=400,
+            code="colab_chunk_ambiguous",
+        )
+    if content_b64 is not None:
+        approx = max(0, len(str(content_b64)) * 3 // 4)
+        if approx > _MAX_CHUNK_BYTES:
+            raise AppError(
+                "Chunk too large for one MCP call; use colab_fetch_url_to_dropzone "
+                "or the artifact tools for large transfers.",
+                status_code=413,
+                code="colab_chunk_too_large",
+            )
+        payload_expr = f"base64.b64decode({str(content_b64)!r})"
+    else:
+        if len(str(content).encode()) > _MAX_CHUNK_BYTES:
+            raise AppError(
+                "Chunk too large for one MCP call; use colab_fetch_url_to_dropzone "
+                "or the artifact tools for large transfers.",
+                status_code=413,
+                code="colab_chunk_too_large",
+            )
+        payload_expr = f"{str(content)!r}.encode()"
+    try:
+        offset = int(arguments.get("offset") or 0)
+    except (TypeError, ValueError):
+        raise AppError("offset must be an integer.", status_code=400, code="colab_chunk_invalid") from None
+    if offset < 0:
+        raise AppError("offset must be >= 0.", status_code=400, code="colab_chunk_invalid")
+    body = (
+        f"_path = _p({path!r})\n"
+        f"_data = {payload_expr}\n"
+        f"_mode = {mode!r}\n"
+        f"_offset = {offset!r}\n"
+        "os.makedirs(os.path.dirname(_path) or '/content', exist_ok=True)\n"
+        "if _mode == 'append':\n"
+        "    with open(_path, 'ab') as _f: _f.write(_data)\n"
+        "elif _mode == 'overwrite':\n"
+        "    with open(_path, 'wb') as _f: _f.write(_data)\n"
+        "else:\n"
+        "    if not os.path.exists(_path): open(_path, 'wb').close()\n"
+        "    with open(_path, 'r+b') as _f:\n"
+        "        _f.seek(_offset); _f.write(_data)\n"
+        "_out = {'path': _path, 'size': os.path.getsize(_path), 'written': len(_data), "
+        "'mode': _mode, 'chunk_sha256': hashlib.sha256(_data).hexdigest()}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _manage_file(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    action = str(arguments.get("action") or "").lower()
+    if action not in {"copy", "move", "delete", "mkdir"}:
+        raise AppError(
+            "action must be 'copy', 'move', 'delete' or 'mkdir'.",
+            status_code=400,
+            code="colab_manage_action_invalid",
+        )
+    source = str(arguments.get("source") or arguments.get("path") or "")
+    if not source.strip():
+        raise AppError("source is required.", status_code=400, code="colab_manage_source_required")
+    dest = str(arguments.get("dest") or arguments.get("destination") or "")
+    if action in {"copy", "move"} and not dest.strip():
+        raise AppError(
+            "dest is required for copy/move.", status_code=400, code="colab_manage_dest_required"
+        )
+    body = (
+        f"_action = {action!r}\n"
+        f"_src = _p({source!r})\n"
+        f"_dst = _p({dest!r}) if {dest!r} else None\n"
+        "if _action == 'mkdir':\n"
+        "    os.makedirs(_src, exist_ok=True)\n"
+        "    _out = {'action': _action, 'path': _src, 'exists': os.path.exists(_src)}\n"
+        "elif _action == 'delete':\n"
+        "    if os.path.isdir(_src):\n"
+        "        shutil.rmtree(_src)\n"
+        "    elif os.path.exists(_src):\n"
+        "        os.remove(_src)\n"
+        "    _out = {'action': _action, 'path': _src, 'exists_after': os.path.exists(_src)}\n"
+        "elif _action == 'copy':\n"
+        "    os.makedirs(os.path.dirname(_dst) or '/content', exist_ok=True)\n"
+        "    if os.path.isdir(_src): shutil.copytree(_src, _dst, dirs_exist_ok=True)\n"
+        "    else: shutil.copy2(_src, _dst)\n"
+        "    _out = {'action': _action, 'source': _src, 'dest': _dst, "
+        "'size': (os.path.getsize(_dst) if os.path.isfile(_dst) else None)}\n"
+        "else:\n"
+        "    os.makedirs(os.path.dirname(_dst) or '/content', exist_ok=True)\n"
+        "    shutil.move(_src, _dst)\n"
+        "    _out = {'action': _action, 'source': _src, 'dest': _dst, "
+        "'exists_after': os.path.exists(_dst)}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _grep_files(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    pattern = str(arguments.get("pattern") or "")
+    if not pattern:
+        raise AppError("pattern is required.", status_code=400, code="colab_grep_pattern_required")
+    raw_paths = arguments.get("paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raw_paths = [arguments.get("path") or "content"]
+    paths = [str(p) for p in raw_paths if str(p).strip()][:20]
+    case_sensitive = bool(arguments.get("case_sensitive", True))
+    max_matches = int(arguments.get("max_matches") or 50)
+    max_matches = max(1, min(max_matches, 100))
+    body = (
+        f"_pattern = {pattern!r}\n"
+        f"_case = {case_sensitive!r}\n"
+        f"_max = {max_matches!r}\n"
+        f"_raw_paths = {paths!r}\n"
+        "try:\n"
+        "    _rx = re.compile(_pattern, 0 if _case else re.IGNORECASE)\n"
+        "except re.error as _e:\n"
+        "    _out = {'error': f'invalid regex: {_e}'}\n"
+        "else:\n"
+        "    _matches = []; _scanned = 0; _skipped = 0\n"
+        "    for _raw in _raw_paths:\n"
+        "        _root = _p(_raw)\n"
+        "        if os.path.isfile(_root):\n"
+        "            _files = [_root]\n"
+        "        elif os.path.isdir(_root):\n"
+        "            _files = []\n"
+        "            for _dp, _dn, _fn in os.walk(_root):\n"
+        "                _dn.sort()\n"
+        "                for _fn1 in sorted(_fn):\n"
+        "                    _files.append(os.path.join(_dp, _fn1))\n"
+        "        else:\n"
+        "            continue\n"
+        "        for _fp in _files:\n"
+        "            if len(_matches) >= _max: break\n"
+        "            try:\n"
+        "                if os.path.getsize(_fp) > 2 * 1024 * 1024:\n"
+        "                    _skipped += 1; continue\n"
+        "                _scanned += 1\n"
+        "                with open(_fp, 'r', encoding='utf-8', errors='ignore') as _fh:\n"
+        "                    for _ln, _line in enumerate(_fh, 1):\n"
+        "                        if _rx.search(_line):\n"
+        "                            _matches.append({'file': _fp, 'line': _ln, "
+        "'text': _line.strip()[:300]})\n"
+        "                            if len(_matches) >= _max: break\n"
+        "            except OSError:\n"
+        "                _skipped += 1\n"
+        "    _out = {'matches': _matches, 'truncated': len(_matches) >= _max, "
+        "'files_scanned': _scanned, 'skipped': _skipped}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _zip_files(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    sources = arguments.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise AppError(
+            "sources must be a non-empty list.", status_code=400, code="colab_zip_sources_required"
+        )
+    dest = str(arguments.get("dest") or "content/archive.zip")
+    body = (
+        f"_sources = {[str(s) for s in sources]!r}\n"
+        f"_dest = _p({dest!r})\n"
+        "os.makedirs(os.path.dirname(_dest) or '/content', exist_ok=True)\n"
+        "_used = set(); _entries = []\n"
+        "with zipfile.ZipFile(_dest, 'w', zipfile.ZIP_DEFLATED) as _z:\n"
+        "    for _raw in _sources:\n"
+        "        _src = _p(_raw)\n"
+        "        if os.path.isfile(_src):\n"
+        "            _arc = os.path.relpath(_src, '/content')\n"
+        "            _n = 2\n"
+        "            while _arc in _used:\n"
+        "                _arc = f\"{os.path.relpath(_src, '/content')} ({_n})\"; _n += 1\n"
+        "            _used.add(_arc); _z.write(_src, _arc); _entries.append(_arc)\n"
+        "        elif os.path.isdir(_src):\n"
+        "            for _dp, _dn, _fn in os.walk(_src):\n"
+        "                _dn.sort()\n"
+        "                for _fn1 in sorted(_fn):\n"
+        "                    _full = os.path.join(_dp, _fn1)\n"
+        "                    _arc = os.path.relpath(_full, '/content')\n"
+        "                    _used.add(_arc); _z.write(_full, _arc); _entries.append(_arc)\n"
+        "_h = hashlib.sha256()\n"
+        "with open(_dest, 'rb') as _f:\n"
+        "    for _c in iter(lambda: _f.read(1024 * 1024), b''): _h.update(_c)\n"
+        "_out = {'dest': _dest, 'size': os.path.getsize(_dest), "
+        "'sha256': _h.hexdigest(), 'entries': _entries[:200], 'total': len(_entries)}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _unzip_file(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    archive = str(arguments.get("archive") or arguments.get("path") or "")
+    if not archive.strip():
+        raise AppError("archive is required.", status_code=400, code="colab_unzip_archive_required")
+    dest_dir = str(arguments.get("dest_dir") or arguments.get("dest") or "content/extracted")
+    body = (
+        f"_arc = _p({archive!r})\n"
+        f"_dest = _p({dest_dir!r})\n"
+        "os.makedirs(_dest, exist_ok=True)\n"
+        "with zipfile.ZipFile(_arc) as _z:\n"
+        "    _names = _z.namelist()\n"
+        "    _z.extractall(_dest)\n"
+        "_out = {'dest_dir': _dest, 'entries': _names[:200], 'total': len(_names), "
+        "'truncated': len(_names) > 200}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _system_info(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    body = (
+        "import importlib.metadata, platform, shutil, sys\n"
+        "_usage = shutil.disk_usage('/content')\n"
+        "_mem = {}\n"
+        "try:\n"
+        "    with open('/proc/meminfo') as _f:\n"
+        "        for _line in _f:\n"
+        "            _k, _, _v = _line.partition(':')\n"
+        "            if _k in {'MemTotal', 'MemAvailable'}:\n"
+        "                _mem[_k] = int(_v.split()[0])\n"
+        "except OSError:\n"
+        "    pass\n"
+        "_pkgs = sorted(\n"
+        "    (d.metadata.get('Name') or '') for d in importlib.metadata.distributions()\n"
+        ")\n"
+        "_pkgs = [p for p in _pkgs if p]\n"
+        "_out = {'python': platform.python_version(), 'executable': sys.executable, "
+        "'cpu_count': os.cpu_count(), "
+        "'disk': {'total': _usage.total, 'used': _usage.used, 'free': _usage.free}, "
+        "'memory_kb': _mem, 'packages': _pkgs[:100], 'package_count': len(_pkgs)}\n"
+    )
+    return await _exec_snippet(integration, arguments, _snippet(body))
+
+
+async def _run_file(integration: Integration, arguments: dict[str, Any]) -> dict[str, Any]:
+    raw_path = str(arguments.get("path") or "").strip()
+    if not raw_path:
+        raise AppError("path is required.", status_code=400, code="colab_run_file_path_required")
+    normalized = _normalize_colab_path(raw_path)
+    argv_args = arguments.get("args") if isinstance(arguments.get("args"), list) else []
+    argv = ["agentmesh"] + [str(a) for a in argv_args][:100]
+    code = (
+        "import sys\n"
+        f"sys.argv = {argv!r}\n"
+        f"exec(compile(open({normalized!r}).read(), {normalized!r}, 'exec'), "
+        f"{{'__name__': '__main__', '__file__': {normalized!r}}})\n"
+    )
+    call_args: dict[str, Any] = {
+        key: value
+        for key, value in arguments.items()
+        if key in {"runtime", "session", "executionId"}
+    }
+    if "session" not in call_args and "runtime" not in call_args:
+        target = (
+            arguments.get("session")
+            or arguments.get("runtime")
+            or arguments.get("target")
+            or arguments.get("name")
+        )
+        if target:
+            call_args["session" if "/sessions/" in str(target) else "runtime"] = target
+    call_args["code"] = code
+    response = await call_colab_mcp(integration, "execute_code", call_args)
+    payload = _tool_payload(response) if isinstance(response, dict) else {}
+    return {"ok": True, "path": normalized, "execution": payload}
+
+
+async def _direct_put_from_colab(
+    integration: Integration,
+    arguments: dict[str, Any],
+    *,
+    db: Any | None,
+    request_base_url: str | None,
+    mode: str,
+) -> dict[str, Any]:
+    """Transfer a Colab file (or a URL fetched in Colab) straight to storage.
+
+    The file bytes go Colab -> presigned storage URL directly; only the
+    size/SHA-256 marker crosses the MCP boundary back to the handler.
+    """
+
+    if db is None:
+        raise AppError(
+            "Database context is required to create a dropzone artifact.",
+            status_code=500,
+            code="colab_context_missing",
+        )
+    url = str(arguments.get("url") or "").strip()
+    raw_path = str(arguments.get("path") or "").strip()
+    if mode == "fetch":
+        if not url or urlsplit(url).scheme not in {"http", "https"}:
+            raise AppError(
+                "url must be an http(s) URL.", status_code=400, code="colab_fetch_url_required"
+            )
+        if not raw_path:
+            base = unquote(urlsplit(url).path.rsplit("/", 1)[-1]) or "download.bin"
+            raw_path = f"content/{base}"
+    elif not raw_path:
+        raise AppError("path is required.", status_code=400, code="colab_file_path_required")
+    filename_hint = str(arguments.get("filename") or raw_path.rsplit("/", 1)[-1] or "file.bin")
+    original = safe_original_name(filename_hint)
+    content_type = safe_content_type(str(arguments.get("content_type") or "application/octet-stream"))
+    token = make_token()
+    stored_name = make_stored_name(original, token)
+    try:
+        upload = create_presigned_upload(stored_name, content_type)
+    except Exception as exc:
+        raise AppError(
+            f"Direct upload unavailable: {exc}", status_code=502, code="colab_presign_failed"
+        ) from exc
+    presigned_url = str(upload.get("url") or "") if isinstance(upload, dict) else ""
+    if not presigned_url:
+        raise AppError(
+            "Storage did not return an upload URL.", status_code=502, code="colab_presign_failed"
+        )
+    try:
+        expires_at = resolve_file_expiry(
+            str(arguments.get("expires_in") or "7d"), default_days=settings.file_ttl_days
+        )
+    except ValueError as exc:
+        raise AppError(str(exc), status_code=400, code="colab_expiry_invalid") from exc
+    record = AgentFile(
+        project_id=getattr(integration, "project_id", None) or "default",
+        token=token,
+        original_name=original,
+        stored_name=stored_name,
+        content_type=content_type,
+        size_bytes=0,
+        sha256="",
+        expires_at=expires_at,
+    )
+    db.add(record)
+    await db.commit()
+    dest = _normalize_colab_path(raw_path)
+    if mode == "upload":
+        body = (
+            "import hashlib, json, os, urllib.request\n"
+            f"_src = {dest!r}\n"
+            f"_url = {presigned_url!r}\n"
+            "_size = os.path.getsize(_src)\n"
+            "_h = hashlib.sha256()\n"
+            "with open(_src, 'rb') as _f:\n"
+            "    for _c in iter(lambda: _f.read(1024 * 1024), b''):\n"
+            "        _h.update(_c)\n"
+            "_req = urllib.request.Request(_url, data=open(_src, 'rb'), method='PUT', "
+            "headers={'Content-Length': str(_size)})\n"
+            "with urllib.request.urlopen(_req, timeout=600) as _r:\n"
+            "    _st = _r.status\n"
+            "_out = {'sha256': _h.hexdigest(), 'size': _size, 'status': _st}\n"
+            "print('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+        )
+    else:
+        body = (
+            "import hashlib, json, os, urllib.request\n"
+            f"_src_url = {url!r}\n"
+            f"_dest = {dest!r}\n"
+            f"_put_url = {presigned_url!r}\n"
+            "os.makedirs(os.path.dirname(_dest) or '/content', exist_ok=True)\n"
+            "_h = hashlib.sha256(); _size = 0\n"
+            "with urllib.request.urlopen(_src_url, timeout=120) as _r, open(_dest, 'wb') as _f:\n"
+            "    while True:\n"
+            "        _c = _r.read(1024 * 1024)\n"
+            "        if not _c: break\n"
+            "        _f.write(_c); _h.update(_c); _size += len(_c)\n"
+            "_req = urllib.request.Request(_put_url, data=open(_dest, 'rb'), method='PUT', "
+            "headers={'Content-Length': str(_size)})\n"
+            "with urllib.request.urlopen(_req, timeout=900) as _r2:\n"
+            "    _st = _r2.status\n"
+            "_out = {'sha256': _h.hexdigest(), 'size': _size, 'status': _st, 'path': _dest}\n"
+            "print('AGENTMESH_RESULT=' + json.dumps(_out))\n"
+        )
+    try:
+        meta = await _exec_snippet(integration, arguments, body, timeout=900.0)
+    except Exception:
+        try:
+            await db.delete(record)
+            await db.commit()
+        except Exception:
+            pass
+        raise
+    record.size_bytes = int(meta.get("size") or 0)
+    record.sha256 = str(meta.get("sha256") or "")[:64]
+    await db.commit()
+    await db.refresh(record)
+    base = (request_base_url or settings.public_base_url or "").rstrip("/")
+    download_url = build_download_url(base, token) if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "token": token,
+        "artifact_id": token,
+        "filename": original,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "download_url": download_url,
+        "expires_at": record.expires_at.isoformat() if record.expires_at else "",
+        "path": dest,
+        "provider": "colab-direct",
+    }
+
+
 async def call_colab_tool(
     integration: Integration,
     tool_name: str,
@@ -1009,6 +1655,34 @@ async def call_colab_tool(
         return await _execute_script(integration, args, db=db)
     if canonical == "__upload_file_from_url__":
         return await _upload_file_from_url(integration, args, db=db)
+    if canonical == "__list_files__":
+        return await _list_files(integration, args)
+    if canonical == "__file_info__":
+        return await _file_info(integration, args)
+    if canonical == "__read_range__":
+        return await _read_range(integration, args)
+    if canonical == "__write_chunk__":
+        return await _write_chunk(integration, args)
+    if canonical == "__manage_file__":
+        return await _manage_file(integration, args)
+    if canonical == "__grep_files__":
+        return await _grep_files(integration, args)
+    if canonical == "__zip_files__":
+        return await _zip_files(integration, args)
+    if canonical == "__unzip_file__":
+        return await _unzip_file(integration, args)
+    if canonical == "__system_info__":
+        return await _system_info(integration, args)
+    if canonical == "__run_file__":
+        return await _run_file(integration, args)
+    if canonical == "__upload_to_dropzone__":
+        return await _direct_put_from_colab(
+            integration, args, db=db, request_base_url=request_base_url, mode="upload"
+        )
+    if canonical == "__fetch_url_to_dropzone__":
+        return await _direct_put_from_colab(
+            integration, args, db=db, request_base_url=request_base_url, mode="fetch"
+        )
     if canonical == "create_session":
         # The live endpoint rejects a caller-supplied sessionId.
         args.pop("sessionId", None)

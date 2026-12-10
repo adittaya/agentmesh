@@ -296,6 +296,57 @@ def test_orchestrate_parallel_remaps_to_colab(
     assert results[0]["result"]["stdout"] == "ok\n"
 
 
+def test_artifact_multipart_tools(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    client.portal.call(_enable, "colab_gpu", {"access_token": "fake-token"})
+    monkeypatch.setattr(
+        "app.routers.mcp_public.s3_multipart_init",
+        lambda stored, ct=None: {"upload_id": "up-1", "key": stored},
+    )
+    monkeypatch.setattr(
+        "app.routers.mcp_public.s3_multipart_part_url",
+        lambda stored, upload_id, n, expires_in=3600: f"https://storage.example/{stored}?part={n}",
+    )
+    created = client.post(
+        "/Collab/MCP",
+        json=_rpc(
+            "artifact_multipart_create",
+            {"filename": "big.bin", "size_bytes": 12_000_000, "part_size_bytes": 5_500_000},
+        ),
+    )
+    sc = created.json()["result"]["structuredContent"]
+    assert sc["upload_id"] == "up-1" and len(sc["parts"]) == 3 and sc["part_size_bytes"] == 5_500_000
+    token = sc["token"]
+
+    captured: dict[str, Any] = {}
+
+    def fake_complete(stored: str, upload_id: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+        captured.update(stored=stored, upload_id=upload_id, parts=parts)
+        return {"etag": "final"}
+
+    monkeypatch.setattr("app.routers.mcp_public.s3_multipart_complete", fake_complete)
+    done = client.post(
+        "/Collab/MCP",
+        json=_rpc(
+            "artifact_multipart_complete",
+            {
+                "token": token,
+                "upload_id": "up-1",
+                "parts": [
+                    {"part_number": 2, "etag": "e2"},
+                    {"part_number": 1, "etag": "e1"},
+                ],
+                "size_bytes": 12_000_000,
+                "sha256": "b" * 64,
+            },
+        ),
+    )
+    assert done.json()["result"]["structuredContent"]["ok"] is True
+    assert captured["parts"] == [
+        {"PartNumber": 1, "ETag": "e1"},
+        {"PartNumber": 2, "ETag": "e2"},
+    ]
+
+
 def test_tools_list_uses_catalog(client: TestClient) -> None:
     response = client.post("/Sandbox/MCP", json={"jsonrpc": "2.0", "method": "tools/list", "id": 7})
     data = response.json()

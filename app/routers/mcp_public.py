@@ -63,10 +63,15 @@ from app.services.execution import iso_utc
 from app.services.files import (
     create_presigned_download,
     create_presigned_upload,
+    delete_agent_file,
     expires_in_days,
     make_stored_name,
     make_token,
     resolve_file_expiry,
+    s3_multipart_abort,
+    s3_multipart_complete,
+    s3_multipart_init,
+    s3_multipart_part_url,
     safe_content_type,
     safe_original_name,
 )
@@ -846,6 +851,20 @@ COLAB_TOOL_NAMES = {
     "colab_execute_script": _colab_tool,
     "colab_download_file_to_dropzone": _colab_tool,
     "colab_upload_file_from_url": _colab_tool,
+    # Advanced server-side file management (compact payloads for clients
+    # with small tool limits, e.g. Gemini ~10 MB per call).
+    "colab_list_files": _colab_tool,
+    "colab_file_info": _colab_tool,
+    "colab_read_range": _colab_tool,
+    "colab_write_chunk": _colab_tool,
+    "colab_manage_file": _colab_tool,
+    "colab_grep_files": _colab_tool,
+    "colab_zip_files": _colab_tool,
+    "colab_unzip_file": _colab_tool,
+    "colab_system_info": _colab_tool,
+    "colab_run_file": _colab_tool,
+    "colab_upload_file_to_dropzone": _colab_tool,
+    "colab_fetch_url_to_dropzone": _colab_tool,
     # Short aliases for the advanced Colab tools.
     "run_parallel": _colab_tool,
     "execute_script": _colab_tool,
@@ -1023,10 +1042,158 @@ async def _artifact_get_download_url(
     }
 
 
+async def _artifact_multipart_create(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    """Start a direct multipart upload for very large files (compact JSON only)."""
+
+    filename = _arg(args, "filename")
+    content_type = safe_content_type(str(args.get("content_type") or "application/octet-stream"))
+    expires_in = str(args.get("expires_in") or "7d")
+    try:
+        expires_at = resolve_file_expiry(expires_in, default_days=settings.file_ttl_days)
+    except ValueError as exc:
+        raise _RpcError(INVALID_PARAMS, str(exc))
+    raw_size = args.get("size_bytes")
+    size = int(raw_size) if isinstance(raw_size, (int, float)) and raw_size is not None else 0
+    if size > settings.max_upload_bytes:
+        raise _RpcError(INVALID_PARAMS, f"size_bytes exceeds {settings.max_upload_bytes} limit")
+    min_part = 5 * 1024 * 1024
+    try:
+        part_size = int(args.get("part_size_bytes") or 8 * min_part)
+    except (TypeError, ValueError):
+        raise _RpcError(INVALID_PARAMS, "part_size_bytes must be an integer") from None
+    if part_size < min_part:
+        raise _RpcError(INVALID_PARAMS, f"part_size_bytes must be at least {min_part} (S3 minimum)")
+    if size > 0:
+        part_count = -(-size // part_size)
+        if part_count > 1000:
+            part_size = -(-size // 1000)
+            part_size = -(-part_size // (1024 * 1024)) * 1024 * 1024
+            part_count = -(-size // part_size)
+    else:
+        try:
+            part_count = int(args.get("part_count") or 1)
+        except (TypeError, ValueError):
+            raise _RpcError(INVALID_PARAMS, "part_count must be an integer") from None
+        part_count = max(1, min(part_count, 1000))
+    token = make_token()
+    original_name = safe_original_name(filename)
+    stored_name = make_stored_name(original_name, token)
+    try:
+        init = s3_multipart_init(stored_name, content_type)
+        parts = [
+            {"part_number": n, "url": s3_multipart_part_url(stored_name, init["upload_id"], n)}
+            for n in range(1, part_count + 1)
+        ]
+    except Exception as exc:
+        raise _RpcError(APP_ERROR, f"Multipart upload unavailable: {exc}") from exc
+    record = AgentFile(
+        project_id=get_project_id(db),
+        token=token,
+        original_name=original_name,
+        stored_name=stored_name,
+        content_type=content_type,
+        size_bytes=size,
+        sha256="",
+        expires_at=expires_at,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+    base = (settings.public_base_url or "").rstrip("/")
+    download_url = f"{base}/api/v1/agent/download/{token}" if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "token": token,
+        "artifact_id": token,
+        "upload_id": init["upload_id"],
+        "key": stored_name,
+        "filename": original_name,
+        "part_size_bytes": part_size,
+        "parts": parts,
+        "download_url": download_url,
+        "expires_at": iso_utc(record.expires_at) or "",
+        "note": "PUT each part's bytes to its URL from Colab (collect ETag response headers), then call artifact_multipart_complete with the parts list.",
+    }
+
+
+async def _artifact_multipart_complete(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    token = _arg(args, "token")
+    upload_id = str(args.get("upload_id") or "").strip()
+    if not upload_id:
+        raise _RpcError(INVALID_PARAMS, "upload_id is required.")
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise _RpcError(INVALID_PARAMS, "Artifact token not found.")
+    raw_parts = args.get("parts")
+    if not isinstance(raw_parts, list) or not raw_parts:
+        raise _RpcError(INVALID_PARAMS, "parts must be a non-empty list.")
+    parts: list[dict[str, Any]] = []
+    for item in raw_parts:
+        if not isinstance(item, dict):
+            raise _RpcError(INVALID_PARAMS, "Each part must be an object with part_number and etag.")
+        try:
+            part_number = int(item.get("part_number") or item.get("PartNumber") or 0)
+        except (TypeError, ValueError):
+            raise _RpcError(INVALID_PARAMS, "part_number must be an integer.") from None
+        etag = str(item.get("etag") or item.get("ETag") or "").strip()
+        if part_number < 1 or not etag:
+            raise _RpcError(INVALID_PARAMS, "Each part needs part_number >= 1 and an etag.")
+        parts.append({"PartNumber": part_number, "ETag": etag})
+    parts.sort(key=lambda p: p["PartNumber"])
+    try:
+        result = s3_multipart_complete(record.stored_name, upload_id, parts)
+    except Exception as exc:
+        raise _RpcError(APP_ERROR, f"Multipart complete failed: {exc}") from exc
+    if args.get("size_bytes") is not None:
+        record.size_bytes = int(args["size_bytes"])
+    if args.get("sha256"):
+        record.sha256 = str(args["sha256"])[:64]
+    await db.commit()
+    await db.refresh(record)
+    base = (settings.public_base_url or "").rstrip("/")
+    download_url = f"{base}/api/v1/agent/download/{token}" if base else f"/api/v1/agent/download/{token}"
+    return {
+        "ok": True,
+        "token": record.token,
+        "artifact_id": record.token,
+        "filename": record.original_name,
+        "size_bytes": record.size_bytes,
+        "sha256": record.sha256,
+        "download_url": download_url,
+        "expires_at": iso_utc(record.expires_at) or "",
+        "etag": result.get("etag", ""),
+    }
+
+
+async def _artifact_multipart_abort(
+    _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
+) -> Any:
+    token = _arg(args, "token")
+    upload_id = str(args.get("upload_id") or "").strip()
+    if not upload_id:
+        raise _RpcError(INVALID_PARAMS, "upload_id is required.")
+    record = await db.scalar(select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db)))
+    if record is None:
+        raise _RpcError(INVALID_PARAMS, "Artifact token not found.")
+    try:
+        s3_multipart_abort(record.stored_name, upload_id)
+    except Exception:
+        pass
+    await delete_agent_file(db, record)
+    return {"ok": True, "aborted": True, "token": token}
+
+
 ARTIFACT_TOOL_NAMES: dict[str, ToolHandler] = {
     "artifact_upload_init": _artifact_upload_init,
     "artifact_upload_complete": _artifact_upload_complete,
     "artifact_get_download_url": _artifact_get_download_url,
+    "artifact_multipart_create": _artifact_multipart_create,
+    "artifact_multipart_complete": _artifact_multipart_complete,
+    "artifact_multipart_abort": _artifact_multipart_abort,
 }
 
 # Expose artifact tools through Collab MCP too (same endpoint Gemini uses).

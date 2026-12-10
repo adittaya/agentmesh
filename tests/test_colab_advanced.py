@@ -365,3 +365,166 @@ async def test_execute_script_with_url_source(monkeypatch: pytest.MonkeyPatch) -
     assert result["source"] == "url"
     assert result["bytes"] == len("print(1)")
     assert calls[0][1]["code"] == "print(1)"
+
+
+def _marker_reply(payload: dict[str, Any]) -> dict[str, Any]:
+    stdout = "AGENTMESH_RESULT=" + json.dumps(payload) + "\n"
+    return {"result": {"structuredContent": {"stdout": stdout}}}
+
+
+async def test_list_files_executes_snippet_and_parses(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        calls.append((name, dict(args or {})))
+        return _marker_reply(
+            {"path": "/content", "entries": [{"name": "a.txt", "size": 3, "type": "file"}], "total": 1}
+        )
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    result = await call_colab_tool(
+        _integration(),
+        "colab_list_files",
+        {"session": "runtimes/r/sessions/s", "path": "content"},
+    )
+    assert result["total"] == 1 and result["entries"][0]["name"] == "a.txt"
+    assert calls[0][0] == "execute_code"
+    assert calls[0][1]["session"] == "runtimes/r/sessions/s"
+    assert "os.scandir" in calls[0][1]["code"]
+
+
+async def test_read_range_rejects_oversize_before_call() -> None:
+    with pytest.raises(Exception) as excinfo:
+        await call_colab_tool(
+            _integration(),
+            "colab_read_range",
+            {"path": "content/a.txt", "max_bytes": 2_000_000},
+        )
+    assert getattr(excinfo.value, "code", "") == "colab_range_too_large"
+
+
+async def test_write_chunk_append_and_oversize_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        calls.append(dict(args or {}))
+        return _marker_reply({"path": "/content/a.bin", "size": 5, "written": 5, "mode": "append"})
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    result = await call_colab_tool(
+        _integration(), "colab_write_chunk", {"path": "content/a.bin", "content": "hello"}
+    )
+    assert result["written"] == 5
+    assert "'ab'" in calls[0]["code"]
+
+    with pytest.raises(Exception) as excinfo:
+        await call_colab_tool(
+            _integration(),
+            "colab_write_chunk",
+            {"path": "content/a.bin", "content_base64": base64.b64encode(b"x" * (5 * 1024 * 1024)).decode()},
+        )
+    assert getattr(excinfo.value, "code", "") == "colab_chunk_too_large"
+
+
+async def test_grep_zip_system_info_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        code = str((args or {}).get("code") or "")
+        if "ZipFile" in code and "namelist" not in code:
+            return _marker_reply({"dest": "/content/a.zip", "size": 10, "sha256": "c" * 64, "entries": ["a.txt"]})
+        if "namelist" in code:
+            return _marker_reply({"dest_dir": "/content/extracted", "entries": ["a.txt"], "total": 1})
+        if "importlib.metadata" in code:
+            return _marker_reply({"python": "3.12.0", "packages": ["emoji"], "package_count": 1})
+        return _marker_reply({"matches": [{"file": "/content/a.txt", "line": 1, "text": "x"}], "files_scanned": 1})
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    grep = await call_colab_tool(_integration(), "colab_grep_files", {"pattern": "x", "path": "content"})
+    assert grep["matches"][0]["text"] == "x"
+    zipped = await call_colab_tool(_integration(), "colab_zip_files", {"sources": ["content/a.txt"]})
+    assert zipped["entries"] == ["a.txt"] and zipped["sha256"] == "c" * 64
+    info = await call_colab_tool(_integration(), "colab_system_info", {})
+    assert info["python"] == "3.12.0"
+
+
+async def test_run_file_executes_existing_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        calls.append(dict(args or {}))
+        return {"result": {"structuredContent": {"stdout": "ran\n"}}}
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    result = await call_colab_tool(
+        _integration(), "colab_run_file", {"path": "content/job.py", "args": ["--fast"]}
+    )
+    assert result["path"] == "/content/job.py"
+    assert "exec(compile(open('/content/job.py')" in calls[0]["code"]
+
+
+class _FakeDB:
+    def __init__(self) -> None:
+        self.added: list[Any] = []
+
+    def add(self, record: Any) -> None:
+        self.added.append(record)
+
+    async def commit(self) -> None:
+        return None
+
+    async def refresh(self, _record: Any) -> None:
+        return None
+
+    async def delete(self, _record: Any) -> None:
+        return None
+
+
+async def test_upload_file_to_dropzone_direct_put(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.services.colab.create_presigned_upload",
+        lambda stored, ct=None: {"url": "https://storage.example/put"},
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        calls.append(dict(args or {}))
+        return _marker_reply({"sha256": "a" * 64, "size": 123, "status": 200})
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    db = _FakeDB()
+    integration = _integration()
+    integration.project_id = "default"
+    result = await call_colab_tool(
+        integration,
+        "colab_upload_file_to_dropzone",
+        {"session": "runtimes/r/sessions/s", "path": "content/big.bin"},
+        db=db,
+        request_base_url="https://example.test",
+    )
+    assert result["size_bytes"] == 123 and result["sha256"] == "a" * 64
+    assert result["download_url"].endswith("/api/v1/agent/download/" + result["token"])
+    assert "https://storage.example/put" in calls[0]["code"]
+    assert db.added and db.added[0].stored_name.endswith(".bin")
+
+
+async def test_fetch_url_to_dropzone_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "app.services.colab.create_presigned_upload",
+        lambda stored, ct=None: {"url": "https://storage.example/put2"},
+    )
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        assert "https://example.com/data.csv" in str((args or {}).get("code") or "")
+        return _marker_reply({"sha256": "d" * 64, "size": 42, "status": 200, "path": "/content/data.csv"})
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    integration = _integration()
+    integration.project_id = "default"
+    result = await call_colab_tool(
+        integration,
+        "colab_fetch_url_to_dropzone",
+        {"url": "https://example.com/data.csv"},
+        db=_FakeDB(),
+        request_base_url="https://example.test",
+    )
+    assert result["path"] == "/content/data.csv"
+    assert result["size_bytes"] == 42

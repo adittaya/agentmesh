@@ -855,6 +855,173 @@ _EXTRA_BY_INTEGRATION: dict[str, dict[str, dict[str, Any]]] = {
             ("url", "path", "name"),
             description="Download a file from a URL and upload it to a runtime path; large files go through AgentMesh dropzone.",
         ),
+        "colab_list_files": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("Directory path inside the runtime (default content/)."),
+            },
+            description="List files in a Colab session (names/sizes only; compact for small-limit clients).",
+        ),
+        "colab_file_info": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("File path inside the runtime."),
+            },
+            ("path",),
+            description="Get file size + SHA-256 computed inside Colab (bytes never leave the runtime).",
+        ),
+        "colab_read_range": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("File path inside the runtime."),
+                "offset": _i("Byte offset to start reading.", default=0),
+                "max_bytes": _i("Max bytes to return (1-1000000).", default=262144),
+                "encoding": _s("Content encoding.", enum=("text", "base64"), default="text"),
+            },
+            ("path",),
+            description="Read a bounded byte range of a file (max 1 MB per call); page with offset/next_offset.",
+        ),
+        "colab_write_chunk": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("Destination path inside the runtime."),
+                "mode": _s("Write mode.", enum=("append", "overwrite", "offset"), default="append"),
+                "offset": _i("Byte offset for mode=offset.", default=0),
+                "content": _s("Text chunk content (max ~4 MB decoded)."),
+                "content_base64": _s("Base64 chunk content (max ~4 MB decoded)."),
+            },
+            ("path",),
+            description="Write one chunk (append/overwrite/at-offset) without moving whole files through the client.",
+        ),
+        "colab_manage_file": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "action": _s("File action.", enum=("copy", "move", "delete", "mkdir")),
+                "source": _s("Source path inside the runtime."),
+                "dest": _s("Destination path (copy/move)."),
+            },
+            ("action", "source"),
+            description="Copy, move, delete or create a directory inside a Colab session.",
+        ),
+        "colab_grep_files": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "paths": _a(_s("Path to search."), "Files/directories to search."),
+                "path": _s("Single path to search (alternative to paths)."),
+                "pattern": _s("Regular expression pattern."),
+                "case_sensitive": _b("Case-sensitive matching.", default=True),
+                "max_matches": _i("Max matches to return (1-100).", default=50),
+            },
+            ("pattern",),
+            description="Search file contents inside Colab; returns capped match previews only.",
+        ),
+        "colab_zip_files": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "sources": _a(_s("Source path."), "Files/directories to archive."),
+                "dest": _s("Destination zip path (default content/archive.zip)."),
+            },
+            ("sources",),
+            description="Zip files/directories inside Colab; returns size + SHA-256 only.",
+        ),
+        "colab_unzip_file": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "archive": _s("Zip archive path inside the runtime."),
+                "dest_dir": _s("Extraction directory (default content/extracted)."),
+            },
+            ("archive",),
+            description="Extract a zip inside Colab; returns entry names only.",
+        ),
+        "colab_system_info": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+            },
+            description="Get Python version, CPU, disk, memory and installed package names from Colab.",
+        ),
+        "colab_run_file": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("Script path inside the runtime to execute."),
+                "args": _a(_s("Script argument."), "Arguments for sys.argv[1:]."),
+            },
+            ("path",),
+            description="Execute an existing file in a Colab session without sending its contents.",
+        ),
+        "colab_upload_file_to_dropzone": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "path": _s("File path inside the runtime to upload."),
+                "filename": _s("Artifact file name (defaults to path basename)."),
+                "expires_in": _s("Dropzone retention.", enum=("1d", "7d", "30d", "never"), default="7d"),
+            },
+            ("path",),
+            description="Upload a Colab file straight to AgentMesh dropzone (direct PUT; no bytes through the client or backend).",
+        ),
+        "colab_fetch_url_to_dropzone": _obj(
+            {
+                "session": _s("Colab session resource name."),
+                "runtime": _s("Colab runtime resource name."),
+                "url": _s("http(s) URL to download inside Colab."),
+                "filename": _s("Artifact file name (defaults to URL basename)."),
+                "path": _s("Destination path inside the runtime (default content/<basename>)."),
+                "expires_in": _s("Dropzone retention.", enum=("1d", "7d", "30d", "never"), default="7d"),
+            },
+            ("url",),
+            description="Download a URL inside Colab and PUT it straight to dropzone storage (any size; compact result).",
+        ),
+        "artifact_multipart_create": _obj(
+            {
+                "filename": _s("File name to create."),
+                "content_type": _s("MIME type.", default="application/octet-stream"),
+                "expires_in": _s("Expiry like 7d, 24h, 30m.", default="7d"),
+                "size_bytes": _i("Total file size in bytes (optional; enables auto part count)."),
+                "part_size_bytes": _i("Part size in bytes (min 5242880).", default=8388608),
+                "part_count": _i("Number of parts when size_bytes is omitted (1-1000)."),
+            },
+            ("filename",),
+            description="Start a multipart direct upload for very large files; returns presigned part URLs (PUT each part from Colab, collect ETags).",
+        ),
+        "artifact_multipart_complete": _obj(
+            {
+                "token": _s("Multipart token returned by artifact_multipart_create."),
+                "upload_id": _s("Upload ID returned by artifact_multipart_create."),
+                "parts": _a(
+                    _obj(
+                        {
+                            "part_number": _i("Part number (1-based)."),
+                            "etag": _s("ETag response header from the part PUT."),
+                        },
+                        ("part_number", "etag"),
+                    ),
+                    "Completed parts with ETags from Colab.",
+                    min_items=1,
+                ),
+                "size_bytes": _i("Final total size in bytes (optional)."),
+                "sha256": _s("SHA-256 of the complete file (optional)."),
+            },
+            ("token", "upload_id", "parts"),
+            description="Assemble a multipart upload from collected part ETags.",
+        ),
+        "artifact_multipart_abort": _obj(
+            {
+                "token": _s("Multipart token returned by artifact_multipart_create."),
+                "upload_id": _s("Upload ID returned by artifact_multipart_create."),
+            },
+            ("token", "upload_id"),
+            description="Abort a multipart upload and delete its pending artifact record.",
+        ),
         "artifact_upload_init": _obj(
             {
                 "filename": _s("File name to create."),
