@@ -28,7 +28,9 @@ File bytes were proxied through Cloudflare Worker -> Render -> Supabase Storage.
   - `POST /api/v1/agent/uploads/complete` -> finalize metadata
   - `GET /api/v1/agent/files/{token}/download-url` -> direct download URL/ref
   - Existing `/api/v1/agent/upload` + `/api/v1/agent/download/{token}` kept.
-- `5a192ad`/`60c1237`: memory notes.
+- `8ecaff5`: cleaned old memory MDs (`whatever.md` removed), added `TODO.md`, scaffolded `worker/` (TS + Hono + MCP SDK + D1 binding).
+- `02b3e49`: added presign route tests (mocked S3).
+- `b290422`: added multipart presigned routes for large/resumable uploads (`/api/v1/agent/uploads/multipart/init|complete|abort`) and S3 env vars in `.env.example`.
 
 ## Constraints / decisions
 - Gemini custom MCP: must remain compatible; Gemini sandbox cannot run `curl`.
