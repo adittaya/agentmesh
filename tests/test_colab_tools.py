@@ -157,14 +157,14 @@ async def test_upload_and_download_transfer_real_file_bytes(monkeypatch: pytest.
     assert downloaded["bytes"] == len(b"uploaded bytes\n")
 
     assert _FakeClient.calls[0][0] == "PUT"
-    assert _FakeClient.calls[0][1] == "https://abc123.colab.dev/api/contents/data.txt"
+    assert _FakeClient.calls[0][1] == "https://abc123.colab.dev/api/contents/content/data.txt"
     assert _FakeClient.calls[0][2] == {
         "type": "file",
         "format": "text",
         "content": "uploaded bytes\n",
     }
     assert _FakeClient.calls[1][0] == "GET"
-    assert _FakeClient.calls[1][1] == "https://abc123.colab.dev/files/data.txt"
+    assert _FakeClient.calls[1][1] == "https://abc123.colab.dev/files/content/data.txt"
     assert all(call[3] == {"X-Colab-Runtime-Proxy-Token": "proxy-token-value"} for call in _FakeClient.calls)
     assert "proxy-token-value" not in json.dumps(uploaded)
     assert "proxy-token-value" not in json.dumps(downloaded)

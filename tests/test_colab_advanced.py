@@ -159,7 +159,7 @@ async def test_execute_script_with_path_uploads_script(monkeypatch: pytest.Monke
     assert result["path"] == "/content/s.py"
     assert result["source"] == "code"
     assert upload_calls[0][0] == "PUT"
-    assert upload_calls[0][1] == "/api/contents/s.py"
+    assert upload_calls[0][1] == "/api/contents/content/s.py"
     assert upload_calls[0][2] == {"type": "file", "format": "text", "content": "print(1)"}
     assert calls[0][1]["code"] == "print(1)"
 
@@ -189,7 +189,7 @@ async def test_upload_file_from_url_small_file(monkeypatch: pytest.MonkeyPatch) 
     assert result["ok"] is True
     assert result["bytes_uploaded"] == 5
     assert result["inline"] is True
-    assert upload_calls[0][1] == "/api/contents/a.txt"
+    assert upload_calls[0][1] == "/api/contents/content/a.txt"
     assert upload_calls[0][2]["format"] == "base64"
     assert base64.b64decode(upload_calls[0][2]["content"]) == b"hello"
 
@@ -528,3 +528,41 @@ async def test_fetch_url_to_dropzone_direct(monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert result["path"] == "/content/data.csv"
     assert result["size_bytes"] == 42
+
+
+async def test_upload_to_dropzone_edge_fallback_when_no_local_presign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("S3-compatible storage is not configured.")
+
+    monkeypatch.setattr("app.services.colab.create_presigned_upload", _raise)
+    completed: list[tuple[str, int, str]] = []
+
+    async def fake_init(filename: str, content_type: str, expires_in: str) -> tuple[str, str, str]:
+        assert filename == "big.bin"
+        return "edge-token-1", "https://edge.example/put", "https://example.test/dl/edge-token-1"
+
+    async def fake_complete(token: str, size: int, sha256: str) -> None:
+        completed.append((token, size, sha256))
+
+    monkeypatch.setattr("app.services.colab._edge_artifact_init", fake_init)
+    monkeypatch.setattr("app.services.colab._edge_artifact_complete", fake_complete)
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        assert "https://edge.example/put" in str((args or {}).get("code") or "")
+        return _marker_reply({"sha256": "e" * 64, "size": 77, "status": 200})
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    integration = _integration()
+    integration.project_id = "default"
+    result = await call_colab_tool(
+        integration,
+        "colab_upload_file_to_dropzone",
+        {"session": "runtimes/r/sessions/s", "path": "content/big.bin"},
+        db=_FakeDB(),
+        request_base_url="https://example.test",
+    )
+    assert result["token"] == "edge-token-1"
+    assert result["download_url"] == "https://example.test/dl/edge-token-1"
+    assert completed == [("edge-token-1", 77, "e" * 64)]

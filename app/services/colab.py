@@ -207,13 +207,25 @@ async def call_colab_mcp(
     """Call a Colab MCP tool via the official MCP HTTP endpoint."""
 
     require_colab_ready(integration)
-    return await call_mcp_http(
-        integration,
-        tool_name,
-        arguments,
-        default_endpoint=COLAB_MCP_URL,
-        timeout=timeout,
-    )
+    attempts = 3 if tool_name == "execute_code" else 1
+    for attempt in range(attempts):
+        try:
+            return await call_mcp_http(
+                integration,
+                tool_name,
+                arguments,
+                default_endpoint=COLAB_MCP_URL,
+                timeout=timeout,
+            )
+        except AppError as exc:
+            # Colab free quota rejects bursts with 429 (Execute Code requests
+            # per minute). The call was rejected before execution, so a
+            # backoff retry is safe for execute_code.
+            details = getattr(exc, "details", {}) or {}
+            if details.get("upstream_status") != 429 or attempt == attempts - 1:
+                raise
+            await asyncio.sleep(3 if attempt == 0 else 10)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _artifact_ref(token: str, download_url: str, filename: str, size_bytes: int, sha256: str = "", expires_at: str = "") -> dict[str, Any]:
@@ -271,10 +283,8 @@ def _remote_path(arguments: dict[str, Any]) -> str:
     path = str(value).strip().replace("\\", "/").lstrip("/")
     if not path or path.startswith("..") or ".." in path.split("/"):
         raise AppError("A safe runtime file path is required.", status_code=400, code="colab_file_path_invalid")
-    if path.startswith("content/"):
-        # The contents/files APIs are relative to the runtime /content root,
-        # so strip the prefix instead of nesting under /content/content/.
-        path = path[len("content/") :]
+    if not path.startswith("content/"):
+        path = f"content/{path}"
     return path
 
 
@@ -377,7 +387,7 @@ async def _upload_file(integration: Integration, arguments: dict[str, Any]) -> d
             status_code=502,
             code="colab_upload_failed",
         )
-    return {"ok": True, "path": f"/content/{path}", "status_code": response.status_code, "bytes_written": len(payload)}
+    return {"ok": True, "path": f"/{path}", "status_code": response.status_code, "bytes_written": len(payload)}
 
 
 async def _download_file(
@@ -508,7 +518,7 @@ async def _download_file(
         content = bytes(content_bytes).decode("utf-8", errors="replace")
     return {
         "ok": True,
-        "path": f"/content/{path}",
+        "path": f"/{path}",
         "encoding": encoding,
         "status_code": 200,
         "bytes": size,
@@ -663,7 +673,7 @@ async def _save_downloaded_file(
     )
     return {
         "ok": True,
-        "path": f"/content/{path}",
+        "path": f"/{path}",
         "encoding": "dropzone",
         "status_code": 200,
         "bytes": stored["size_bytes"],
@@ -756,7 +766,7 @@ async def _upload_file_from_agent_file(
         )
     return {
         "ok": True,
-        "path": f"/content/{path}",
+        "path": f"/{path}",
         "status_code": response.status_code,
         "bytes_uploaded": len(data),
         "source_file_token": token,
@@ -842,7 +852,7 @@ async def _upload_file_from_url(
             )
         return {
             "ok": True,
-            "path": f"/content/{path}",
+            "path": f"/{path}",
             "status_code": response.status_code,
             "bytes_uploaded": len(data),
             "source_url": url,
@@ -1062,7 +1072,7 @@ async def _execute_script(
         "execution": payload,
     }
     if remote_path is not None:
-        result["path"] = f"/content/{remote_path}"
+        result["path"] = f"/{remote_path}"
     return result
 
 
@@ -1593,6 +1603,72 @@ async def _run_file(integration: Integration, arguments: dict[str, Any]) -> dict
     return {"ok": True, "path": normalized, "execution": payload}
 
 
+async def _edge_artifact_call(method_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Call our own edge-handled artifact MCP tools via the public URL.
+
+    Used when this backend has no presign-capable storage configured: the
+    Cloudflare worker owns Tigris presigning, so loop back through it.
+    """
+
+    base = (settings.public_base_url or "").rstrip("/")
+    if not base:
+        raise AppError(
+            "Direct upload unavailable: no storage backend configured and no "
+            "public base URL for edge presign.",
+            status_code=502,
+            code="colab_presign_failed",
+        )
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": method_name, "arguments": arguments},
+    }
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(f"{base}/Collab/MCP", json=payload)
+    resp.raise_for_status()
+    body = resp.json()
+    if isinstance(body, dict) and body.get("error"):
+        raise AppError(
+            f"Edge presign failed: {body['error']}", status_code=502, code="colab_presign_failed"
+        )
+    result = body.get("result") if isinstance(body, dict) else None
+    content = result.get("content") if isinstance(result, dict) else None
+    text = str(content[0].get("text") or "") if content and isinstance(content[0], dict) else ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise AppError(
+            "Edge presign returned an invalid response.",
+            status_code=502,
+            code="colab_presign_failed",
+        ) from None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+async def _edge_artifact_init(filename: str, content_type: str, expires_in: str) -> tuple[str, str, str]:
+    data = await _edge_artifact_call(
+        "artifact_upload_init",
+        {"filename": filename, "content_type": content_type, "expires_in": expires_in},
+    )
+    url = str((data.get("upload") or {}).get("url") or "")
+    token = str(data.get("token") or "")
+    if not token or not url:
+        raise AppError(
+            "Edge presign did not return an upload URL.",
+            status_code=502,
+            code="colab_presign_failed",
+        )
+    return token, url, str(data.get("download_url") or "")
+
+
+async def _edge_artifact_complete(token: str, size: int, sha256: str) -> None:
+    await _edge_artifact_call(
+        "artifact_upload_complete",
+        {"token": token, "size_bytes": size, "sha256": sha256},
+    )
+
+
 async def _direct_put_from_colab(
     integration: Integration,
     arguments: dict[str, Any],
@@ -1628,37 +1704,42 @@ async def _direct_put_from_colab(
     filename_hint = str(arguments.get("filename") or raw_path.rsplit("/", 1)[-1] or "file.bin")
     original = safe_original_name(filename_hint)
     content_type = safe_content_type(str(arguments.get("content_type") or "application/octet-stream"))
-    token = make_token()
-    stored_name = make_stored_name(original, token)
+    expires_arg = str(arguments.get("expires_in") or "7d")
     try:
-        upload = create_presigned_upload(stored_name, content_type)
-    except Exception as exc:
-        raise AppError(
-            f"Direct upload unavailable: {exc}", status_code=502, code="colab_presign_failed"
-        ) from exc
-    presigned_url = str(upload.get("url") or "") if isinstance(upload, dict) else ""
-    if not presigned_url:
-        raise AppError(
-            "Storage did not return an upload URL.", status_code=502, code="colab_presign_failed"
-        )
-    try:
-        expires_at = resolve_file_expiry(
-            str(arguments.get("expires_in") or "7d"), default_days=settings.file_ttl_days
-        )
+        expires_at = resolve_file_expiry(expires_arg, default_days=settings.file_ttl_days)
     except ValueError as exc:
         raise AppError(str(exc), status_code=400, code="colab_expiry_invalid") from exc
-    record = AgentFile(
-        project_id=getattr(integration, "project_id", None) or "default",
-        token=token,
-        original_name=original,
-        stored_name=stored_name,
-        content_type=content_type,
-        size_bytes=0,
-        sha256="",
-        expires_at=expires_at,
-    )
-    db.add(record)
-    await db.commit()
+    token = ""
+    stored_name = ""
+    presigned_url = ""
+    edge_download_url = ""
+    record: AgentFile | None = None
+    try:
+        token = make_token()
+        stored_name = make_stored_name(original, token)
+        upload = create_presigned_upload(stored_name, content_type)
+        presigned_url = str(upload.get("url") or "") if isinstance(upload, dict) else ""
+        if not presigned_url:
+            raise RuntimeError("Storage did not return an upload URL.")
+        record = AgentFile(
+            project_id=getattr(integration, "project_id", None) or "default",
+            token=token,
+            original_name=original,
+            stored_name=stored_name,
+            content_type=content_type,
+            size_bytes=0,
+            sha256="",
+            expires_at=expires_at,
+        )
+        db.add(record)
+        await db.commit()
+    except Exception:
+        # No local presign backend (e.g. Render without S3 env): loop back
+        # through the public edge worker, which owns Tigris presigning.
+        token, presigned_url, edge_download_url = await _edge_artifact_init(
+            original, content_type, expires_arg
+        )
+        record = None
     dest = _normalize_colab_path(raw_path)
     if mode == "upload":
         body = (
@@ -1700,27 +1781,37 @@ async def _direct_put_from_colab(
     try:
         meta = await _exec_snippet(integration, arguments, body, timeout=900.0)
     except Exception:
-        try:
-            await db.delete(record)
-            await db.commit()
-        except Exception:
-            pass
+        if record is not None:
+            try:
+                await db.delete(record)
+                await db.commit()
+            except Exception:
+                pass
         raise
-    record.size_bytes = int(meta.get("size") or 0)
-    record.sha256 = str(meta.get("sha256") or "")[:64]
-    await db.commit()
-    await db.refresh(record)
+    size = int(meta.get("size") or 0)
+    sha256 = str(meta.get("sha256") or "")[:64]
+    if record is not None:
+        record.size_bytes = size
+        record.sha256 = sha256
+        await db.commit()
+        await db.refresh(record)
+        expires_iso = record.expires_at.isoformat() if record.expires_at else ""
+    else:
+        await _edge_artifact_complete(token, size, sha256)
+        expires_iso = expires_at.isoformat() if expires_at else ""
     base = (request_base_url or settings.public_base_url or "").rstrip("/")
-    download_url = build_download_url(base, token) if base else f"/api/v1/agent/download/{token}"
+    download_url = edge_download_url or (
+        build_download_url(base, token) if base else f"/api/v1/agent/download/{token}"
+    )
     return {
         "ok": True,
         "token": token,
         "artifact_id": token,
         "filename": original,
-        "size_bytes": record.size_bytes,
-        "sha256": record.sha256,
+        "size_bytes": size,
+        "sha256": sha256,
         "download_url": download_url,
-        "expires_at": record.expires_at.isoformat() if record.expires_at else "",
+        "expires_at": expires_iso,
         "path": dest,
         "provider": "colab-direct",
     }
