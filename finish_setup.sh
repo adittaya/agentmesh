@@ -69,7 +69,7 @@ if [ ${#missing[@]} -gt 0 ]; then
 fi
 log "Storage env looks present (values hidden)"
 
-# 4) Cloudflare auth check
+# 4) Cloudflare auth check / login (uses official cf CLI when available)
 log "Checking Cloudflare auth"
 CF_OK=no
 WRANGLER_OK=no
@@ -78,28 +78,51 @@ if have cf; then
     CF_OK=yes
     log "Cloudflare cf auth: OK"
   else
-    warn "cf auth whoami failed (see /tmp/cf_whoami.err)"
+    warn "Cloudflare cf not authenticated."
+    if [ -t 0 ] && [ -t 1 ]; then
+      log "Launching 'cf auth login' (follow browser prompt)..."
+      if cf auth login; then
+        if cf auth whoami >/tmp/cf_whoami.json 2>/tmp/cf_whoami.err; then
+          CF_OK=yes
+          log "Cloudflare cf auth: OK"
+        fi
+      else
+        warn "cf auth login did not complete."
+      fi
+    else
+      warn "Non-interactive shell. Run manually: cf auth login"
+      warn "Docs: https://developers.cloudflare.com/cf/"
+    fi
   fi
 else
-  warn "cf CLI not found"
+  warn "cf CLI not found. Install/use Cloudflare cf CLI (https://developers.cloudflare.com/cf/)."
 fi
+
 if have npx; then
   if npx --yes wrangler@4 whoami >/tmp/wrangler_whoami.txt 2>/tmp/wrangler_whoami.err; then
     WRANGLER_OK=yes
     log "Wrangler auth: OK"
   else
-    warn "wrangler whoami not authenticated (non-fatal)"
+    # wrangler may use different auth; non-fatal if cf is ok
+    warn "wrangler whoami not authenticated (non-fatal if cf deploy works)"
   fi
 fi
 
 # 5) Deploy Cloudflare proxy worker (safe; keeps current routing)
 if [ "$DEPLOY_CLOUDFLARE_PROXY" = "yes" ]; then
   if [ -f "$ROOT/cloudflare/wrangler.toml" ] && have npx; then
-    log "Deploying Cloudflare proxy worker (cloudflare/)..."
-    (
-      cd "$ROOT/cloudflare"
-      npx --yes wrangler@4 deploy
-    ) || warn "Cloudflare proxy deploy failed. Continuing."
+    if [ "$WRANGLER_OK" = "yes" ] || [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
+      log "Deploying Cloudflare proxy worker (cloudflare/)..."
+      (
+        cd "$ROOT/cloudflare"
+        npx --yes wrangler@4 deploy
+      ) || warn "Cloudflare proxy deploy failed. Continuing."
+    else
+      warn "Skipping Cloudflare proxy deploy: wrangler not authenticated."
+      warn "Cloudflare cf auth is ${CF_OK}. Wrangler uses separate auth."
+      warn "To deploy proxy worker, run: npx wrangler@4 login   (or set CLOUDFLARE_API_TOKEN)"
+      warn "Proxy deploy is optional; backend env/deploy is the critical step."
+    fi
   else
     warn "Skipping Cloudflare proxy deploy (missing wrangler/project)."
   fi
