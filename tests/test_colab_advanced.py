@@ -372,6 +372,26 @@ def _marker_reply(payload: dict[str, Any]) -> dict[str, Any]:
     return {"result": {"structuredContent": {"stdout": stdout}}}
 
 
+async def test_snippet_marker_from_progress_notification(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Large print output arrives as progress notifications; the final result
+    # object carries an empty stdout. The marker must still be found.
+    marker = "AGENTMESH_RESULT=" + json.dumps({"path": "/content", "entries": [], "total": 0}) + "\n"
+    progress = {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {"message": marker},
+    }
+    final = {"id": "agentmesh-colab_gpu", "result": {"structuredContent": {"stdout": ""}}}
+    raw = json.dumps(progress) + json.dumps(final)
+
+    async def fake_call(_integration: Any, name: str, args: dict[str, Any] | None = None, **_: Any) -> dict[str, Any]:
+        return {"result": {"raw": raw}}
+
+    monkeypatch.setattr("app.services.colab.call_colab_mcp", fake_call)
+    result = await call_colab_tool(_integration(), "colab_list_files", {"path": "content"})
+    assert result["total"] == 0 and result["path"] == "/content"
+
+
 async def test_list_files_executes_snippet_and_parses(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 

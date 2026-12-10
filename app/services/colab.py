@@ -1176,14 +1176,22 @@ def _stream_objects(text: str) -> list[Any]:
 def _stdout_of(response: Any) -> str:
     payload = _tool_payload(response) if isinstance(response, dict) else {}
     if isinstance(payload, dict):
-        if isinstance(payload.get("stdout"), str):
+        if isinstance(payload.get("stdout"), str) and payload["stdout"]:
             return payload["stdout"]
         raw = payload.get("raw")
         if isinstance(raw, str) and raw.strip():
+            # execute_code streams progress notifications (which may carry
+            # the printed output) followed by the final result object.
             for obj in reversed(_stream_objects(raw)):
-                inner = _tool_payload(obj if isinstance(obj, dict) else {})
-                if isinstance(inner, dict) and isinstance(inner.get("stdout"), str):
+                if not isinstance(obj, dict):
+                    continue
+                inner = _tool_payload(obj)
+                if isinstance(inner, dict) and isinstance(inner.get("stdout"), str) and inner["stdout"]:
                     return inner["stdout"]
+                params = obj.get("params")
+                message = params.get("message") if isinstance(params, dict) else None
+                if isinstance(message, str) and "AGENTMESH_RESULT=" in message:
+                    return message
     return ""
 
 
