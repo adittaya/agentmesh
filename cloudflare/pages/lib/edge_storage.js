@@ -210,7 +210,7 @@ async function fetchMetaObject(env, token) {
   }
 }
 
-async function listMetaObjects(env) {
+async function listMetaObjects(env, knownTokens = new Set()) {
   if (!s3Configured(env)) return [];
   const url = new URL(objectUrl(env, ''));
   url.searchParams.set('list-type', '2');
@@ -219,7 +219,15 @@ async function listMetaObjects(env) {
   const res = await s3Client(env).fetch(url.toString(), { method: 'GET' });
   if (!res.ok) return [];
   const text = await res.text();
-  const keys = [...text.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]).slice(0, MAX_META_SCAN);
+  // Only fetch bodies for tokens D1 does not already know: each fetch is a
+  // Workers subrequest (50/request budget), so avoid burning it on known rows.
+  const keys = [...text.matchAll(/<Key>([^<]+)<\/Key>/g)]
+    .map((m) => m[1])
+    .filter((key) => {
+      const token = key.split('/').pop().replace(/\.json$/, '');
+      return !knownTokens.has(token);
+    })
+    .slice(0, MAX_META_SCAN);
   const records = [];
   for (let i = 0; i < keys.length; i += 20) {
     const batch = await Promise.all(
@@ -289,7 +297,7 @@ async function loadAllRows(env, projectId) {
   const known = new Set(d1rows.map((r) => r.token));
   let extras = [];
   try {
-    const metas = await listMetaObjects(env);
+    const metas = await listMetaObjects(env, known);
     extras = metas.filter(
       (m) => m && m.token && !known.has(m.token) && (m.project_id || 'default') === projectId,
     );
@@ -317,17 +325,17 @@ async function deleteStored(env, row) {
   if (s3Configured(env)) {
     const client = s3Client(env);
     if (row.stored_name) {
-      try {
-        await client.fetch(objectUrl(env, row.stored_name), { method: 'DELETE' });
-      } catch (_) {}
+      const res1 = await client.fetch(objectUrl(env, row.stored_name), { method: 'DELETE' });
+      if (!res1.ok) {
+        throw new Error(`Storage delete failed (${res1.status}) for ${row.original_name || row.token}`);
+      }
     }
-    try {
-      await client.fetch(objectUrl(env, metaKeyFor(row.token)), { method: 'DELETE' });
-    } catch (_) {}
+    const res2 = await client.fetch(objectUrl(env, metaKeyFor(row.token)), { method: 'DELETE' });
+    if (!res2.ok) {
+      throw new Error(`Metadata delete failed (${res2.status}) for ${row.token}`);
+    }
   }
-  try {
-    await db(env).prepare('DELETE FROM agent_files WHERE token = ?').bind(row.token).run();
-  } catch (_) {}
+  await db(env).prepare('DELETE FROM agent_files WHERE token = ?').bind(row.token).run();
   return freed;
 }
 
@@ -420,16 +428,21 @@ export async function handleStorage(request, env, url) {
       let deleted = 0;
       let freed = 0;
       const missing = [];
+      const failures = [];
       for (const token of tokens.slice(0, CLEANUP_BATCH)) {
         const row = await getRow(env, token, projectId);
         if (!row) {
           missing.push(token);
           continue;
         }
-        freed += await deleteStored(env, row);
-        deleted += 1;
+        try {
+          freed += await deleteStored(env, row);
+          deleted += 1;
+        } catch (_) {
+          failures.push(token);
+        }
       }
-      return json({ ok: true, deleted, freed_bytes: freed, missing });
+      return json({ ok: true, deleted, freed_bytes: freed, missing, failures });
     }
 
     const action = path.match(/^\/api\/console\/storage\/([^/]+)\/(extend|download-url)$/);
