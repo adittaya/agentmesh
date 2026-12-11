@@ -715,7 +715,14 @@ export default {
       }
     }
     if ((path === '/Collab/MCP' || path === '/mcp') && request.method === 'GET') {
-      return json({ status: 'ok', name: 'AgentMesh Public MCP', version: '1.1.0', transport: 'streamable-http-stateless', endpoint: path });
+      const accept = request.headers.get('accept') || '';
+      // Lowercase /mcp is also the dashboard page route in the backend.
+      // Browser navigations must fall through to the website (login/dashboard)
+      // instead of receiving this API status JSON. MCP clients send POST
+      // JSON-RPC (handled above) or non-HTML GETs and keep the JSON response.
+      if (!(path === '/mcp' && accept.includes('text/html'))) {
+        return json({ status: 'ok', name: 'AgentMesh Public MCP', version: '1.1.0', transport: 'streamable-http-stateless', endpoint: path });
+      }
     }
 
     // Direct-to-storage artifact endpoints (no Render byte proxy / no Render limits)
