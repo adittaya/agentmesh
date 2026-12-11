@@ -353,6 +353,14 @@ async function handleComplete(request, env, url) {
   });
 }
 
+async function bumpDownload(env, tokenValue) {
+  if (!env.DB) return;
+  try {
+    await env.DB.prepare(`UPDATE agent_files SET download_count = COALESCE(download_count, 0) + 1, last_downloaded_at = ? WHERE token = ?`)
+      .bind(new Date().toISOString(), tokenValue).run();
+  } catch (_) {}
+}
+
 async function handleDownloadUrl(env, url, tokenValue) {
   if (!s3Configured(env)) return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
   const row = await getMeta(env, tokenValue);
@@ -360,6 +368,7 @@ async function handleDownloadUrl(env, url, tokenValue) {
   if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
     return json({ error: { code: 'expired', message: 'File has expired.' } }, 410);
   }
+  await bumpDownload(env, tokenValue);
   let download = '';
   try { download = await presign(env, 'GET', row.stored_name, 300); } catch {}
   if (!download && env.S3_PUBLIC_URL) download = `${String(env.S3_PUBLIC_URL).replace(/\/+$/, '')}/${encodeKey(row.stored_name)}`;
@@ -382,6 +391,7 @@ async function handleDirectDownload(env, tokenValue) {
   const row = await getMeta(env, tokenValue);
   if (!row) return null;
   if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) return json({ error: { code: 'expired', message: 'File has expired.' } }, 410);
+  await bumpDownload(env, tokenValue);
   const signed = await presign(env, 'GET', row.stored_name, 300);
   return Response.redirect(signed, 302);
 }

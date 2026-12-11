@@ -30,6 +30,7 @@ import {
   setSessionProject,
   storeGoogleConnection,
 } from './edge_auth.js';
+import { handleStorage } from './edge_storage.js';
 
 const CONSOLE_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; " +
@@ -120,6 +121,9 @@ export async function handleConsoleApi(request, env, url) {
     const remove = path.match(/^\/api\/console\/connections\/([^/]+)$/);
     if (request.method === 'DELETE' && remove) {
       return await removeConnection(request, env, url, decodeURIComponent(remove[1]));
+    }
+    if (path.startsWith('/api/console/storage')) {
+      return await handleStorage(request, env, url);
     }
     return json({ error: { code: 'not_found', message: 'Unknown console endpoint.' } }, 404);
   } catch (error) {
@@ -354,6 +358,37 @@ export function consoleHtml() {
         <li id="mcp-project">/__project__/Collab/MCP</li>
       </ul>
     </section>
+
+    <section class="card" id="storage-card">
+      <h2>Storage management</h2>
+      <p class="muted">Dropzone files in D1 + Tigris storage. Download, extend expiry, delete individually or in bulk, and clean up expired files. Applies to the selected project.</p>
+      <div id="storage-stats" class="storage-stats"></div>
+      <div class="storage-tools">
+        <input id="storage-q" type="search" placeholder="Search filename or token…" aria-label="Search files">
+        <select id="storage-filter" aria-label="Filter files">
+          <option value="all">All files</option>
+          <option value="active">Active</option>
+          <option value="expired">Expired</option>
+          <option value="expiring">Expiring ≤48h</option>
+        </select>
+        <select id="storage-sort" aria-label="Sort files">
+          <option value="date_desc">Newest first</option>
+          <option value="date_asc">Oldest first</option>
+          <option value="size_desc">Largest first</option>
+          <option value="size_asc">Smallest first</option>
+          <option value="downloads_desc">Most downloaded</option>
+          <option value="name_asc">Name A–Z</option>
+        </select>
+        <button id="storage-refresh" class="secondary" type="button">Refresh</button>
+      </div>
+      <div class="storage-actions">
+        <button id="storage-cleanup" class="secondary" type="button">Clean up expired</button>
+        <button id="storage-bulk-delete" class="danger" type="button" disabled>Delete selected (<span id="storage-selected-count">0</span>)</button>
+      </div>
+      <div id="storage-list" class="storage-list"></div>
+      <p id="storage-empty" class="muted hidden">No files match. Upload via the artifact tools or Colab download-to-dropzone.</p>
+      <button id="storage-more" class="secondary hidden" type="button">Load more</button>
+    </section>
   </section>
 </main>
 <script src="/console/app.js" defer></script>
@@ -436,6 +471,25 @@ button.danger { background: transparent; border-color: rgba(248,113,113,.4); col
 .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .badge.active { color: var(--accent); border-color: rgba(94,234,212,.45); }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 13px; line-height: 1.9; padding-left: 18px; }
+.storage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.storage-stat { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #0b1220; }
+.storage-stat .v { font-size: 20px; font-weight: 700; }
+.storage-stat .k { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.storage-stat.warn .v { color: var(--warn); }
+.storage-tools { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.storage-tools input[type="search"] { flex: 1; min-width: 180px; }
+.storage-tools select { width: auto; }
+.storage-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.storage-list { display: grid; gap: 10px; }
+.storage-row { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #0b1220; flex-wrap: wrap; }
+.storage-row .meta { flex: 1; min-width: 200px; }
+.storage-row .fname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.storage-row .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.storage-row .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.storage-row button { padding: 7px 10px; font-size: 12px; }
+.badge.expired { color: var(--danger); border-color: rgba(248,113,113,.45); }
+.badge.expiring { color: var(--warn); border-color: rgba(251,191,36,.45); }
+.token { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .hidden { display: none !important; }
 @media (max-width: 620px) {
   .toolbar { flex-wrap: wrap; }
@@ -510,6 +564,7 @@ function render() {
   $('mcp-default').textContent = location.origin + '/Collab/MCP';
   $('mcp-project').textContent = location.origin + '/' + state.project_id + '/Collab/MCP';
   renderConnections(state.connections || []);
+  loadStorage(true);
 }
 function renderConnections(connections) {
   var host = $('connections');
@@ -525,6 +580,93 @@ function renderConnections(connections) {
       '<div class="sub">' + badge + ' &middot; ' + when + (conn.edge_managed ? '' : ' &middot; legacy (reconnect)') + '</div></div>' +
       activate + '<button class="danger" data-action="delete" data-id="' + esc(conn.id) + '">Remove</button></div>';
   }).join('');
+}
+var storageState = { items: [], total: 0, stats: null, offset: 0, limit: 100, selected: {} };
+function fmtBytes(n) {
+  n = Number(n || 0);
+  if (n < 1024) return n + ' B';
+  var units = ['KB', 'MB', 'GB', 'TB'];
+  var v = n / 1024;
+  var i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return (v >= 100 ? String(Math.round(v)) : v.toFixed(1)) + ' ' + units[i];
+}
+function fmtWhen(s) { return s ? esc(String(s).slice(0, 16).replace('T', ' ')) : 'never'; }
+async function loadStorage(reset) {
+  if (!state || !state.authenticated) return;
+  if (reset) { storageState.offset = 0; storageState.items = []; storageState.selected = {}; }
+  var qs = '?project_id=' + encodeURIComponent(state.project_id)
+    + '&q=' + encodeURIComponent($('storage-q').value || '')
+    + '&status=' + encodeURIComponent($('storage-filter').value || 'all')
+    + '&sort=' + encodeURIComponent($('storage-sort').value || 'date_desc')
+    + '&limit=' + storageState.limit + '&offset=' + storageState.offset;
+  try {
+    var data = await api('/api/console/storage' + qs);
+    storageState.total = data.total || 0;
+    storageState.stats = data.stats || null;
+    storageState.items = storageState.items.concat(data.items || []);
+    storageState.offset = storageState.items.length;
+    renderStorage();
+  } catch (err) { notice($('app-notice'), err.message, 'error'); }
+}
+function renderStorage() {
+  var stats = storageState.stats || { count: 0, total_bytes: 0, expired_count: 0, total_downloads: 0 };
+  $('storage-stats').innerHTML =
+    '<div class="storage-stat"><div class="v">' + esc(stats.count) + '</div><div class="k">files</div></div>' +
+    '<div class="storage-stat"><div class="v">' + esc(fmtBytes(stats.total_bytes)) + '</div><div class="k">storage used</div></div>' +
+    '<div class="storage-stat' + (stats.expired_count ? ' warn' : '') + '"><div class="v">' + esc(stats.expired_count) + '</div><div class="k">expired</div></div>' +
+    '<div class="storage-stat"><div class="v">' + esc(stats.total_downloads) + '</div><div class="k">downloads</div></div>';
+  $('storage-empty').classList.toggle('hidden', storageState.items.length > 0);
+  $('storage-more').classList.toggle('hidden', storageState.items.length >= storageState.total);
+  $('storage-list').innerHTML = storageState.items.map(function (f) {
+    var badge = f.expired ? '<span class="badge expired">expired</span>'
+      : (f.expiring_soon ? '<span class="badge expiring">expiring soon</span>' : '<span class="badge active">active</span>');
+    var exp = f.expires_at ? (f.expired ? 'expired ' : 'expires ') + fmtWhen(f.expires_at) : 'never expires';
+    var checked = storageState.selected[f.token] ? ' checked' : '';
+    return '<div class="storage-row">' +
+      '<input type="checkbox" class="storage-check" data-token="' + esc(f.token) + '"' + checked + ' aria-label="Select file">' +
+      '<div class="meta"><div class="fname">' + esc(f.filename) + '</div>' +
+      '<div class="sub">' + esc(fmtBytes(f.size_bytes)) + ' &middot; ' + esc(f.download_count || 0) + ' downloads &middot; created ' + fmtWhen(f.created_at) + '<br>' +
+      badge + ' ' + exp + ' &middot; <span class="token">' + esc(f.token) + '</span>' + (f.sha256 ? ' &middot; sha ' + esc(String(f.sha256).slice(0, 12)) : '') + '</div></div>' +
+      '<div class="acts">' +
+      '<button class="secondary" data-action="download" data-id="' + esc(f.token) + '">Download</button>' +
+      '<button class="secondary" data-action="extend" data-days="7d" data-id="' + esc(f.token) + '">+7d</button>' +
+      '<button class="secondary" data-action="extend" data-days="30d" data-id="' + esc(f.token) + '">+30d</button>' +
+      '<button class="secondary" data-action="extend" data-days="never" data-id="' + esc(f.token) + '">Never</button>' +
+      '<button class="danger" data-action="delete" data-id="' + esc(f.token) + '">Delete</button>' +
+      '</div></div>';
+  }).join('');
+  updateSelectionUi();
+}
+function updateSelectionUi() {
+  var n = Object.keys(storageState.selected).length;
+  $('storage-selected-count').textContent = n;
+  $('storage-bulk-delete').disabled = n === 0;
+}
+async function storageAction(action, token, days) {
+  notice($('app-notice'), '', '');
+  try {
+    if (action === 'download') {
+      var data = await api('/api/console/storage/' + encodeURIComponent(token) + '/download-url', 'POST', { project_id: state.project_id });
+      var a = document.createElement('a');
+      a.href = data.download_url;
+      a.download = data.filename || '';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      await loadStorage(true);
+    } else if (action === 'extend') {
+      await api('/api/console/storage/' + encodeURIComponent(token) + '/extend', 'POST', { project_id: state.project_id, expires_in: days });
+      await loadStorage(true);
+      notice($('app-notice'), 'Expiry updated.', 'ok');
+    } else if (action === 'delete') {
+      if (!confirm('Delete this file permanently?')) return;
+      await api('/api/console/storage/' + encodeURIComponent(token) + '?project_id=' + encodeURIComponent(state.project_id), 'DELETE');
+      await loadStorage(true);
+      notice($('app-notice'), 'File deleted.', 'ok');
+    }
+  } catch (err) { notice($('app-notice'), err.message, 'error'); }
 }
 async function refresh(projectId) {
   try { await load(projectId || (state && state.project_id) || ''); }
@@ -589,6 +731,49 @@ function wire() {
         await load(state.project_id);
         notice($('app-notice'), 'Connection removed.', 'ok');
       }
+    } catch (err) { notice($('app-notice'), err.message, 'error'); }
+  });
+  $('storage-refresh').addEventListener('click', function () { loadStorage(true); });
+  $('storage-more').addEventListener('click', function () { loadStorage(false); });
+  $('storage-filter').addEventListener('change', function () { loadStorage(true); });
+  $('storage-sort').addEventListener('change', function () { loadStorage(true); });
+  var searchTimer = null;
+  $('storage-q').addEventListener('input', function () {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(function () { loadStorage(true); }, 300);
+  });
+  $('storage-list').addEventListener('change', function (event) {
+    var box = event.target.closest('input.storage-check');
+    if (!box) return;
+    var tok = box.getAttribute('data-token');
+    if (box.checked) storageState.selected[tok] = true; else delete storageState.selected[tok];
+    updateSelectionUi();
+  });
+  $('storage-list').addEventListener('click', function (event) {
+    var button = event.target.closest('button[data-action]');
+    if (!button) return;
+    storageAction(button.getAttribute('data-action'), button.getAttribute('data-id'), button.getAttribute('data-days'));
+  });
+  $('storage-bulk-delete').addEventListener('click', async function () {
+    var tokens = Object.keys(storageState.selected);
+    if (!tokens.length || !confirm('Delete ' + tokens.length + ' selected file(s) permanently?')) return;
+    notice($('app-notice'), '', '');
+    try {
+      var data = await api('/api/console/storage/bulk-delete', 'POST', { project_id: state.project_id, tokens: tokens });
+      await loadStorage(true);
+      notice($('app-notice'), 'Deleted ' + data.deleted + ' file(s), freed ' + fmtBytes(data.freed_bytes) + '.', 'ok');
+    } catch (err) { notice($('app-notice'), err.message, 'error'); }
+  });
+  $('storage-cleanup').addEventListener('click', async function () {
+    var stats = storageState.stats || {};
+    var n = stats.expired_count || 0;
+    if (!n) { notice($('app-notice'), 'No expired files to clean up.', 'ok'); return; }
+    if (!confirm('Delete all ' + n + ' expired file(s) permanently?')) return;
+    notice($('app-notice'), '', '');
+    try {
+      var data = await api('/api/console/storage/cleanup', 'POST', { project_id: state.project_id });
+      await loadStorage(true);
+      notice($('app-notice'), 'Cleanup done: deleted ' + data.deleted + ' expired file(s), freed ' + fmtBytes(data.freed_bytes) + '.', 'ok');
     } catch (err) { notice($('app-notice'), err.message, 'error'); }
   });
 }
