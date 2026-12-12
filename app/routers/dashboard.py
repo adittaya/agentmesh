@@ -651,7 +651,9 @@ async def delete_file(
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     target = next_url if next_url.startswith("/") and not next_url.startswith("//") else "/"
-    record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+    record = await db.scalar(
+        select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db))
+    )
     if record is None:
         flash(request, "That file no longer exists.", "error")
         return _redirect(target)

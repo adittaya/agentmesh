@@ -62,6 +62,16 @@
   - Verified live 2026-12-10: 1 MiB random payload generated in Colab, direct PUT to Tigris, `artifact_upload_complete`, presigned download, SHA-256 match (`MCP_COLAB_E2E_OK = True`).
 - [ ] Optional follow-up: edge-native Colab execution (canonical Colab MCP over HTTPS) to remove the Render dependency from the MCP data path.
 
+## Audit fixes (2026-12-12)
+- [x] Worker artifact tools keep the project context (`/<project>/Collab/MCP`, `/<project>/MCP`).
+- [x] Console Google OAuth uses `edge=1`; legacy dashboard `/auth/google/start` and callbacks are no longer intercepted.
+- [x] Console project selector mirrors the website catalogue via `/api/v1/projects` (D1 fallback).
+- [x] Project deletion removes stored file bytes; dashboard file delete is project-scoped.
+- [x] MCP `notifications/*` + `ping` answered; artifact download-url is project-scoped.
+- [ ] Decide the single source of truth for projects/connections (edge D1 vs legacy Postgres) and finish the cutover. Until then, Google connections made in `/console` are not used by MCP execution.
+- [ ] Gate or remove the public artifact listing (`GET /api/v1/agent/files` leaks tokens/download URLs of the default project).
+- [ ] Remove/redirect the retired CodeSandbox sandbox/orchestration UI still linked from the dashboard.
+
 ## Production verification (2026-12-10)
 - [x] Remote D1 `agentmesh-db` migrated with `0001_init.sql` + `0002_agent_files.sql`.
 - [x] Pages project `agentmesh` bound to D1 (`DB`) and redeployed.

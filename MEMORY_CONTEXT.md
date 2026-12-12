@@ -143,3 +143,39 @@ This removes Render bandwidth limits, Supabase free caps (50MB/1GB/5GB), and Wor
 - Legacy Dashboard API still proxies to Render; `/console` is the edge-native control plane.
 - Optional follow-up: move Colab tool execution to the edge (canonical Colab MCP is plain HTTPS) to remove Render from the MCP data path.
 - Final E2E is complete: MCP -> Colab `execute_code` -> direct Tigris PUT -> presigned download, 1 MiB SHA-256 match.
+
+## Project-scoped flows audit (2026-12-12)
+The default project works because both control planes agree on it; other projects
+can diverge because Postgres (FastAPI/Render) and D1 (edge console) are separate
+stores with no reverse sync.
+
+Fixed in `f8cda2b`:
+- Worker MCP artifact tools hardcoded `project_id: 'default'`; they now take the
+  project from `/<project>/Collab/MCP` and `/<project>/MCP`.
+- The worker intercepted `/auth/google/start` for every browser, so the legacy
+  dashboard's Connect Google button never reached the backend. The console now
+  uses `?edge=1`, and callbacks are only claimed when the edge session has the
+  matching pending OAuth state.
+- The console project selector only read D1, so website-created projects never
+  appeared. `/api/v1/projects` (website session auth) is now mirrored into D1 by
+  the console with a 1.5s timeout and D1 fallback.
+- Project deletion orphaned stored file bytes; it now deletes them first.
+- MCP `notifications/*` and `ping` are answered instead of being gated; artifact
+  download-url enforces project scope; dashboard file delete is project-scoped.
+
+Still open (needs an architecture decision):
+- New Google connections saved in `/console` land in D1 `provider_connections`,
+  while MCP execution reads Postgres connections. Connecting in the console does
+  not yet enable Colab/Drive tools until the backend reads D1 (or the console
+  manages the backend store).
+- Edge-side project rows are not deleted when a project is removed on the
+  website (files/artifacts for that project remain in D1/Tigris until cleaned).
+- The legacy dashboard still offers retired CodeSandbox sandbox/orchestration
+  actions; the bridge stub returns a clear 410 but the pages remain.
+
+## Verified bug: public artifact listing (open)
+`GET /api/v1/agent/files` and `GET /api/v1/agent/files/{token}/download-url` are
+unauthenticated by design for the agent flow, but the list endpoint returns
+every artifact token and download URL for the default project. Anonymous
+callers can then download the bytes (tokens are meant to be the capability).
+Consider requiring an API scope for listing while keeping by-token download.
