@@ -381,6 +381,19 @@ def test_initialize_returns_server_info(client: TestClient) -> None:
     assert response.json()["result"]["capabilities"] == {"tools": {}}
 
 
+def test_protocol_notifications_and_ping_are_not_gated(client: TestClient) -> None:
+    # Colab is disabled by default; lifecycle traffic must still succeed.
+    for path in ("/Collab/MCP", "/MCP"):
+        note = client.post(
+            path, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+        )
+        assert note.status_code == 200, path
+        assert "error" not in note.json(), path
+
+        ping = client.post(path, json={"jsonrpc": "2.0", "method": "ping", "id": 9})
+        assert ping.json() == {"jsonrpc": "2.0", "result": {}, "id": 9}, path
+
+
 def test_disabled_integration_is_gated(client: TestClient) -> None:
     # Colab is disabled by default in the built-in catalog.
     response = client.post("/Collab/MCP", json=_rpc("colab_list_runtimes"))

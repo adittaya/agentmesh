@@ -149,9 +149,14 @@ async def delete_project(db: AsyncSession, project_id: str) -> bool:
     if project is None:
         return False
 
+    # Remove stored bytes first (S3/Supabase/local), then the remaining rows.
+    # A plain SQL delete would orphan every uploaded file in object storage.
+    from app.services.files import delete_agent_file
+
+    for record in (await db.scalars(select(AgentFile).where(AgentFile.project_id == project_id))).all():
+        await delete_agent_file(db, record, commit=False)
     for model in (
         TaskRun,
-        AgentFile,
         ApiKey,
         SandboxProfile,
         ProviderConnection,

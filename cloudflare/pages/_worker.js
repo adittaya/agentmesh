@@ -493,7 +493,21 @@ const ARTIFACT_TOOLS = [
 function mcpResult(id, result) { return json({ jsonrpc: '2.0', result, id: id ?? null }); }
 function mcpError(id, code, message) { return json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null }); }
 
-async function handleMcp(request, env, url) {
+// Integration roots that own a top-level /<root>/MCP endpoint. A project id
+// must never shadow them, so these are not treated as project prefixes.
+const MCP_INTEGRATION_ROOTS = new Set([
+  'Collab', 'Sandbox', 'Package', 'GitHub', 'Drive', 'UniversalAPI', 'Universal',
+]);
+
+export function mcpProjectForPath(path) {
+  if (path === '/Collab/MCP' || path === '/mcp') return 'default';
+  const match = path.match(/^\/([^/]+)\/(?:Collab\/)?MCP$/);
+  if (!match) return '';
+  const first = decodeURIComponent(match[1]);
+  return MCP_INTEGRATION_ROOTS.has(first) ? '' : first;
+}
+
+async function handleMcp(request, env, url, projectId = 'default') {
   let body;
   try { body = await request.json(); } catch { return mcpError(null, -32700, 'Parse error'); }
   const { id, method, params } = body || {};
@@ -537,9 +551,9 @@ async function handleMcp(request, env, url) {
         const storedName = `${Date.now()}_${t}_${filename}`;
         const uploadUrl = await presign(env, 'PUT', storedName, 3600, {});
         const downloadUrl = `${publicOrigin(url)}/api/v1/agent/download/${t}`;
-        const record = { token: t, project_id: 'default', original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString() };
+        const record = { token: t, project_id: projectId, original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString() };
         await putMeta(env, record);
-        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ token: t, artifact_id: t, upload: { provider: 's3', method: 'PUT', url: uploadUrl, headers: {}, expires_in_seconds: 3600 }, download_url: downloadUrl, expires_at: expiresAt, max_bytes: maxBytes, note: 'Upload bytes directly to upload.url via HTTP PUT from Google Colab. Do not use Gemini shell/curl. Then call artifact_upload_complete.' }) }] });
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ token: t, artifact_id: t, project_id: projectId, upload: { provider: 's3', method: 'PUT', url: uploadUrl, headers: {}, expires_in_seconds: 3600 }, download_url: downloadUrl, expires_at: expiresAt, max_bytes: maxBytes, note: 'Upload bytes directly to upload.url via HTTP PUT from Google Colab. Do not use Gemini shell/curl. Then call artifact_upload_complete.' }) }] });
       }
       if (name === 'artifact_upload_complete') {
         const t = String(args.token || '');
@@ -597,7 +611,7 @@ async function handleMcp(request, env, url) {
         }
         const uploadId = upMatch[1];
         const expiresAt = parseExpiresIn(args.expires_in || '7d', 7);
-        const record = { token: t, project_id: 'default', original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString(), upload_id: uploadId };
+        const record = { token: t, project_id: projectId, original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString(), upload_id: uploadId };
         await putMeta(env, record);
         const parts = [];
         for (let n = 1; n <= partCount; n += 1) {
@@ -694,7 +708,9 @@ export default {
         const response = await handleConsoleApi(request, env, requestUrl);
         if (response) return response;
       }
-      if (request.method === 'GET' && path === '/auth/google/start') {
+      // The console opts in with edge=1. The legacy dashboard's Google flow
+      // uses the same paths without the marker and must reach the backend.
+      if (request.method === 'GET' && path === '/auth/google/start' && requestUrl.searchParams.get('edge') === '1') {
         return await handleGoogleStart(request, env, requestUrl);
       }
       if (
@@ -702,15 +718,21 @@ export default {
         (path === '/auth/google/callback' || /^\/[^/]+\/auth\/google\/callback$/.test(path)) &&
         (request.headers.get('cookie') || '').includes('agentmesh_edge_session=')
       ) {
-        return await handleGoogleCallback(request, env, requestUrl);
+        // Returns null when this callback belongs to a backend-started flow;
+        // only callbacks matching the edge session's pending state are handled.
+        const handled = await handleGoogleCallback(request, env, requestUrl);
+        if (handled) return handled;
       }
     } catch (err) {
       return json({ error: { code: 'edge_console_error', message: String(err?.message || err) } }, 500);
     }
 
-    // MCP endpoint handled at edge (artifact tools) with backend fallback
-    if ((path === '/Collab/MCP' || path === '/mcp') && request.method === 'POST') {
-      try { return await handleMcp(request, env, requestUrl); } catch (err) {
+    // MCP endpoint handled at edge (artifact tools) with backend fallback.
+    // Project-prefixed URLs (/<project>/Collab/MCP, /<project>/MCP) keep the
+    // project context so artifacts are indexed under the right project.
+    const mcpProject = mcpProjectForPath(path);
+    if (mcpProject && request.method === 'POST') {
+      try { return await handleMcp(request, env, requestUrl, mcpProject); } catch (err) {
         return json({ jsonrpc: '2.0', error: { code: -32000, message: String(err?.message || err) }, id: null });
       }
     }

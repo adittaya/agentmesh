@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import ProviderConnection, SandboxProfile
+from app.models import AgentFile, ProviderConnection, SandboxProfile
 from app.project_context import DEFAULT_PROJECT_ID, get_project_id, set_project_id
 from app.security import encrypt_secret
 from app.services.accounts import (
@@ -504,3 +504,45 @@ def test_direct_sessions_default_to_default_project(client: TestClient) -> None:
             return get_project_id(db)
 
     assert client.portal.call(_read) == DEFAULT_PROJECT_ID
+
+
+def test_projects_api_lists_project_catalogue(client: TestClient) -> None:
+    client.portal.call(_create_project, "Mobile app", "mobile-app")
+    response = client.get("/api/v1/projects")
+    assert response.status_code == 200, response.text
+    ids = [item["id"] for item in response.json()["projects"]]
+    assert "default" in ids
+    assert "mobile-app" in ids
+
+
+def test_deleting_project_removes_stored_file_bytes(client: TestClient) -> None:
+    from app.services.files import storage_path
+
+    async def _create_project() -> str:
+        async with AsyncSessionLocal() as db:
+            return str((await create_project(db, "With files", "with-files")).id)
+
+    async def _stored_name(token: str) -> str:
+        async with AsyncSessionLocal() as db:
+            record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+            return record.stored_name if record else ""
+
+    project_id = client.portal.call(_create_project)
+    uploaded = client.post(
+        f"/{project_id}/api/v1/agent/upload",
+        files={"file": ("kept.txt", b"bytes that must not leak", "text/plain")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    token = uploaded.json()["token"]
+    stored_name = client.portal.call(_stored_name, token)
+    assert stored_name and storage_path(stored_name).exists()
+
+    csrf = _csrf(client, "/projects")
+    deleted = client.post(
+        f"/projects/{project_id}/delete",
+        data={"csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert deleted.status_code == 303
+    assert not storage_path(stored_name).exists(), "project delete orphaned stored bytes"
+    assert client.portal.call(_stored_name, token) == ""

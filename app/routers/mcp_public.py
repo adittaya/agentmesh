@@ -1020,7 +1020,9 @@ async def _artifact_get_download_url(
     _name: str, args: dict[str, Any], db: AsyncSession, _bridge: BridgeClient, _integration: Integration
 ) -> Any:
     token = _arg(args, "token")
-    record = await db.scalar(select(AgentFile).where(AgentFile.token == token))
+    record = await db.scalar(
+        select(AgentFile).where(AgentFile.token == token, AgentFile.project_id == get_project_id(db))
+    )
     if record is None:
         raise _RpcError(INVALID_PARAMS, "Artifact not found.")
     if as_utc(record.expires_at) <= utcnow():
@@ -1388,6 +1390,20 @@ async def _execute_tool(
     return _result_response(rpc_id, _mcp_content(result))
 
 
+def _protocol_shortcut(body: JsonRpcRequest) -> dict[str, Any] | None:
+    """Handle methods that must not be gated by integration state.
+
+    Notifications carry no id and must never receive a JSON-RPC error, even
+    when the integration is disabled. ``ping`` is part of the MCP lifecycle.
+    """
+
+    if body.method.startswith("notifications/"):
+        return {}
+    if body.method == "ping":
+        return _result_response(body.id, {})
+    return None
+
+
 async def _dispatch(
     endpoint: _Endpoint,
     body: JsonRpcRequest,
@@ -1400,6 +1416,9 @@ async def _dispatch(
 
     if body.method == "initialize":
         return _result_response(rpc_id, dict(SERVER_INFO))
+    shortcut = _protocol_shortcut(body)
+    if shortcut is not None:
+        return shortcut
 
     try:
         integration = await _gate(endpoint, db)
@@ -1459,6 +1478,9 @@ async def _dispatch_universal(
 
     if body.method == "initialize":
         return _result_response(rpc_id, dict(SERVER_INFO))
+    shortcut = _protocol_shortcut(body)
+    if shortcut is not None:
+        return shortcut
 
     try:
         if body.method == "tools/list":

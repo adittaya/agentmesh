@@ -28,6 +28,21 @@ from app.templating import flash, get_base_url, render
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 router = APIRouter(prefix="/projects", include_in_schema=False, dependencies=[Depends(require_site_auth)])
+public_router = APIRouter(include_in_schema=False)
+
+
+@public_router.get("/api/v1/projects")
+async def list_projects_api(
+    db: DbDep, _owner: Annotated[str, Depends(require_site_auth)]
+) -> dict[str, Any]:
+    """Project catalogue for same-origin control-plane clients.
+
+    The edge console forwards the browser's website session cookie here so its
+    project selector stays in sync with projects created on the website.
+    """
+
+    await ensure_default_project(db)
+    return {"projects": [project_public(item) for item in await list_projects(db)]}
 
 MCP_PATHS = (
     ("MCP", "All tools"),

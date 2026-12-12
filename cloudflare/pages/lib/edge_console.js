@@ -29,6 +29,7 @@ import {
   setOAuthState,
   setSessionProject,
   storeGoogleConnection,
+  upsertProjects,
 } from './edge_auth.js';
 import { handleStorage } from './edge_storage.js';
 
@@ -131,12 +132,42 @@ export async function handleConsoleApi(request, env, url) {
   }
 }
 
+// Project CRUD still runs on the legacy website (Postgres). When the browser
+// also holds a website session cookie, mirror that catalogue into D1 so the
+// console's selector is not stale. Falls back to D1 when the backend is
+// unreachable or the visitor is not signed into the website.
+async function syncProjects(request, env) {
+  const local = await listProjects(env);
+  if (!env.BACKEND_ORIGIN) return local;
+  try {
+    const cookie = request.headers.get('cookie') || '';
+    const init = { headers: { accept: 'application/json', ...(cookie ? { cookie } : {}) } };
+    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(1500);
+    const response = await fetch(new URL('/api/v1/projects', env.BACKEND_ORIGIN).toString(), init);
+    if (!response.ok) return local;
+    const data = await response.json();
+    const remote = Array.isArray(data.projects) ? data.projects : [];
+    if (!remote.length) return local;
+    await upsertProjects(env, remote);
+    return remote.map((project) => ({
+      id: String(project.id),
+      name: String(project.name || project.id),
+      is_default: !!project.is_default,
+    }));
+  } catch (_) {
+    return local;
+  }
+}
+
 async function stateResponse(request, env, url) {
   const session = await currentSession(env, request);
   if (!session) {
     const hasOwner = !!(await safeOwnerExists(env));
     return json({ authenticated: false, has_owner: hasOwner });
   }
+  // Sync before validating so a project created on the website can be
+  // selected on the first try instead of silently falling back to default.
+  const projects = await syncProjects(request, env);
   let projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
   if (!(await projectExists(env, projectId))) projectId = 'default';
   if (projectId !== session.projectId) await setSessionProject(env, session.id, projectId);
@@ -146,7 +177,7 @@ async function stateResponse(request, env, url) {
     authenticated: true,
     user: { email: session.user.email },
     has_owner: true,
-    projects: await listProjects(env),
+    projects,
     project_id: projectId,
     oauth,
     connections,
@@ -245,18 +276,19 @@ export async function handleGoogleStart(request, env, url) {
 
 export async function handleGoogleCallback(request, env, url) {
   const session = await currentSession(env, request);
-  if (!session) return redirect('/console?oauth=error&reason=session');
+  if (!session) return null;
+  const error = url.searchParams.get('error');
+  const state = url.searchParams.get('state') || '';
+  // The legacy dashboard starts Google OAuth on the same callback path. Only
+  // claim the callback when this edge session has a matching pending state;
+  // otherwise fall through so the backend can finish its own flow.
+  if (!session.oauthState) return null;
+  if (!error && !oauthStateValid(session, state)) return null;
   const projectId = session.oauthProject || session.projectId || 'default';
   const back = `/console?project=${encodeURIComponent(projectId)}`;
-  const error = url.searchParams.get('error');
   if (error) {
     await clearOAuthState(env, session.id);
     return redirect(`${back}&oauth=cancelled`);
-  }
-  const state = url.searchParams.get('state') || '';
-  if (!oauthStateValid(session, state)) {
-    await clearOAuthState(env, session.id);
-    return redirect(`${back}&oauth=error&reason=state`);
   }
   await clearOAuthState(env, session.id);
   const code = url.searchParams.get('code') || '';
@@ -560,7 +592,7 @@ function render() {
   if (oauth.configured) { status.textContent = 'configured (edge-encrypted)'; status.className = 'ok'; }
   else if (oauth.client_id && oauth.secret_configured && !oauth.secret_is_edge) { status.textContent = 'secret needs re-entry (migrated key)'; status.className = 'warn'; }
   else { status.textContent = 'not configured'; status.className = ''; }
-  $('connect').href = '/auth/google/start?project=' + encodeURIComponent(state.project_id);
+  $('connect').href = '/auth/google/start?edge=1&project=' + encodeURIComponent(state.project_id);
   $('mcp-default').textContent = location.origin + '/Collab/MCP';
   $('mcp-project').textContent = location.origin + '/' + state.project_id + '/Collab/MCP';
   renderConnections(state.connections || []);

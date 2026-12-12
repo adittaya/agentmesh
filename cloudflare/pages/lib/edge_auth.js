@@ -282,6 +282,41 @@ export async function projectExists(env, projectId) {
   return !!row;
 }
 
+export async function upsertProjects(env, projects) {
+  const now = nowIso();
+  for (const project of projects || []) {
+    const id = String((project && project.id) || '').trim();
+    if (!id) continue;
+    const name = String((project && project.name) || id);
+    const isDefault = project && project.is_default ? 1 : 0;
+    try {
+      await db(env)
+        .prepare(
+          `INSERT INTO agentmesh_projects (id, name, description, is_default, created_at, updated_at)
+           VALUES (?, ?, '', ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+        )
+        .bind(id, name, isDefault, now, now)
+        .run();
+    } catch (_) {
+      // The partial unique index allows one default project. If a different
+      // row is already marked default, keep this project non-default.
+      try {
+        await db(env)
+          .prepare(
+            `INSERT INTO agentmesh_projects (id, name, description, is_default, created_at, updated_at)
+             VALUES (?, ?, '', 0, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`,
+          )
+          .bind(id, name, now, now)
+          .run();
+      } catch (_) {
+        // Best effort: the console still falls back to the D1 catalogue.
+      }
+    }
+  }
+}
+
 // ── Google OAuth application config ────────────────────────────────────────
 
 export function mergeGoogleScopes(saved) {
