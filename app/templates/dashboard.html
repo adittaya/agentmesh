@@ -3,7 +3,8 @@
 {% block title %}Overview · AgentMesh{% endblock %}
 
 {% block content %}
-{% set sandbox_issues = counts.error|default(0)|int %}
+{# Sandbox profiles are retired (Colab replaced CodeSandbox); their errors are no longer actionable. #}
+{% set sandbox_issues = 0 %}
 {% set task_issues = failed_task_count|default(0)|int %}
 {% set account_issues = (connection_issue_count|default(0)|int) + (integration_issue_count|default(0)|int) %}
 {% set attention_total = sandbox_issues + task_issues + account_issues %}
@@ -21,13 +22,8 @@
     </div>
   </div>
   <div class="action-row cta-row">
-    {% if has_agents %}
-    <a class="btn btn-primary" href="/sandboxes">{{ icon('server') }} Open agents</a>
-    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add environment</a>
-    {% else %}
-    <a class="btn btn-primary" href="/agent-guide">{{ icon('rocket') }} Set up an agent</a>
-    <a class="btn" href="/sandboxes#add-sandbox">{{ icon('plus') }} Add sandbox profile</a>
-    {% endif %}
+    <a class="btn btn-primary" href="/colab">{{ icon('sparkles') }} Open Colab</a>
+    <a class="btn" href="/agent-guide">{{ icon('rocket') }} Set up an agent</a>
   </div>
 </header>
 
@@ -76,23 +72,17 @@
 {% endif %}
 
 <section class="metric-grid" aria-label="Project summary">
-  <a class="metric-card" href="/sandboxes">
-    <span class="metric-top"><span class="metric-icon">{{ icon('server') }}</span><span class="metric-label">Environments</span></span>
-    <strong class="metric-value">{{ counts.total }}</strong>
-    <span class="metric-context">{% if has_agents %}{{ counts.active }} running · {{ counts.sleeping }} asleep{% else %}No sandbox profiles created{% endif %}</span>
-    <span class="metric-link">{% if has_agents %}Open environments{% else %}Create environment{% endif %} {{ icon('chevron-right') }}</span>
-  </a>
   <a class="metric-card {% if attention_total %}is-attention{% else %}is-ok{% endif %}" href="{{ attention_href if attention_total else '/integrations' }}">
     <span class="metric-top"><span class="metric-icon">{{ icon('alert' if attention_total else 'shield') }}</span><span class="metric-label">Attention</span></span>
     <strong class="metric-value">{{ attention_total }}</strong>
     <span class="metric-context">{% if attention_total %}{{ attention_title }}{% else %}Everything is healthy{% endif %}</span>
     <span class="metric-link">{% if attention_total %}Review issue{% else %}View status{% endif %} {{ icon('chevron-right') }}</span>
   </a>
-  <a class="metric-card" href="/orchestration">
+  <a class="metric-card" href="#task-activity">
     <span class="metric-top"><span class="metric-icon">{{ icon('activity') }}</span><span class="metric-label">Running tasks</span></span>
     <strong class="metric-value">{{ active_tasks|length }}</strong>
     <span class="metric-context">{% if active_tasks %}Queued or executing now{% else %}No tasks running{% endif %}</span>
-    <span class="metric-link">Open orchestration {{ icon('chevron-right') }}</span>
+    <span class="metric-link">Open task activity {{ icon('chevron-right') }}</span>
   </a>
   <a class="metric-card" href="/files">
     <span class="metric-top"><span class="metric-icon">{{ icon('file') }}</span><span class="metric-label">Files</span></span>
@@ -146,8 +136,7 @@
   <div class="card-body">
     <div class="quick-grid">
       <a class="quick" href="/connections">{{ icon('users') }}<span><strong>Connected accounts</strong><small>Google &amp; GitHub</small></span></a>
-      <a class="quick" href="/sandboxes">{{ icon('server') }}<span><strong>Sandboxes</strong><small>Run and inspect</small></span></a>
-      <a class="quick" href="/orchestration">{{ icon('activity') }}<span><strong>Orchestration</strong><small>Parallel batches</small></span></a>
+      <a class="quick" href="/colab">{{ icon('sparkles') }}<span><strong>Colab</strong><small>Run notebooks &amp; GPUs</small></span></a>
       <a class="quick" href="/files">{{ icon('cloud-upload') }}<span><strong>Files</strong><small>Upload &amp; share</small></span></a>
       <a class="quick" href="/integrations">{{ icon('link') }}<span><strong>Integrations</strong><small>Services &amp; status</small></span></a>
       <a class="quick" href="/mcp">{{ icon('terminal') }}<span><strong>MCP connections</strong><small>Agent links &amp; tools</small></span></a>
@@ -157,19 +146,4 @@
   </div>
 </section>
 
-<section class="card" aria-labelledby="workspaces-title">
-  <div class="card-head"><div><h2 id="workspaces-title">Sandbox profiles</h2><p>Compute profiles in this project.</p></div><a class="btn btn-sm" href="/sandboxes">Manage all</a></div>
-  {% if profiles %}
-  <div class="list">
-    {% for profile in profiles %}
-    <article class="list-item">
-      <div class="list-main"><span class="status-dot status-{{ profile.status if profile.status in ['active', 'sleeping', 'error'] else 'error' }}"></span><div><strong>{{ profile.name }}</strong><code>{{ profile.csb_sandbox_id }}</code><div class="list-meta"><span>{{ profile.status }}</span>{% if profile.last_seen_at %}<span>seen {{ profile.last_seen_at|timeago }}</span>{% endif %}{% if active_task_counts.get(profile.id) %}<span>{{ active_task_counts.get(profile.id) }} live task{% if active_task_counts.get(profile.id) != 1 %}s{% endif %}</span>{% endif %}</div>{% if profile.last_error %}<p class="hint text-danger inline-note">{{ profile.last_error }}</p>{% endif %}</div></div>
-      <div class="list-actions"><a class="btn btn-sm btn-ghost" href="/sandboxes#profile-{{ profile.id }}">Open</a></div>
-    </article>
-    {% endfor %}
-  </div>
-  {% else %}
-  <div class="empty">{{ icon('server', 'icon') }}<strong>No sandbox profiles yet</strong><p>Add a sandbox profile to give your agents somewhere to run.</p><a class="btn btn-sm btn-primary mt-2" href="/sandboxes#add-sandbox">Add sandbox profile</a></div>
-  {% endif %}
-</section>
 {% endblock %}

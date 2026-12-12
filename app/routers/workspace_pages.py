@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import desc, func, select
+from fastapi.responses import RedirectResponse
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -22,7 +23,7 @@ from app.services.integrations import (
     mask_config,
 )
 from app.services.mcp_gateway import load_config
-from app.templating import render
+from app.templating import flash, render
 
 router = APIRouter(
     include_in_schema=False,
@@ -62,39 +63,16 @@ async def _integration_map(db: AsyncSession) -> dict[str, dict[str, Any]]:
 
 
 @router.get("/sandboxes")
-async def sandboxes_page(request: Request, db: DbDep) -> Any:
-    profiles = await _profiles(db)
-    recent = list(
-        (
-            await db.scalars(
-                select(TaskRun)
-                .where(TaskRun.project_id == get_project_id(db))
-                .order_by(desc(TaskRun.created_at))
-                .limit(8)
-            )
-        ).all()
-    )
-    return render(
-        request,
-        "sandboxes.html",
-        profiles=profiles,
-        active_counts=await _task_counts(db),
-        recent_tasks=recent,
-        integrations=await _integration_map(db),
-        current_page="sandboxes",
-    )
+async def sandboxes_page(request: Request) -> Any:
+    # CodeSandbox compute was retired in favour of Google Colab.
+    flash(request, "Sandbox profiles were retired. Agents now run on Google Colab.", "info")
+    return RedirectResponse("/colab", status_code=303)
 
 
 @router.get("/orchestration")
-async def orchestration_page(request: Request, db: DbDep) -> Any:
-    return render(
-        request,
-        "orchestration.html",
-        profiles=await _profiles(db),
-        active_counts=await _task_counts(db),
-        integrations=await _integration_map(db),
-        current_page="orchestration",
-    )
+async def orchestration_page(request: Request) -> Any:
+    flash(request, "Sandbox orchestration was retired. Run work in Colab sessions instead.", "info")
+    return RedirectResponse("/colab", status_code=303)
 
 
 @router.get("/github")

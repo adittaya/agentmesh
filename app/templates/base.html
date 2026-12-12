@@ -100,13 +100,9 @@
       {{ icon('home') }}
       <span>Overview</span>
     </a>
-    <a href="/sandboxes" class="{% if current_page in ['sandboxes', 'guide'] %}active{% endif %}" {% if current_page in ['sandboxes', 'guide'] %}aria-current="page"{% endif %} aria-label="Agents — create and manage agents">
-      {{ icon('server') }}
-      <span>Agents</span>
-    </a>
-    <a href="/orchestration" class="{% if current_page == 'orchestration' %}active{% endif %}" {% if current_page == 'orchestration' %}aria-current="page"{% endif %} aria-label="Orchestration — tasks and workflows">
-      {{ icon('activity') }}
-      <span>Tasks</span>
+    <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}" {% if current_page == 'colab' %}aria-current="page"{% endif %} aria-label="Colab — run notebooks and GPU sessions">
+      {{ icon('sparkles') }}
+      <span>Colab</span>
     </a>
     <a href="/integrations" class="{% if current_page in ['integrations', 'connections', 'mcp'] %}active{% endif %}" {% if current_page in ['integrations', 'connections', 'mcp'] %}aria-current="page"{% endif %} aria-label="Integrations — accounts and connections">
       {{ icon('link') }}

@@ -68,9 +68,11 @@
 - [x] Console project selector mirrors the website catalogue via `/api/v1/projects` (D1 fallback).
 - [x] Project deletion removes stored file bytes; dashboard file delete is project-scoped.
 - [x] MCP `notifications/*` + `ping` answered; artifact download-url is project-scoped.
-- [ ] Decide the single source of truth for projects/connections (edge D1 vs legacy Postgres) and finish the cutover. Until then, Google connections made in `/console` are not used by MCP execution.
+- [x] Bridge `/console` to the website store while the cutover is pending: edge session accepted by the backend (`/api/console/whoami`), console reads/writes website Google OAuth config + connections, project catalogue mirrored into D1.
+- [ ] Finish the cutover (edge-first D1) so the bridge is no longer needed; delete D1 project/artifact rows when a website project is removed.
 - [ ] Gate or remove the public artifact listing (`GET /api/v1/agent/files` leaks tokens/download URLs of the default project).
-- [ ] Remove/redirect the retired CodeSandbox sandbox/orchestration UI still linked from the dashboard.
+- [x] Retire CodeSandbox UI: `/sandboxes` and `/orchestration` redirect to Colab, nav/dashboard/project endpoint links updated.
+- [ ] Correct the `http://`-prefixed OAuth client ids for `personal-use` and `sundarban-yatri` in Connections.
 
 ## Production verification (2026-12-10)
 - [x] Remote D1 `agentmesh-db` migrated with `0001_init.sql` + `0002_agent_files.sql`.

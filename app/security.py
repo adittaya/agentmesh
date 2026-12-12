@@ -7,7 +7,9 @@ import hashlib
 import hmac
 import logging
 import secrets
+import time
 
+import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -243,6 +245,49 @@ async def require_dashboard_auth(
     return credentials.username
 
 
+_EDGE_SESSION_TTL_SECONDS = 60.0
+_EDGE_SESSION_CACHE: dict[str, tuple[float, str | None]] = {}
+
+
+async def edge_session_email(request: Request) -> str | None:
+    """Return the email behind a valid edge-console session, if any.
+
+    The edge owns its own D1-backed session cookie. The backend verifies it
+    against the worker's ``/api/console/whoami`` endpoint (the cookie is the
+    credential), so signing into the console also unlocks the website without
+    duplicating passwords. Results are cached briefly to keep dashboard pages
+    from paying a round trip each.
+    """
+
+    cookie = request.headers.get("cookie", "")
+    if "agentmesh_edge_session=" not in cookie:
+        return None
+    base = (settings.public_base_url or "").rstrip("/")
+    if not base:
+        return None
+    cache_key = hashlib.sha256(f"{base}|{cookie}".encode()).hexdigest()
+    now = time.monotonic()
+    cached = _EDGE_SESSION_CACHE.get(cache_key)
+    if cached is not None and now - cached[0] < _EDGE_SESSION_TTL_SECONDS:
+        return cached[1]
+    email: str | None = None
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            response = await client.get(
+                f"{base}/api/console/whoami", headers={"cookie": cookie}
+            )
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("authenticated") and data.get("email"):
+                email = str(data["email"])
+    except Exception:
+        logger.debug("Could not verify edge console session.", exc_info=True)
+    if len(_EDGE_SESSION_CACHE) > 256:
+        _EDGE_SESSION_CACHE.clear()
+    _EDGE_SESSION_CACHE[cache_key] = (now, email)
+    return email
+
+
 async def require_site_auth(
     request: Request,
     credentials: HTTPBasicCredentials | None = Depends(basic_auth),
@@ -260,6 +305,13 @@ async def require_site_auth(
         user = await db.get(User, user_id)
         if user is not None:
             return user.email
+
+    # A signed-in edge console session is accepted as website auth too. Both
+    # UIs share one owner account, and the console is the control plane being
+    # built to replace this dashboard.
+    edge_email = await edge_session_email(request)
+    if edge_email:
+        return edge_email
 
     if credentials is not None and settings.dashboard_auth_enabled:
         username_ok = hmac.compare_digest(

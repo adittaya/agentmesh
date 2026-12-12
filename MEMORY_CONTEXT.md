@@ -163,15 +163,24 @@ Fixed in `f8cda2b`:
 - MCP `notifications/*` and `ping` are answered instead of being gated; artifact
   download-url enforces project scope; dashboard file delete is project-scoped.
 
-Still open (needs an architecture decision):
-- New Google connections saved in `/console` land in D1 `provider_connections`,
-  while MCP execution reads Postgres connections. Connecting in the console does
-  not yet enable Colab/Drive tools until the backend reads D1 (or the console
-  manages the backend store).
-- Edge-side project rows are not deleted when a project is removed on the
-  website (files/artifacts for that project remain in D1/Tigris until cleaned).
-- The legacy dashboard still offers retired CodeSandbox sandbox/orchestration
-  actions; the bridge stub returns a clear 410 but the pages remain.
+Bridge (same commits, verified locally against a real backend):
+- The edge console login is now accepted by the website backend: the backend
+  verifies the edge session cookie at `/api/console/whoami` (60s cache). The
+  console therefore opens project JSON APIs without a second login.
+- When the backend answers, `/console` reads and writes the website's Google
+  OAuth config and connections (the store MCP execution uses): connect goes to
+  `/auth/google/start?project=..&next=/console..`, and activate/delete call
+  `/{project}/api/v1/console/connections/...`. D1 remains the offline fallback.
+- The project selector mirrors the website catalogue into D1 as before.
+
+Still open:
+- Edge-side project rows and artifacts are not deleted when a project is
+  removed on the website (D1/Tigris cleanup needs its own pass).
+- Two production projects (`personal-use`, `sundarban-yatri`) have an OAuth
+  client id stored with an `http://` prefix in the shared stores, which Google
+  rejects; correct it in the Connections UI (the secret is preserved).
+- CodeSandbox pages/nav are redirected to Colab; remaining sandbox-backed
+  package-install controls still need a Colab replacement.
 
 ## Verified bug: public artifact listing (open)
 `GET /api/v1/agent/files` and `GET /api/v1/agent/files/{token}/download-url` are

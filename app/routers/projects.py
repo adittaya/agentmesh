@@ -47,7 +47,6 @@ async def list_projects_api(
 MCP_PATHS = (
     ("MCP", "All tools"),
     ("Collab/MCP", "Colab"),
-    ("Sandbox/MCP", "Sandbox"),
     ("GitHub/MCP", "GitHub"),
     ("Drive/MCP", "Drive"),
     ("Package/MCP", "Packages"),

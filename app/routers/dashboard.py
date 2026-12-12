@@ -139,12 +139,11 @@ def _setup_checklist(
     project_ready: bool,
     connection_count: int,
     active_key_count: int,
-    sandbox_count: int,
     owner_exists: bool,
 ) -> list[dict[str, Any]]:
     """Day-one setup steps; every completion flag comes from a real record."""
 
-    ready_for_agent = owner_exists and active_key_count > 0 and sandbox_count > 0
+    ready_for_agent = owner_exists and active_key_count > 0
     return [
         {
             "label": "Create a project",
@@ -163,12 +162,6 @@ def _setup_checklist(
             "href": "/keys",
             "done": active_key_count > 0,
             "hint": "An access key creates the capability URL an agent can call.",
-        },
-        {
-            "label": "Add a sandbox profile",
-            "href": "/sandboxes#add-sandbox",
-            "done": sandbox_count > 0,
-            "hint": "A sandbox profile gives your agent somewhere to run.",
         },
         {
             "label": "Open the agent guide",
@@ -313,7 +306,6 @@ async def dashboard(request: Request, db: DbDep) -> Any:
         ),
         connection_count=connection_count,
         active_key_count=active_key_count,
-        sandbox_count=len(profiles),
         owner_exists=owner_exists,
     )
     try:

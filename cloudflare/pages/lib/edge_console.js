@@ -96,6 +96,13 @@ export async function handleConsoleApi(request, env, url) {
     if (request.method === 'GET' && path === '/api/console/state') {
       return await stateResponse(request, env, url);
     }
+    // Server-to-server session check used by the website backend to accept a
+    // console login. Returns only the owner email, never secrets.
+    if (request.method === 'GET' && path === '/api/console/whoami') {
+      const session = await currentSession(env, request);
+      if (!session) return json({ authenticated: false }, 401);
+      return json({ authenticated: true, email: session.user.email });
+    }
     if (request.method !== 'GET' && !sameOrigin(request)) {
       return json({ error: { code: 'csrf', message: 'Cross-origin request rejected.' } }, 403);
     }
@@ -136,27 +143,54 @@ export async function handleConsoleApi(request, env, url) {
 // also holds a website session cookie, mirror that catalogue into D1 so the
 // console's selector is not stale. Falls back to D1 when the backend is
 // unreachable or the visitor is not signed into the website.
+function backendInit(request, method = 'GET', body) {
+  const cookie = request.headers.get('cookie') || '';
+  const init = {
+    method,
+    headers: { accept: 'application/json', ...(cookie ? { cookie } : {}) },
+  };
+  if (body !== undefined) {
+    init.headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(2000);
+  return init;
+}
+
+async function backendJson(request, env, path, method = 'GET', body) {
+  if (!env.BACKEND_ORIGIN) return null;
+  try {
+    const target = new URL(path, env.BACKEND_ORIGIN);
+    const response = await fetch(target.toString(), backendInit(request, method, body));
+    let data = {};
+    try { data = await response.json(); } catch (_) { data = {}; }
+    return { status: response.status, ok: response.ok, data };
+  } catch (_) {
+    return null;
+  }
+}
+
 async function syncProjects(request, env) {
   const local = await listProjects(env);
-  if (!env.BACKEND_ORIGIN) return local;
-  try {
-    const cookie = request.headers.get('cookie') || '';
-    const init = { headers: { accept: 'application/json', ...(cookie ? { cookie } : {}) } };
-    if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(1500);
-    const response = await fetch(new URL('/api/v1/projects', env.BACKEND_ORIGIN).toString(), init);
-    if (!response.ok) return local;
-    const data = await response.json();
-    const remote = Array.isArray(data.projects) ? data.projects : [];
-    if (!remote.length) return local;
-    await upsertProjects(env, remote);
-    return remote.map((project) => ({
-      id: String(project.id),
-      name: String(project.name || project.id),
-      is_default: !!project.is_default,
-    }));
-  } catch (_) {
-    return local;
-  }
+  const result = await backendJson(request, env, '/api/v1/projects');
+  if (!result || !result.ok) return local;
+  const remote = Array.isArray(result.data.projects) ? result.data.projects : [];
+  if (!remote.length) return local;
+  await upsertProjects(env, remote);
+  return remote.map((project) => ({
+    id: String(project.id),
+    name: String(project.name || project.id),
+    is_default: !!project.is_default,
+  }));
+}
+
+async function backendGoogle(request, env, projectId) {
+  const result = await backendJson(
+    request,
+    env,
+    `/${encodeURIComponent(projectId)}/api/v1/console/google`,
+  );
+  return result && result.ok ? result.data : null;
 }
 
 async function stateResponse(request, env, url) {
@@ -171,8 +205,15 @@ async function stateResponse(request, env, url) {
   let projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
   if (!(await projectExists(env, projectId))) projectId = 'default';
   if (projectId !== session.projectId) await setSessionProject(env, session.id, projectId);
-  const oauth = await getOAuthConfig(env, projectId, url.host);
-  const connections = await listConnections(env, projectId, 'colab');
+  // The website backend is the store MCP execution reads. When it answers,
+  // show and edit its Google settings instead of the edge-only copies.
+  const backend = await backendGoogle(request, env, projectId);
+  const oauth = backend
+    ? { ...(backend.oauth || {}), source: 'backend', secret_is_edge: true }
+    : await getOAuthConfig(env, projectId, url.host);
+  const connections = backend
+    ? (backend.connections || []).map((connection) => ({ ...connection, source: 'backend' }))
+    : await listConnections(env, projectId, 'colab');
   return json({
     authenticated: true,
     user: { email: session.user.email },
@@ -181,6 +222,7 @@ async function stateResponse(request, env, url) {
     project_id: projectId,
     oauth,
     connections,
+    backend_available: !!backend,
     auth_secret_configured: !!(env.AUTH_SECRET || env.SECRET_KEY),
   });
 }
@@ -236,6 +278,21 @@ async function saveOAuth(request, env) {
   if (!(await projectExists(env, projectId))) {
     return json({ error: { code: 'unknown_project', message: 'Unknown project.' } }, 404);
   }
+  // Prefer the website store (MCP reads it); keep D1 as the offline fallback.
+  const synced = await backendJson(
+    request,
+    env,
+    `/${encodeURIComponent(projectId)}/api/v1/console/oauth-config`,
+    'POST',
+    body,
+  );
+  if (synced) {
+    if (!synced.ok) return json(synced.data, synced.status);
+    return json({
+      ok: true,
+      oauth: { ...(synced.data.oauth || {}), source: 'backend', secret_is_edge: true },
+    });
+  }
   const oauth = await saveOAuthConfig(env, projectId, body);
   return json({ ok: true, oauth });
 }
@@ -245,6 +302,14 @@ async function activateConnection(request, env, url, id) {
   if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
   const body = await readJson(request);
   const projectId = String(body.project_id || url.searchParams.get('project_id') || session.projectId || 'default');
+  const synced = await backendJson(
+    request,
+    env,
+    `/${encodeURIComponent(projectId)}/api/v1/console/connections/${encodeURIComponent(id)}/activate`,
+    'POST',
+  );
+  if (synced && synced.ok) return json({ ok: true, connection: synced.data.connection });
+  if (synced && synced.status !== 404) return json(synced.data, synced.status);
   const connection = await setActiveConnection(env, projectId, id);
   if (!connection) return json({ error: { code: 'not_found', message: 'Connection not found.' } }, 404);
   return json({ ok: true, connection });
@@ -254,6 +319,14 @@ async function removeConnection(request, env, url, id) {
   const session = await currentSession(env, request);
   if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
   const projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
+  const synced = await backendJson(
+    request,
+    env,
+    `/${encodeURIComponent(projectId)}/api/v1/console/connections/${encodeURIComponent(id)}`,
+    'DELETE',
+  );
+  if (synced && synced.ok) return json({ ok: true });
+  if (synced && synced.status !== 404) return json(synced.data, synced.status);
   const removed = await deleteConnection(env, projectId, id);
   if (!removed) return json({ error: { code: 'not_found', message: 'Connection not found.' } }, 404);
   return json({ ok: true });
@@ -589,10 +662,14 @@ function render() {
   $('redirect_uri').value = oauth.redirect_uri || '';
   $('scopes').value = oauth.scopes || '';
   var status = $('oauth-status');
-  if (oauth.configured) { status.textContent = 'configured (edge-encrypted)'; status.className = 'ok'; }
+  if (oauth.configured && oauth.source === 'backend') { status.textContent = 'configured (website / MCP)'; status.className = 'ok'; }
+  else if (oauth.configured) { status.textContent = 'configured (edge-encrypted)'; status.className = 'ok'; }
   else if (oauth.client_id && oauth.secret_configured && !oauth.secret_is_edge) { status.textContent = 'secret needs re-entry (migrated key)'; status.className = 'warn'; }
   else { status.textContent = 'not configured'; status.className = ''; }
-  $('connect').href = '/auth/google/start?edge=1&project=' + encodeURIComponent(state.project_id);
+  var connectProject = encodeURIComponent(state.project_id);
+  $('connect').href = state.backend_available
+    ? '/auth/google/start?project=' + connectProject + '&next=' + encodeURIComponent('/console?project=' + state.project_id)
+    : '/auth/google/start?edge=1&project=' + connectProject;
   $('mcp-default').textContent = location.origin + '/Collab/MCP';
   $('mcp-project').textContent = location.origin + '/' + state.project_id + '/Collab/MCP';
   renderConnections(state.connections || []);
@@ -608,8 +685,9 @@ function renderConnections(connections) {
     var badge = conn.is_active ? '<span class="badge active">active</span>' : '<span class="badge">standby</span>';
     var when = conn.expires_at ? ('expires ' + esc(conn.expires_at.slice(0, 16).replace('T', ' ') + ' UTC')) : 'no expiry recorded';
     var activate = conn.is_active ? '' : '<button class="secondary" data-action="activate" data-id="' + esc(conn.id) + '">Use</button>';
+    var origin = conn.source === 'backend' ? ' &middot; website (MCP)' : '';
     return '<div class="connection"><div class="meta"><div class="account">' + esc(conn.account || conn.label) + '</div>' +
-      '<div class="sub">' + badge + ' &middot; ' + when + (conn.edge_managed ? '' : ' &middot; legacy (reconnect)') + '</div></div>' +
+      '<div class="sub">' + badge + ' &middot; ' + when + origin + '</div></div>' +
       activate + '<button class="danger" data-action="delete" data-id="' + esc(conn.id) + '">Remove</button></div>';
   }).join('');
 }

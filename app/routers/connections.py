@@ -66,7 +66,7 @@ def _no_store(response: Any) -> Any:
 
 
 def _start_google_authorization(
-    request: Request, db: Any, config: dict[str, Any], intent: str
+    request: Request, db: Any, config: dict[str, Any], intent: str, return_to: str = ""
 ) -> str:
     """Create the existing per-project OAuth state and return Google's URL."""
 
@@ -79,6 +79,10 @@ def _start_google_authorization(
     state["at"] = time.time()
     state["project_id"] = project_id
     state["intent"] = intent
+    if return_to.startswith("/console"):
+        state["return_to"] = return_to
+    else:
+        state.pop("return_to", None)
     request.session[state_key] = state
     return build_google_authorize_url(
         config["client_id"], config["redirect_uri"], state["value"], config["scopes"]
@@ -150,11 +154,27 @@ async def save_google_oauth_config(
 
 @dashboard_router.get("/auth/google/start")
 async def google_oauth_start(request: Request, db: DbDep) -> Any:
+    # The console passes ?project=<id> because it manages every project from one
+    # page; the dashboard keeps using the project selected in the session.
+    requested = str(request.query_params.get("project") or "").strip()
+    if requested:
+        from app.models import Project
+        from app.project_context import set_project_id
+
+        if await db.get(Project, requested) is not None:
+            set_project_id(db, requested)
+            request.session["project_id"] = requested
     config = await get_oauth_config(db, get_base_url(request))
     if not config["configured"]:
         flash(request, "Add your Google OAuth client ID and secret first.", "error")
         return RedirectResponse("/connections", status_code=303)
-    url = _start_google_authorization(request, db, config, OAUTH_INTENT_CONNECT)
+    url = _start_google_authorization(
+        request,
+        db,
+        config,
+        OAUTH_INTENT_CONNECT,
+        return_to=str(request.query_params.get("next") or ""),
+    )
     return RedirectResponse(url, status_code=303)
 
 
@@ -176,6 +196,8 @@ async def google_oauth_callback(
     }:
         intent = str(saved["intent"])
     return_path = _oauth_return_path(intent)
+    if isinstance(saved, dict) and str(saved.get("return_to") or "").startswith("/console"):
+        return_path = str(saved["return_to"])
     if error:
         request.session.pop(state_key, None)
         flash(request, f"Google authorization was cancelled: {error}", "error")
@@ -377,3 +399,70 @@ async def save_tool_permissions(request: Request, db: DbDep, csrf_token: Annotat
                 )
     flash(request, "Tool permissions saved.")
     return RedirectResponse("/connections", status_code=303)
+
+
+# ── Edge-console bridge ───────────────────────────────────────────────────────
+# The /console UI is served by the Cloudflare worker. These JSON endpoints let
+# it read and change the website's Google settings (the store MCP execution
+# actually uses) after the worker proves its session at /api/console/whoami.
+# They are registered on public_router so the /{project_id} copies work too.
+
+
+@public_router.get("/api/v1/console/google")
+async def console_google_state(
+    request: Request,
+    db: DbDep,
+    _owner: Annotated[str, Depends(require_site_auth)],
+) -> dict[str, Any]:
+    """Google OAuth config and connections for the request's project."""
+
+    config = await get_oauth_config(db, get_base_url(request))
+    connections = [
+        connection_public(row) for row in await list_connections(db, "colab")
+    ]
+    return {
+        "ok": True,
+        "project_id": get_project_id(db),
+        "oauth": config,
+        "connections": connections,
+    }
+
+
+@public_router.post("/api/v1/console/oauth-config")
+async def console_save_oauth(
+    request: Request,
+    db: DbDep,
+    _owner: Annotated[str, Depends(require_site_auth)],
+) -> dict[str, Any]:
+    body = await request.json()
+    await save_oauth_config(
+        db,
+        str(body.get("client_id") or ""),
+        str(body.get("client_secret") or ""),
+        str(body.get("redirect_uri") or ""),
+        str(body.get("scopes") or ""),
+    )
+    return {"ok": True, "oauth": await get_oauth_config(db, get_base_url(request))}
+
+
+@public_router.post("/api/v1/console/connections/{connection_id}/activate")
+async def console_activate_connection(
+    connection_id: str,
+    db: DbDep,
+    _owner: Annotated[str, Depends(require_site_auth)],
+) -> dict[str, Any]:
+    connection = await set_connection_active(db, connection_id)
+    if connection is None:
+        raise HTTPException(status_code=404, detail="Connection not found.")
+    return {"ok": True, "connection": connection_public(connection)}
+
+
+@public_router.delete("/api/v1/console/connections/{connection_id}")
+async def console_delete_connection(
+    connection_id: str,
+    db: DbDep,
+    _owner: Annotated[str, Depends(require_site_auth)],
+) -> dict[str, Any]:
+    if not await delete_connection(db, connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found.")
+    return {"ok": True}
