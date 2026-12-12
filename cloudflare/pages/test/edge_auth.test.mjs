@@ -131,3 +131,11 @@ test('default redirect URIs are project scoped', () => {
     'https://agentmesh.example/project-a/auth/google/callback',
   );
 });
+
+test('client ids normalize pasted URL prefixes', async () => {
+  const { normalizeClientId } = await import('../lib/edge_auth.js');
+  assert.equal(normalizeClientId('http://123-abc.apps.googleusercontent.com'), '123-abc.apps.googleusercontent.com');
+  assert.equal(normalizeClientId('https://123-abc.apps.googleusercontent.com/'), '123-abc.apps.googleusercontent.com');
+  assert.equal(normalizeClientId('  123-abc.apps.googleusercontent.com  '), '123-abc.apps.googleusercontent.com');
+  assert.equal(normalizeClientId(''), '');
+});

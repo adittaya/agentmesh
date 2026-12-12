@@ -148,6 +148,42 @@ async def change_owner_password(db: AsyncSession, user: User, new_password: str)
 # ---------------------------------------------------------------------------
 
 
+def normalize_oauth_client_id(value: str) -> str:
+    """Return just the OAuth client id, repairing pasted URL prefixes.
+
+    Google client ids are bare values like ``123-abc.apps.googleusercontent.com``.
+    Users sometimes paste them as URLs (``http://123-abc...``), which Google then
+    rejects. Normalizing on read and write makes that self-healing.
+    """
+
+    cleaned = str(value or "").strip()
+    while True:
+        lowered = cleaned.lower()
+        if lowered.startswith("https://"):
+            cleaned = cleaned[len("https://") :]
+        elif lowered.startswith("http://"):
+            cleaned = cleaned[len("http://") :]
+        else:
+            break
+    return cleaned.strip().rstrip("/").strip()
+
+
+async def repair_oauth_client_ids(db: AsyncSession) -> int:
+    """Strip URL prefixes from stored Google client ids. Idempotent."""
+
+    records = (await db.scalars(select(OAuthClientConfig))).all()
+    fixed = 0
+    for record in records:
+        normalized = normalize_oauth_client_id(record.client_id)
+        if normalized != record.client_id:
+            record.client_id = normalized
+            record.updated_at = utcnow()
+            fixed += 1
+    if fixed:
+        await db.commit()
+    return fixed
+
+
 def default_redirect_uri(base_url: str, project_id: str | None = None) -> str:
     """Return the OAuth callback URL for a project.
 
@@ -167,7 +203,7 @@ async def get_oauth_config(db: AsyncSession, base_url: str = "") -> dict[str, An
     record = await db.scalar(
         select(OAuthClientConfig).where(OAuthClientConfig.project_id == project_id)
     )
-    client_id = record.client_id if record else ""
+    client_id = normalize_oauth_client_id(record.client_id) if record else ""
     redirect_uri = record.redirect_uri if record else ""
     scopes = merge_google_scopes(record.scopes if record else "")
     secret_configured = bool(record and record.client_secret_encrypted)
@@ -183,7 +219,7 @@ async def get_oauth_config(db: AsyncSession, base_url: str = "") -> dict[str, An
 async def save_oauth_config(
     db: AsyncSession, client_id: str, client_secret: str, redirect_uri: str, scopes: str = ""
 ) -> OAuthClientConfig:
-    client_id = client_id.strip()
+    client_id = normalize_oauth_client_id(client_id)
     client_secret = client_secret.strip()
     redirect_uri = redirect_uri.strip()
     if not client_id or not redirect_uri:

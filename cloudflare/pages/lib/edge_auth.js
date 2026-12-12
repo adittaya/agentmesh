@@ -319,6 +319,12 @@ export async function upsertProjects(env, projects) {
 
 // ── Google OAuth application config ────────────────────────────────────────
 
+export function normalizeClientId(value) {
+  let cleaned = String(value || '').trim();
+  while (/^https?:\/\//i.test(cleaned)) cleaned = cleaned.replace(/^https?:\/\//i, '');
+  return cleaned.replace(/\/+$/, '').trim();
+}
+
 export function mergeGoogleScopes(saved) {
   const scopes = String(saved || '').split(/\s+/).filter(Boolean);
   for (const scope of [...BASE_SCOPES, ...DRIVE_SCOPES]) if (!scopes.includes(scope)) scopes.push(scope);
@@ -337,7 +343,7 @@ export async function getOAuthConfig(env, projectId, host = '') {
   return {
     id: row ? row.id : '',
     project_id: projectId,
-    client_id: row ? row.client_id : '',
+    client_id: row ? normalizeClientId(row.client_id) : '',
     redirect_uri: (row && row.redirect_uri) || defaultRedirectUri(host || 'agentmesh-aoq.pages.dev', projectId),
     scopes: mergeGoogleScopes(storedScopes),
     secret_configured: !!(row && row.client_secret_encrypted),
@@ -363,18 +369,13 @@ export async function getOAuthSecret(env, projectId) {
 }
 
 export async function saveOAuthConfig(env, projectId, fields) {
-  const clientId = String(fields.client_id || '').trim();
+  const clientId = normalizeClientId(fields.client_id);
   const clientSecret = String(fields.client_secret || '').trim();
   const redirectUri = String(fields.redirect_uri || '').trim();
   const scopes = mergeGoogleScopes(fields.scopes || DEFAULT_GOOGLE_SCOPES);
   if (!clientId || !redirectUri) {
     const error = new Error('Client ID and redirect URI are required.');
     error.code = 'oauth_config_incomplete';
-    throw error;
-  }
-  if (clientId.startsWith('http://')) {
-    const error = new Error('Client ID looks like a URL. Paste the OAuth client ID value only.');
-    error.code = 'oauth_config_invalid_client_id';
     throw error;
   }
   const existing = await db(env).prepare('SELECT * FROM oauth_client_configs WHERE project_id = ?').bind(projectId).first();

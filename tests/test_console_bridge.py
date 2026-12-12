@@ -122,3 +122,57 @@ def test_console_can_activate_and_delete_website_connection(client: TestClient) 
 
     assert client.portal.call(_remaining) == 0
     assert client.delete("/edge-project/api/v1/console/connections/conn-1").status_code == 404
+
+
+async def _bad_client_row(project_id: str) -> None:
+    from app.models import OAuthClientConfig, utcnow
+
+    async with AsyncSessionLocal() as db:
+        set_project_id(db, project_id)
+        db.add(
+            OAuthClientConfig(
+                project_id=project_id,
+                client_id="http://bad-client.apps.googleusercontent.com",
+                redirect_uri="http://testserver/edge-project/auth/google/callback",
+                scopes="",
+                updated_at=utcnow(),
+            )
+        )
+        await db.commit()
+
+
+def test_oauth_client_id_url_prefix_is_auto_repaired(client: TestClient) -> None:
+    _signup(client)
+    _create_project(client)
+    client.portal.call(_bad_client_row, "edge-project")
+
+    page = client.get("/connections").text
+    assert "http://bad-client" not in page
+    assert "bad-client.apps.googleusercontent.com" in page
+
+    saved = client.post(
+        "/edge-project/api/v1/console/oauth-config",
+        json={
+            "client_id": "https://saved-client.apps.googleusercontent.com",
+            "client_secret": "saved-secret-value",
+            "redirect_uri": "http://testserver/edge-project/auth/google/callback",
+            "scopes": "",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["oauth"]["client_id"] == "saved-client.apps.googleusercontent.com"
+
+
+def test_repair_oauth_client_ids_fixes_existing_rows(client: TestClient) -> None:
+    from app.services.accounts import repair_oauth_client_ids
+
+    _signup(client)
+    _create_project(client)
+    client.portal.call(_bad_client_row, "edge-project")
+
+    async def _repair() -> int:
+        async with AsyncSessionLocal() as db:
+            return await repair_oauth_client_ids(db)
+
+    assert client.portal.call(_repair) == 1
+    assert client.portal.call(_repair) == 0

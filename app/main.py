@@ -76,6 +76,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await ensure_default_project(_db)
             for _project in await list_projects(_db):
                 await seed_project_records(_db, _project.id)
+            from app.services.accounts import repair_oauth_client_ids
+
+            repaired = await repair_oauth_client_ids(_db)
+            if repaired:
+                logger.warning("Repaired %s malformed Google OAuth client id(s).", repaired)
     except Exception:
         logger.exception("Failed to seed built-in integrations; continuing startup.")
     stale = await mark_stale_tasks_interrupted()
