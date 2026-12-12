@@ -176,9 +176,8 @@ Bridge (same commits, verified locally against a real backend):
 Still open:
 - Edge-side project rows and artifacts are not deleted when a project is
   removed on the website (D1/Tigris cleanup needs its own pass).
-- Two production projects (`personal-use`, `sundarban-yatri`) have an OAuth
-  client id stored with an `http://` prefix in the shared stores, which Google
-  rejects; correct it in the Connections UI (the secret is preserved).
+- URL-prefixed OAuth client ids are self-healing now: normalized on save and
+  read, backend rows repaired at startup, D1 repaired in place (2 rows).
 - CodeSandbox pages/nav are redirected to Colab; remaining sandbox-backed
   package-install controls still need a Colab replacement.
 

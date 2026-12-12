@@ -72,7 +72,7 @@
 - [ ] Finish the cutover (edge-first D1) so the bridge is no longer needed; delete D1 project/artifact rows when a website project is removed.
 - [ ] Gate or remove the public artifact listing (`GET /api/v1/agent/files` leaks tokens/download URLs of the default project).
 - [x] Retire CodeSandbox UI: `/sandboxes` and `/orchestration` redirect to Colab, nav/dashboard/project endpoint links updated.
-- [ ] Correct the `http://`-prefixed OAuth client ids for `personal-use` and `sundarban-yatri` in Connections.
+- [x] Self-heal `http://`-prefixed OAuth client ids (normalize on save/read, one-time repair in Postgres startup and D1).
 
 ## Production verification (2026-12-10)
 - [x] Remote D1 `agentmesh-db` migrated with `0001_init.sql` + `0002_agent_files.sql`.
