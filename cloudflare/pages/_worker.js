@@ -507,7 +507,7 @@ export function mcpProjectForPath(path) {
   return MCP_INTEGRATION_ROOTS.has(first) ? '' : first;
 }
 
-async function handleMcp(request, env, url, projectId = 'default') {
+export async function handleMcp(request, env, url, projectId = 'default') {
   let body;
   try { body = await request.json(); } catch { return mcpError(null, -32700, 'Parse error'); }
   const { id, method, params } = body || {};
@@ -518,7 +518,10 @@ async function handleMcp(request, env, url, projectId = 'default') {
       serverInfo: { name: 'AgentMesh Public MCP', version: '1.1.0' },
     });
   }
-  if (method === 'notifications/initialized') return new Response(null, { status: 204 });
+  if (typeof method === 'string' && method.startsWith('notifications/')) {
+    return new Response(null, { status: 204 });
+  }
+  if (method === 'ping') return mcpResult(id, {});
   if (method === 'tools/list') {
     // Merge backend tools (if available) with artifact tools, preferring local artifact tools.
     let backendTools = [];
