@@ -493,6 +493,11 @@ def test_connections_page_shows_full_credentials_and_clear_status(client: TestCl
     assert "Not configured" in page.text
     assert "Not connected" in page.text
     assert "credential-value" in page.text
+    assert "connections-nav-spacer" in page.text
+    assert "topbar-actions" in page.text
+    assert 'data-copy-source="#client_id"' in page.text
+    assert '<textarea id="client_id" name="client_id"' in page.text
+    assert '<textarea id="redirect_uri" name="redirect_uri"' in page.text
 
     token = _csrf(client, "/connections")
     saved = client.post(

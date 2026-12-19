@@ -75,22 +75,40 @@
         <div class="details-body">
           <form method="post" action="/dashboard/oauth/config" class="form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <div class="form-grid">
+            <div class="field-group">
+              <p class="field-group-title">OAuth client</p>
               <div class="field">
                 <label for="client_id">Client ID</label>
-                <input id="client_id" name="client_id" class="input mono" value="{{ oauth_config.client_id }}">
+                <div class="input-with-action">
+                  <textarea id="client_id" name="client_id" class="input mono" rows="2" spellcheck="false">{{ oauth_config.client_id }}</textarea>
+                  <button type="button" class="btn btn-sm" data-copy-source="#client_id" data-copy-label="Client ID copied." aria-label="Copy client ID" title="Copy client ID">{{ icon('copy', 'icon icon-sm') }} <span>Copy</span></button>
+                </div>
               </div>
               <div class="field">
                 <label for="client_secret">Client secret</label>
-                <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}" autocomplete="new-password">
+                <div class="input-with-action">
+                  <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}" autocomplete="new-password">
+                  <button type="button" class="btn btn-sm" data-password-toggle aria-pressed="false" aria-label="Show password" title="Show or hide client secret">{{ icon('eye', 'icon icon-sm') }} <span>Show</span></button>
+                </div>
+                <p class="hint">The saved secret is never displayed. Leave this empty to keep it.</p>
               </div>
+            </div>
+            <div class="field-group">
+              <p class="field-group-title">Redirect and permissions</p>
               <div class="field">
                 <label for="redirect_uri">Redirect address</label>
-                <input id="redirect_uri" name="redirect_uri" class="input mono" value="{{ oauth_config.redirect_uri }}">
+                <div class="input-with-action">
+                  <textarea id="redirect_uri" name="redirect_uri" class="input mono" rows="2" spellcheck="false">{{ oauth_config.redirect_uri }}</textarea>
+                  <button type="button" class="btn btn-sm" data-copy-source="#redirect_uri" data-copy-label="Redirect address copied." aria-label="Copy redirect address" title="Copy redirect address">{{ icon('copy', 'icon icon-sm') }} <span>Copy</span></button>
+                </div>
               </div>
               <div class="field">
                 <label for="scopes">Permissions</label>
-                <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
+                <div class="input-with-action">
+                  <textarea id="scopes" name="scopes" class="input mono" rows="3" spellcheck="false">{{ oauth_config.scopes }}</textarea>
+                  <button type="button" class="btn btn-sm" data-copy-source="#scopes" data-copy-label="Permissions copied." aria-label="Copy permissions" title="Copy permissions">{{ icon('copy', 'icon icon-sm') }} <span>Copy</span></button>
+                </div>
+                <p class="hint">Separate scopes with spaces. The Colab and Drive scopes are added automatically when you save.</p>
               </div>
             </div>
             <p class="hint">These settings are per project. Use the same project where you registered this redirect URI and added test users. If you regenerate the client secret in Google, paste the new one here and save again — an old secret causes <code>invalid_client</code>.</p>
@@ -249,5 +267,7 @@
       <p class="hint mt-2">Need to turn off a whole service? <a href="/integrations">Manage integrations →</a></p>
     </form>
   </section>
+
+  <div class="connections-nav-spacer" aria-hidden="true"></div>
 </div>
 {% endblock %}

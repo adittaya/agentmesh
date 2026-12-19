@@ -4451,6 +4451,33 @@ html {
   scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom));
 }
 
+.topbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 759px) {
+  .topbar-actions {
+    padding-left: 6px;
+    border-left: 1px solid var(--line-soft);
+  }
+}
+
+/* A real spacer guarantees the last action clears the fixed bottom nav,
+   even when the on-screen keyboard resizes the visual viewport. */
+.connections-nav-spacer {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .connections-nav-spacer {
+    display: block;
+    height: calc(96px + env(safe-area-inset-bottom));
+  }
+}
+
 .connections-page .hint,
 .connections-page .card-head p {
   color: var(--muted);
@@ -4481,9 +4508,26 @@ html {
 .connections-page .credential {
   min-width: 0;
   padding: 10px 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--border-strong, var(--line));
   border-radius: 12px;
   background: var(--surface-2);
+}
+
+.connections-page textarea.input {
+  min-height: 64px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
+.connections-page .input-with-action > .btn {
+  flex: none;
+  min-height: var(--field-h);
+}
+
+@media (max-width: 420px) {
+  .connections-page .input-with-action > .btn span {
+    display: none;
+  }
 }
 
 .connections-page .credential-head {
