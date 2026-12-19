@@ -105,31 +105,40 @@ async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
             raise
 
 
-async def _ensure_schema_compat(connection) -> None:
-    """Best-effort additive schema updates for deployments without migrations."""
+_SCHEMA_COMPAT_STATEMENTS = [
+    "ALTER TABLE api_keys ADD COLUMN scopes VARCHAR(500) NOT NULL DEFAULT '*'",
+    "ALTER TABLE api_keys ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE sandbox_profiles ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE task_runs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE agent_files ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE oauth_client_configs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE provider_connections ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE tool_permissions ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE integrations ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE package_plans ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    # Supabase/Postgres: key used to be globally unique. Project-scoped
+    # integrations need one record per key per project.
+    "ALTER TABLE integrations DROP CONSTRAINT IF EXISTS integrations_key_key",
+    "DROP INDEX IF EXISTS ix_tool_permissions_key_tool",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
+]
 
-    statements = [
-        "ALTER TABLE api_keys ADD COLUMN scopes VARCHAR(500) NOT NULL DEFAULT '*'",
-        "ALTER TABLE api_keys ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE sandbox_profiles ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE task_runs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE agent_files ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE oauth_client_configs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE provider_connections ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE tool_permissions ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE integrations ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        "ALTER TABLE package_plans ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
-        # Supabase/Postgres: key used to be globally unique. Project-scoped
-        # integrations need one record per key per project.
-        "ALTER TABLE integrations DROP CONSTRAINT IF EXISTS integrations_key_key",
-        "DROP INDEX IF EXISTS ix_tool_permissions_key_tool",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
-    ]
-    for stmt in statements:
+
+async def _ensure_schema_compat() -> None:
+    """Best-effort additive schema updates for deployments without migrations.
+
+    Each statement runs in its own transaction. On Postgres a statement that
+    fails (the column or index already exists) aborts the whole transaction, so
+    sharing one would discard every statement after the first already-applied
+    one — and, worse, could roll back unrelated work committed nearby.
+    """
+
+    for stmt in _SCHEMA_COMPAT_STATEMENTS:
         try:
-            await connection.exec_driver_sql(stmt)
+            async with engine.begin() as connection:
+                await connection.exec_driver_sql(stmt)
         except Exception:
             # Column/table/constraint may already exist or backend may differ.
             pass
@@ -185,12 +194,28 @@ async def init_db() -> None:
     )
 
     settings.ensure_directories()
+
+    # Table creation commits in its OWN transaction. Every step below is
+    # best-effort and can fail on an existing database (an already-applied ALTER,
+    # or the duplicate default-project seed); on Postgres such a failure aborts a
+    # shared transaction and would silently roll back any brand-new table that
+    # create_all had just issued. Keeping create_all separate guarantees new
+    # tables persist.
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
-        await _ensure_schema_compat(connection)
-        from app.models import Project, utcnow
 
-        try:
+    await _ensure_schema_compat()
+    await _seed_default_project()
+
+    # Additive AI column migrations, each in its own transaction.
+    await _ensure_ai_schema()
+
+
+async def _seed_default_project() -> None:
+    from app.models import Project, utcnow
+
+    try:
+        async with engine.begin() as connection:
             await connection.execute(
                 Project.__table__.insert().values(
                     id=DEFAULT_PROJECT_ID,
@@ -201,10 +226,6 @@ async def init_db() -> None:
                     updated_at=utcnow(),
                 )
             )
-        except Exception:
-            # Default project already exists.
-            pass
-
-    # Additive AI migrations run after the main transaction so a Postgres
-    # rollback in the best-effort block above cannot prevent them.
-    await _ensure_ai_schema()
+    except Exception:
+        # Default project already exists.
+        pass
