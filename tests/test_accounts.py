@@ -497,7 +497,6 @@ def test_connections_page_shows_full_credentials_and_clear_status(client: TestCl
     assert "One Google client per project" in page.text
     assert "Editing: Default" in page.text
     assert "Edit Google configuration" not in page.text
-    assert "connections-nav-spacer" in page.text
     assert "topbar-actions" in page.text
     assert 'data-copy-source="#client_id"' in page.text
     assert '<textarea id="client_id" name="client_id"' in page.text
@@ -662,7 +661,10 @@ def test_home_bottom_nav_matches_its_five_destinations(client: TestClient) -> No
     )
     assert created.status_code == 303
 
-    nav = re.search(r'<nav class="bottom-nav".*?</nav>', client.get("/").text, re.S)
+    home = client.get("/").text
+    for marker in ("Day-one setup", "Shortcuts", "API docs", "agent.md"):
+        assert marker in home, f"Home page is missing {marker}"
+    nav = re.search(r'<nav class="bottom-nav".*?</nav>', home, re.S)
     assert nav, "Home page has no mobile bottom navigation"
     tabs, _, sheet = nav.group(0).partition('<details class="more-sheet"')
     assert tabs.count("<a ") == 4
@@ -672,6 +674,10 @@ def test_home_bottom_nav_matches_its_five_destinations(client: TestClient) -> No
 
     css = (Path(__file__).resolve().parents[1] / "app/static/css/app.css").read_text()
     assert "repeat(6, minmax(0, 1fr))" not in css
+    assert "--bottom-bar-space:" in css
+    assert "scroll-padding-bottom: var(--bottom-bar-space)" in css
+    assert ".page:has(.connections-page)" not in css
+    assert ".footer a {" in css
 
 
 @pytest.mark.parametrize(
