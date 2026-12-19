@@ -162,6 +162,43 @@ Colab is degraded. Example symptoms: `create_runtime quota`, `401 on /mcp`,
 `unknown tool`, `artifact list broken`. Use `brief: true` for a compact answer.
 Diagnostics expose only config names/status — never secret values.
 
+### AI model MCPs
+
+The website also hosts provider-based and universal MCPs for language/model
+providers. These are **separate from the tool MCPs above** and follow the same
+POST JSON-RPC contract:
+
+- `POST {BASE_URL}/AI/{slug}/MCP` — no AgentMesh bearer token, no project
+  prefix. `{slug}` is the unique id set in AI → MCP Instances.
+- `GET {BASE_URL}/AI/{slug}/MCP` — status probe (instance name, type, policy,
+  providers, transport, methods).
+- Website management: **More → AI Infrastructure** (14 sections). All state is
+  per-project and lives in the `ai_*` tables.
+
+Two instance types:
+
+- **Provider-based** — locked to exactly one provider. It can never route to a
+  different provider, even if cross-provider failover is enabled.
+- **Universal** — may route across the providers selected on the instance.
+  Agents request a stable logical alias (e.g. `universal-chat`) and routing
+  picks a physical implementation by policy.
+
+Supported providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek and
+xAI Grok. Each has its own base/discovery URL overrides, operations and adapter.
+Provider keys are Fernet-encrypted, never rendered after storage, and may be
+stored multiple times per provider with rotation, cooldown and circuit breakers.
+
+Routing policies: `priority` (higher number first), `round_robin`,
+`lowest_cost`, `lowest_latency`, `health_based`, `automatic_failover`. Model
+capabilities come from live provider metadata plus administrator overrides —
+never from model names. Tools are advertised only when an enabled model has the
+capability; unsupported operations are rejected, never emulated.
+
+Operator flow: store a key → validate it in Health Monitoring → Discover models
+in AI Providers → enable models and assign them to an instance (or create
+universal mappings) → copy the MCP URL from the instance page. Agents only need
+that URL; they never supply provider keys.
+
 ---
 
 ## 4. Tool groups
