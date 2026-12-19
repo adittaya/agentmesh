@@ -921,7 +921,8 @@
     const search = scope.querySelector("[data-search]");
     const term = search ? search.value.trim().toLowerCase() : "";
     const activeFilters = Array.from(scope.querySelectorAll('[data-filter][aria-pressed="true"]'))
-      .map((button) => button.dataset.filter);
+      .map((button) => button.dataset.filter)
+      .filter((value) => value !== "all");
     const rows = scope.querySelectorAll("[data-search-row]");
     rows.forEach((row) => {
       const text = (row.dataset.searchText || row.textContent || "").toLowerCase();
@@ -944,9 +945,20 @@
   document.addEventListener("click", (event) => {
     const chip = event.target.closest("[data-filter]");
     if (!chip) return;
-    const pressed = chip.getAttribute("aria-pressed") === "true";
-    chip.setAttribute("aria-pressed", pressed ? "false" : "true");
     const scope = chip.closest("[data-search-scope]") || document;
+    if (chip.dataset.filter === "all") {
+      // "All" is mutually exclusive with the other chips.
+      scope.querySelectorAll("[data-filter]").forEach((button) => {
+        button.setAttribute("aria-pressed", button === chip ? "true" : "false");
+      });
+    } else {
+      chip.setAttribute(
+        "aria-pressed",
+        chip.getAttribute("aria-pressed") === "true" ? "false" : "true",
+      );
+      const allChip = scope.querySelector('[data-filter="all"]');
+      if (allChip) allChip.setAttribute("aria-pressed", "false");
+    }
     applyFilters(scope);
   });
 
