@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -94,13 +95,64 @@ def public_credential(record: AIProviderCredential) -> dict[str, Any]:
         "priority": record.priority,
         "enabled": bool(record.enabled),
         "status": record.status,
+        "health_state": key_health_state(record),
+        "unavailable_reason": record.unavailable_reason or "",
         "cooldown_until": record.cooldown_until.isoformat() if record.cooldown_until else None,
+        "quota_reset_at": record.quota_reset_at.isoformat() if record.quota_reset_at else None,
         "consecutive_failures": record.consecutive_failures,
         "success_count": record.success_count,
         "failure_count": record.failure_count,
+        "request_count": record.request_count,
         "last_used_at": record.last_used_at.isoformat() if record.last_used_at else None,
         "last_error": record.last_error or "",
     }
+
+
+def key_health_state(record: AIProviderCredential, now: datetime | None = None) -> str:
+    """Map a credential onto the admin-facing health label.
+
+    ACTIVE / RATE_LIMITED / QUOTA_EXHAUSTED / TEMPORARILY_UNAVAILABLE / INVALID /
+    DISABLED. A cooled-down key reports its underlying reason until the cooldown
+    actually expires, at which point it is active again.
+    """
+
+    from app.models import as_utc
+
+    if not record.enabled:
+        return "disabled"
+    if record.status == "invalid":
+        return "invalid"
+    now = now or utcnow()
+    cooling = record.cooldown_until is not None and as_utc(record.cooldown_until) > now
+    if not cooling:
+        return "active"
+    reason = record.unavailable_reason
+    if reason in ("rpm", "tpm"):
+        return "rate_limited"
+    if reason in ("daily", "monthly", "credits"):
+        return "quota_exhausted"
+    if record.status in ("rate_limited", "quota_exhausted"):
+        return "rate_limited" if record.status == "rate_limited" else "quota_exhausted"
+    return "temporarily_unavailable"
+
+
+def credential_health_counts(
+    records: list[AIProviderCredential], now: datetime | None = None
+) -> dict[str, int]:
+    """Count keys by admin-facing health state for the dashboard."""
+
+    counts = {
+        "total": len(records),
+        "active": 0,
+        "rate_limited": 0,
+        "quota_exhausted": 0,
+        "temporarily_unavailable": 0,
+        "invalid": 0,
+        "disabled": 0,
+    }
+    for record in records:
+        counts[key_health_state(record, now)] += 1
+    return counts
 
 
 def public_model(record: AIModel) -> dict[str, Any]:

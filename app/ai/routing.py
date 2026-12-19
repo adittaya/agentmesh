@@ -8,7 +8,9 @@ for universal instances whose configuration permits it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,11 +19,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog
+from app.ai import catalog, quota
 from app.ai.adapters import ProviderCallError, ProviderResponse, call_provider
 from app.ai.capabilities import normalize_capabilities, required_for_operation
 from app.ai.discovery import DiscoveryError, discover_models
 from app.ai.models import AIProviderCredential, MCPInstance, UniversalAlias
+from app.ai.quota import QuotaDecision
 from app.ai.registry import get_provider
 from app.security import decrypt_secret
 
@@ -77,6 +80,41 @@ class RoutedResult:
 
 def config_of(instance: MCPInstance) -> dict[str, Any]:
     return catalog.loads(instance.config_json, {})
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Bounded retry settings for transient provider failures."""
+
+    max_attempts: int = 3
+    base_delay: float = 0.5
+    max_delay: float = 8.0
+    deadline: float = 30.0
+
+    @classmethod
+    def from_settings(cls, settings: dict[str, Any]) -> "RetryPolicy":
+        def _num(key: str, default: float) -> float:
+            try:
+                value = float(settings.get(key))
+            except (TypeError, ValueError):
+                return default
+            return value if value > 0 else default
+
+        return cls(
+            max_attempts=max(1, min(int(_num("retry_max_attempts", 3)), 6)),
+            base_delay=_num("retry_base_delay", 0.5),
+            max_delay=_num("retry_max_delay", 8.0),
+            deadline=_num("retry_deadline", 30.0),
+        )
+
+
+def backoff_delay(attempt: int, error: ProviderCallError, policy: RetryPolicy) -> float:
+    """Exponential backoff with jitter; honors Retry-After as a minimum."""
+
+    if error.retry_after is not None and error.retry_after > 0:
+        return min(policy.max_delay, float(error.retry_after)) + random.uniform(0, 0.5)
+    cap = min(policy.max_delay, policy.base_delay * (2**attempt))
+    return random.uniform(0, cap) if cap > 0 else 0.1
 
 
 def _provider_allowed(instance: MCPInstance, provider_key: str) -> bool:
@@ -283,25 +321,54 @@ async def resolve_candidates(
 
 
 async def select_credential(
-    db: AsyncSession, provider_key: str, rotation: str = "round_robin"
+    db: AsyncSession,
+    provider_key: str,
+    rotation: str = "round_robin",
+    *,
+    exclude: set[str] | None = None,
 ) -> AIProviderCredential:
-    """Pick an available key for exactly one provider."""
+    """Pick an available, eligible key for exactly one provider.
+
+    Disabled keys, keys flagged ``invalid`` (never auto-healed), keys already
+    tried during this rotation, and keys still cooling down from a rate-limit or
+    quota pause are all skipped. On Postgres the rows are read with a row lock so
+    concurrent workers cannot both claim the same key; SQLite serializes writers
+    so the lock is unnecessary there.
+    """
 
     from app.models import as_utc, utcnow
 
+    key = catalog.normalized_provider_key(provider_key)
     now = utcnow()
-    rows = await catalog.list_credentials(db, provider_key)
+    tried = exclude or set()
+    stmt = (
+        select(AIProviderCredential)
+        .where(
+            AIProviderCredential.project_id == catalog.get_project_id(db),
+            AIProviderCredential.provider_key == key,
+        )
+        .order_by(AIProviderCredential.priority, AIProviderCredential.created_at)
+    )
+    try:
+        dialect = db.get_bind().dialect.name
+    except Exception:  # pragma: no cover - defensive
+        dialect = ""
+    if dialect in {"postgresql", "postgres"}:
+        stmt = stmt.with_for_update()
+    rows = list((await db.scalars(stmt)).all())
+
     available: list[AIProviderCredential] = []
     for row in rows:
-        if not row.enabled:
+        if not row.enabled or row.status == "invalid" or row.id in tried:
             continue
         if row.cooldown_until is not None and as_utc(row.cooldown_until) > now:
             continue
-        # Half-open: a cooled-down circuit breaker is allowed one probe.
-        if row.status in {"open", "cooldown"}:
-            row.status = "degraded"
-            row.consecutive_failures = 0
+        # A pause that has already expired makes the key eligible again; clear
+        # the stale bookkeeping so a fresh failure starts from a clean state.
+        if row.cooldown_until is not None:
             row.cooldown_until = None
+            row.unavailable_reason = ""
+            row.quota_reset_at = None
         available.append(row)
     if not available:
         raise RoutingError(
@@ -318,49 +385,80 @@ async def select_credential(
     if rotation == "priority":
         available.sort(key=lambda row: (-row.priority, _time(row.created_at)))
     elif rotation == "health_based":
-        rank = {"healthy": 0, "degraded": 1}
+        rank = {"healthy": 0, "degraded": 1, "rate_limited": 1, "quota_exhausted": 1}
         available.sort(
             key=lambda row: (rank.get(row.status, 2), -row.priority, _time(row.last_used_at))
         )
     else:
+        # Round-robin approximated by least-recently-used, which spreads load
+        # evenly and naturally rotates through the pool.
         available.sort(
-            key=lambda row: (_time(row.last_used_at), -row.priority, _time(row.created_at))
+            key=lambda row: (_time(row.last_used_at), row.request_count, -row.priority)
         )
     chosen = available[0]
     chosen.last_used_at = now
+    chosen.request_count += 1
     await db.commit()
     return chosen
 
 
 async def mark_success(db: AsyncSession, credential: AIProviderCredential) -> None:
+    """A good response fully clears a key's health state."""
+
     credential.status = "healthy"
     credential.consecutive_failures = 0
     credential.last_error = None
     credential.cooldown_until = None
+    credential.unavailable_reason = ""
+    credential.quota_reset_at = None
     credential.success_count += 1
     await db.commit()
 
 
-async def mark_failure(
+# Consecutive failures before a key that is not otherwise paused is held out of
+# rotation. This is the circuit breaker for transient errors that carry no
+# explicit cooldown of their own.
+_CIRCUIT_BREAKER_THRESHOLD = 5
+
+
+async def apply_quota_state(
     db: AsyncSession,
     credential: AIProviderCredential,
+    decision: QuotaDecision,
     error: ProviderCallError,
     *,
     instance_id: str | None,
     model_id: str | None,
 ) -> None:
+    """Record one failed attempt and move the key to the decided state."""
+
     from app.models import utcnow
 
     credential.failure_count += 1
     credential.consecutive_failures += 1
     credential.last_error = error.message[:500]
-    if error.retryable or error.code == "invalid_credential":
-        steps = min(credential.consecutive_failures, 6)
-        seconds = max(30.0 * (2 ** (steps - 1)), error.retry_after or 0)
-        credential.cooldown_until = utcnow() + timedelta(seconds=min(seconds, 900))
-        credential.status = "open" if credential.consecutive_failures >= 5 else "cooldown"
-    else:
+    credential.unavailable_reason = decision.category
+    credential.quota_reset_at = decision.reset_at
+
+    if decision.category == quota.INVALID:
+        # Invalid keys are never auto-healed: they stay out of rotation until an
+        # administrator re-validates them.
+        credential.status = "invalid"
+        credential.cooldown_until = None
+    elif decision.pause is not None:
+        credential.status = decision.status
+        credential.cooldown_until = utcnow() + decision.pause
+    elif credential.consecutive_failures >= _CIRCUIT_BREAKER_THRESHOLD:
+        # Repeated transient failures trip the circuit breaker even though the
+        # individual errors carried no cooldown.
         credential.status = "degraded"
+        seconds = min(60.0 * credential.consecutive_failures, 600.0)
+        credential.cooldown_until = utcnow() + timedelta(seconds=seconds)
+    else:
+        # A single transient blip must not retire a healthy key.
+        credential.status = "healthy"
+        credential.cooldown_until = None
+
     await db.commit()
     await catalog.record_error(
         db,
@@ -372,6 +470,26 @@ async def mark_failure(
         code=error.code,
         message=error.message,
         status_code=error.status_code,
+    )
+
+
+async def mark_failure(
+    db: AsyncSession,
+    credential: AIProviderCredential,
+    error: ProviderCallError,
+    *,
+    instance_id: str | None,
+    model_id: str | None,
+) -> None:
+    """Classify a failure and apply the resulting key state (compat wrapper)."""
+
+    await apply_quota_state(
+        db,
+        credential,
+        quota.classify_error(error),
+        error,
+        instance_id=instance_id,
+        model_id=model_id,
     )
 
 
@@ -418,21 +536,61 @@ async def execute(
     example a reasoning-effort tier or a thinking mode). Its captured option
     patch is merged into the request options for whichever implementation ends
     up serving the call.
+
+    Resilience happens behind the scenes so callers usually just get a result:
+
+    * transient, non-key failures (provider overload, 5xx, timeout, network) are
+      retried on the same key with exponential backoff and jitter inside a total
+      deadline;
+    * key-scoped limits (RPM/TPM/daily/monthly/credits) pause that key and rotate
+      to another eligible key of the same provider;
+    * account/project-wide limits stop rotation because another key would hit the
+      same wall;
+    * invalid keys are flagged for an administrator and never auto-healed;
+    * permanent errors (4xx) fail immediately without consuming retries.
     """
 
     needed = normalize_capabilities([capability] if capability else required_for_operation(operation))
     capability_key = needed[0] if needed else ""
     candidates = await resolve_candidates(db, instance, requested_model, capability_key)
     settings = config_of(instance)
-    max_attempts = max(1, min(int(settings.get("max_attempts") or len(candidates)), 10))
+    max_candidates = max(1, min(int(settings.get("max_attempts") or len(candidates)), 10))
     rotation = str(settings.get("credential_rotation") or "round_robin")
     if rotation not in CREDENTIAL_ROTATIONS:
         rotation = "round_robin"
     failover = bool(settings.get("allow_cross_provider_failover", True))
+    retry_policy = RetryPolicy.from_settings(settings)
+    max_keys = max(1, min(int(settings.get("max_keys_per_model") or 4), 10))
+    timeout = float(settings.get("timeout_seconds") or 45)
+    deadline = time.monotonic() + retry_policy.deadline
+
     attempts: list[dict[str, Any]] = []
     first_provider = candidates[0].provider_key
 
-    for candidate in candidates[:max_attempts]:
+    async def _record(
+        candidate: Any,
+        credential_id: str | None,
+        latency: int,
+        status: str,
+        error_code: str | None = None,
+    ) -> None:
+        await catalog.record_usage(
+            db,
+            instance_id=instance.id,
+            provider_key=candidate.provider_key,
+            credential_id=credential_id,
+            model_id=candidate.model_id,
+            requested_model=requested_model or candidate.alias or candidate.provider_model_id,
+            operation=operation,
+            capability=capability_key,
+            status=status,
+            latency_ms=latency,
+            error_code=error_code,
+        )
+
+    for candidate in candidates[:max_candidates]:
+        if time.monotonic() > deadline:
+            break
         if failover is False and candidate.provider_key != first_provider:
             break
         spec = await catalog.resolve_provider(db, candidate.provider_key)
@@ -448,95 +606,113 @@ async def execute(
                         **payload,
                         "options": {**(payload.get("options") or {}), **params},
                     }
-        try:
-            credential = await select_credential(db, candidate.provider_key, rotation)
-        except RoutingError as exc:
-            attempts.append({"provider": candidate.provider_key, "error": exc.message})
-            await catalog.record_usage(
-                db,
-                instance_id=instance.id,
-                provider_key=candidate.provider_key,
-                credential_id=None,
-                model_id=candidate.model_id,
-                requested_model=requested_model or candidate.alias or candidate.provider_model_id,
-                operation=operation,
-                capability=capability_key,
-                status="error",
-                latency_ms=0,
-                error_code=exc.code,
-            )
-            continue
         base_url, _ = await catalog.effective_urls(db, candidate.provider_key)
-        started = time.monotonic()
-        try:
-            response = await call_provider(
-                spec,
-                decrypt_secret(credential.secret_encrypted),
-                candidate.provider_model_id,
-                operation,
-                effective_payload,
-                base_url=base_url,
-                timeout=float(settings.get("timeout_seconds") or 45),
-            )
-        except ProviderCallError as exc:
-            latency = int((time.monotonic() - started) * 1000)
-            attempts.append(
-                {
-                    "provider": candidate.provider_key,
-                    "model": candidate.provider_model_id,
-                    "error": exc.message,
-                    "code": exc.code,
-                }
-            )
-            await mark_failure(
-                db, credential, exc, instance_id=instance.id, model_id=candidate.model_id
-            )
-            await catalog.record_usage(
-                db,
-                instance_id=instance.id,
-                provider_key=candidate.provider_key,
-                credential_id=credential.id,
-                model_id=candidate.model_id,
-                requested_model=requested_model or candidate.alias or candidate.provider_model_id,
-                operation=operation,
-                capability=capability_key,
-                status="error",
-                latency_ms=latency,
-                error_code=exc.code,
-            )
-            if not exc.retryable and exc.code != "rate_limited":
-                # A malformed request or missing capability must not be retried
-                # against another provider with different semantics.
-                raise RoutingError(exc.message, exc.code)
-            continue
-        except Exception as exc:  # pragma: no cover - defensive boundary
-            logger.exception("Unexpected AI provider error")
-            await mark_success(db, credential)
-            raise RoutingError(f"Unexpected provider error: {exc}", "provider_error") from exc
 
-        latency = int((time.monotonic() - started) * 1000)
-        await mark_success(db, credential)
-        await catalog.record_usage(
-            db,
-            instance_id=instance.id,
-            provider_key=candidate.provider_key,
-            credential_id=credential.id,
-            model_id=candidate.model_id,
-            requested_model=requested_model or candidate.alias or candidate.provider_model_id,
-            operation=operation,
-            capability=capability_key,
-            status="success",
-            latency_ms=latency,
-        )
-        return RoutedResult(
-            response=response,
-            provider_key=candidate.provider_key,
-            model_id=candidate.provider_model_id,
-            requested_model=requested_model or candidate.alias or candidate.provider_model_id,
-            credential_id=credential.id,
-            alias=candidate.alias,
-            attempts=attempts,
-        )
+        tried_keys: set[str] = set()
+        account_wide = False
+        for _key_round in range(max_keys):
+            if time.monotonic() > deadline or account_wide:
+                break
+            try:
+                credential = await select_credential(
+                    db, candidate.provider_key, rotation, exclude=tried_keys
+                )
+            except RoutingError:
+                # This provider has no more eligible keys (all paused, invalid or
+                # already tried). That is a routing outcome, not a model attempt,
+                # so move to the next candidate without recording a call.
+                break
+            tried_keys.add(credential.id)
+
+            response: ProviderResponse | None = None
+            started = time.monotonic()
+            rotate = False
+            for retry in range(retry_policy.max_attempts):
+                if time.monotonic() > deadline:
+                    break
+                started = time.monotonic()
+                try:
+                    response = await call_provider(
+                        spec,
+                        decrypt_secret(credential.secret_encrypted),
+                        candidate.provider_model_id,
+                        operation,
+                        effective_payload,
+                        base_url=base_url,
+                        timeout=timeout,
+                    )
+                except ProviderCallError as exc:
+                    latency = int((time.monotonic() - started) * 1000)
+                    decision = quota.classify_error(exc)
+                    attempts.append(
+                        {
+                            "provider": candidate.provider_key,
+                            "model": candidate.provider_model_id,
+                            "error": exc.message,
+                            "code": exc.code,
+                            "category": decision.category,
+                        }
+                    )
+                    await apply_quota_state(
+                        db,
+                        credential,
+                        decision,
+                        exc,
+                        instance_id=instance.id,
+                        model_id=candidate.model_id,
+                    )
+                    await _record(candidate, credential.id, latency, "error", exc.code)
+
+                    if decision.category == quota.PERMANENT:
+                        # A malformed request will fail identically everywhere.
+                        raise RoutingError(exc.message, exc.code)
+                    if decision.scope == "account":
+                        account_wide = True
+                        break
+                    if decision.rotate:
+                        rotate = True
+                        break  # pause this key, try another one
+                    if decision.category in (quota.TIMEOUT, quota.NETWORK) and not quota.is_safe_to_repeat(
+                        operation
+                    ):
+                        # The first attempt may already have been processed and
+                        # billed. Repeating a generation-style operation (image /
+                        # video / speech) could double-charge, so fail over to
+                        # another implementation instead of retrying in place.
+                        break
+                    # Transient, not key-specific: back off and retry this key.
+                    if retry >= retry_policy.max_attempts - 1:
+                        break
+                    delay = backoff_delay(retry, exc, retry_policy)
+                    if time.monotonic() + delay > deadline:
+                        break
+                    await asyncio.sleep(delay)
+                    continue
+                except Exception as exc:  # pragma: no cover - defensive boundary
+                    logger.exception("Unexpected AI provider error")
+                    raise RoutingError(
+                        f"Unexpected provider error: {exc}", "provider_error"
+                    ) from exc
+                break  # success
+
+            if response is not None:
+                latency = int((time.monotonic() - started) * 1000)
+                await mark_success(db, credential)
+                await _record(candidate, credential.id, latency, "success")
+                return RoutedResult(
+                    response=response,
+                    provider_key=candidate.provider_key,
+                    model_id=candidate.provider_model_id,
+                    requested_model=requested_model or candidate.alias or candidate.provider_model_id,
+                    credential_id=credential.id,
+                    alias=candidate.alias,
+                    attempts=attempts,
+                )
+            if account_wide or not rotate:
+                # Account-wide, or a transient failure that is not key-specific:
+                # more keys of this provider will not help, so try the next model.
+                break
+            # Otherwise rotate: the loop selects a different key next round.
 
     last = attempts[-1] if attempts else {"error": "No candidate was attempted."}
     raise RoutingError(

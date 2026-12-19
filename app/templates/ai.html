@@ -541,11 +541,31 @@
 
 {# ── Health Monitoring ─────────────────────────────────────────────────── #}
 {% if section == 'health' %}
-<section class="card" aria-labelledby="ai-health-title">
-  <div class="card-head"><div><h2 id="ai-health-title">Health monitoring</h2><p class="hint">Validation performs a real discovery request with each enabled key and updates its status, cooldown and failure counters.</p></div><form method="post" action="/ai/health/check"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-primary">{{ icon('refresh') }} Check all keys</button></form></div>
-  <div class="table-wrap"><table class="data-table"><caption class="sr-only">Credential health</caption><thead><tr><th scope="col">Provider</th><th scope="col">Label</th><th scope="col">Status</th><th scope="col">Failures</th><th scope="col">Cooldown</th><th scope="col">Last used</th><th scope="col">Last error</th></tr></thead><tbody>
-    {% for row in credentials %}<tr><td data-label="Provider">{{ row.provider_key }}</td><td data-label="Label">{{ row.label }} <span class="hint mono">{{ row.key_hint }}</span></td><td data-label="Status"><span class="status-label status-{{ 'ok' if row.status == 'healthy' else ('warn' if row.status != 'open' else 'bad') }}">{{ row.status }}</span></td><td data-label="Failures">{{ row.consecutive_failures }} consecutive · {{ row.failure_count }} total</td><td data-label="Cooldown">{{ row.cooldown_until or '—' }}</td><td data-label="Last used">{{ row.last_used_at or 'never' }}</td><td data-label="Last error">{{ row.last_error or '—' }}</td></tr>
-    {% else %}<tr><td colspan="7"><div class="empty">{{ icon('shield', 'icon') }}<strong>No credentials to monitor</strong></div></td></tr>{% endfor %}
+{% set state_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
+<section class="card" aria-labelledby="ai-key-health-title">
+  <div class="card-head"><div><h2 id="ai-key-health-title">API key health</h2><p class="hint">Live state of every stored key. Throttled or quota-limited keys are paused automatically and restored when their limit resets; invalid keys wait for an administrator.</p></div><form method="post" action="/ai/health/check"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-primary">{{ icon('refresh') }} Check all keys</button></form></div>
+  <div class="card-body">
+    <div class="metric-grid">
+      <div class="metric-card"><span class="metric-label">Total keys</span><strong class="metric-value">{{ key_health.total }}</strong></div>
+      <div class="metric-card"><span class="metric-label">Active</span><strong class="metric-value">{{ key_health.active }}</strong></div>
+      <div class="metric-card"><span class="metric-label">Rate limited</span><strong class="metric-value">{{ key_health.rate_limited }}</strong><span class="hint">Paused, auto-restores</span></div>
+      <div class="metric-card"><span class="metric-label">Quota exhausted</span><strong class="metric-value">{{ key_health.quota_exhausted }}</strong><span class="hint">Until reset / refill</span></div>
+      <div class="metric-card"><span class="metric-label">Unavailable</span><strong class="metric-value">{{ key_health.temporarily_unavailable }}</strong></div>
+      <div class="metric-card"><span class="metric-label">Invalid</span><strong class="metric-value">{{ key_health.invalid }}</strong><span class="hint">Needs attention</span></div>
+    </div>
+  </div>
+  <div class="table-wrap"><table class="data-table"><caption class="sr-only">Credential health</caption><thead><tr><th scope="col">Provider</th><th scope="col">Key</th><th scope="col">State</th><th scope="col">Why paused</th><th scope="col">Requests</th><th scope="col">Quota reset</th><th scope="col">Last used</th><th scope="col">Last error</th></tr></thead><tbody>
+    {% for row in credentials %}<tr>
+      <td data-label="Provider">{{ row.provider_key }}</td>
+      <td data-label="Key">{{ row.label }} <span class="hint mono">{{ row.key_hint }}</span></td>
+      <td data-label="State"><span class="status-label status-{{ state_tone.get(row.health_state, 'neutral') }}">{{ row.health_state|replace('_', ' ') }}</span></td>
+      <td data-label="Why paused">{% if row.unavailable_reason %}<span class="badge">{{ row.unavailable_reason }}</span>{% if row.consecutive_failures %} <span class="hint">{{ row.consecutive_failures }} in a row</span>{% endif %}{% else %}—{% endif %}</td>
+      <td data-label="Requests">{{ row.request_count }} <span class="hint">({{ row.success_count }} ok / {{ row.failure_count }} failed)</span></td>
+      <td data-label="Quota reset">{{ row.quota_reset_at or (row.cooldown_until if row.health_state in ['rate_limited', 'quota_exhausted', 'temporarily_unavailable'] else None) or '—' }}</td>
+      <td data-label="Last used">{{ row.last_used_at or 'never' }}</td>
+      <td data-label="Last error">{{ row.last_error or '—' }}</td>
+    </tr>
+    {% else %}<tr><td colspan="8"><div class="empty">{{ icon('shield', 'icon') }}<strong>No credentials to monitor</strong></div></td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="card" aria-labelledby="ai-instance-health-title"><div class="card-head"><div><h2 id="ai-instance-health-title">Instance health</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Instance</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last checked</th></tr></thead><tbody>{% for item in instances %}<tr><td data-label="Instance">{{ item.name }}</td><td data-label="Type">{{ item.type }}</td><td data-label="Status"><span class="status-label status-{{ 'ok' if item.health_status == 'healthy' else 'warn' }}">{{ item.health_status }}</span></td><td data-label="Checked">{{ item.last_checked_at or 'never' }}</td></tr>{% else %}<tr><td colspan="4">No instances configured.</td></tr>{% endfor %}</tbody></table></div></section>

@@ -73,11 +73,20 @@ class AIProviderCredential(Base):
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Health state: healthy | rate_limited | quota_exhausted | degraded | invalid.
+    # "disabled" is expressed through the enabled flag, not this column.
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="healthy", index=True)
     cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Why the key is currently held out of rotation (rpm/tpm/daily/monthly/
+    # credits/invalid/...). Empty when the key is healthy.
+    unavailable_reason: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # When a quota is expected to replenish (daily/monthly), if known.
+    quota_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     success_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Every execution attempt billed to this key, for per-key usage accounting.
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

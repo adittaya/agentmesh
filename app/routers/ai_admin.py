@@ -84,9 +84,9 @@ async def _page(
     custom_provider_rows = await catalog.list_custom_providers(db)
     custom_providers = [catalog.public_custom_provider(row) for row in custom_provider_rows]
     models = [catalog.public_model(item) for item in await catalog.list_models(db)]
-    credentials = [
-        catalog.public_credential(item) for item in await catalog.list_credentials(db)
-    ]
+    credential_rows = await catalog.list_credentials(db)
+    credentials = [catalog.public_credential(item) for item in credential_rows]
+    key_health = catalog.credential_health_counts(credential_rows)
     aliases = await catalog.list_aliases(db)
 
     def _counts(key: str) -> tuple[int, int]:
@@ -134,6 +134,7 @@ async def _page(
         providers=provider_models,
         custom_providers=custom_providers,
         credentials=credentials,
+        key_health=key_health,
         models=models,
         aliases=aliases,
         capability_sections=capability_sections([]),

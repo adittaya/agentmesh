@@ -211,6 +211,34 @@ AI Providers → enable models and assign them to an instance (or create univers
 mappings) → copy the MCP URL from the instance page. Agents only need that URL;
 they never supply provider keys.
 
+### Resilience: key rotation, quota handling and retries
+
+Every execution runs behind a three-part resilience layer so callers usually get
+a result instead of an error. The pieces are separate modules but integrated:
+
+- **Quota tracking (`app/ai/quota.py`)** classifies each failure into an explicit
+  category — RPM, TPM, daily, monthly, credits, account-wide, invalid, overload,
+  server, timeout, network or permanent — decides whether the limit is
+  key-scoped or account/project-wide, and computes the pause.
+- **Key rotation (`select_credential` / `apply_quota_state`)** picks eligible
+  keys (round-robin/least-used, priority or health), skips disabled, invalid and
+  cooling-down keys, and pauses a key only as long as its limit needs. On
+  Postgres keys are read with a row lock so concurrent workers cannot both claim
+  the same key.
+- **Retry (`execute`)** retries transient, non-key failures (overload, 5xx,
+  timeout, network) on the same key with exponential backoff, jitter and an
+  overall deadline; honors `Retry-After`; rotates to another key for key-scoped
+  limits; stops rotating for account-wide limits; never retries permanent 4xx;
+  and refuses to repeat a generation-style operation after an uncertain timeout
+  so a double charge cannot happen.
+
+Key states shown in **AI → Health Monitoring**: `active`, `rate_limited`,
+`quota_exhausted`, `temporarily_unavailable`, `invalid`, `disabled`. Cooled-down
+keys restore automatically when their limit resets; `invalid` keys never
+auto-heal and wait for an administrator. Per-key request counts and failover
+events are recorded for accounting. Rotation only ever uses keys legitimately
+configured for the project — it is not a way around account-level billing.
+
 ---
 
 ## 4. Tool groups

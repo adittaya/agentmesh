@@ -8,11 +8,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai import catalog
+from app.ai import catalog, quota
 from app.ai.adapters import ProviderCallError, ProviderResponse
 from app.ai.capabilities import CAPABILITIES, classify_capabilities
 from app.ai.discovery import discover_models, extract_variants, suggest_alias_groups
 from app.ai.models import AIProviderCredential
+from app.ai.quota import classify_error
 from app.ai.registry import PROVIDERS
 from app.ai.routing import RoutingError, execute, select_credential
 from app.database import AsyncSessionLocal
@@ -588,7 +589,9 @@ def test_universal_mcp_aliases_failover_and_capability_gating(
             assert row is not None
             return row.status
 
-    assert client.portal.call(lambda: _status(key_one)) in {"cooldown", "open"}
+    # The throttled openrouter key is paused as rate_limited; the key that
+    # actually served the request is healthy again.
+    assert client.portal.call(lambda: _status(key_one)) == "rate_limited"
     assert client.portal.call(lambda: _status(key_two)) == "healthy"
 
     async def _usage_count() -> int:
@@ -990,3 +993,311 @@ def test_variant_params_are_applied_when_selected(
         lambda: _execute(instance_id, "chat", {"prompt": "x"}, model="variant-model", variant="nope")
     )
     assert captured[1].get("options", {}) == {}
+
+
+# ── Quota classification ────────────────────────────────────────────────────
+
+
+def test_quota_classification_covers_every_category() -> None:
+    # Throttling on the key: rotate, short pause.
+    rpm = classify_error(ProviderCallError("slow down", code="rate_limited", status_code=429, retryable=True, retry_after=3))
+    assert (rpm.category, rpm.scope, rpm.rotate, rpm.retryable) == (quota.RPM, "key", True, True)
+    assert rpm.pause is not None and rpm.pause.total_seconds() >= 3  # honors Retry-After
+
+    tpm = classify_error(ProviderCallError("tokens per minute limit", code="rate_limited", status_code=429, retryable=True))
+    assert tpm.category == quota.TPM
+
+    daily = classify_error(ProviderCallError("daily request limit reached", code="rate_limited", status_code=429, retryable=True))
+    assert daily.category == quota.DAILY and daily.reset_at is not None
+
+    monthly = classify_error(ProviderCallError("monthly usage quota reached", code="rate_limited", status_code=429, retryable=True))
+    assert monthly.category == quota.MONTHLY and monthly.reset_at is not None
+
+    credits = classify_error(ProviderCallError("insufficient credits / billing", code="rate_limited", status_code=429, retryable=True))
+    assert credits.category == quota.CREDITS
+
+    # Account-wide limit: rotating keys would hit the same wall.
+    account = classify_error(ProviderCallError("organization rate limit exceeded", code="rate_limited", status_code=429, retryable=True))
+    assert (account.category, account.scope, account.rotate) == (quota.ACCOUNT, "account", False)
+
+    # Invalid key: never auto-heals, but another key may still work.
+    invalid = classify_error(ProviderCallError("invalid api key", code="invalid_credential", status_code=401, retryable=False))
+    assert (invalid.category, invalid.status, invalid.rotate, invalid.retryable) == (quota.INVALID, "invalid", True, False)
+
+    # Permanent client errors: never retried.
+    for status in (400, 404, 413, 422):
+        perm = classify_error(ProviderCallError("bad", code="invalid_request", status_code=status, retryable=False))
+        assert perm.category == quota.PERMANENT and not perm.retryable
+
+    # Transient provider problems: retried on the same key, key stays healthy.
+    overload = classify_error(ProviderCallError("overloaded", code="provider_unavailable", status_code=503, retryable=True))
+    assert (overload.category, overload.rotate, overload.pause) == (quota.OVERLOAD, False, None)
+    server = classify_error(ProviderCallError("boom", code="provider_unavailable", status_code=500, retryable=True))
+    assert server.category == quota.SERVER
+    timeout = classify_error(ProviderCallError("timed out", code="timeout", status_code=408, retryable=True))
+    assert timeout.category == quota.TIMEOUT
+    network = classify_error(ProviderCallError("connection reset", code="provider_unavailable", retryable=True))
+    assert network.category == quota.NETWORK and network.retryable
+
+
+# ── Key rotation and failover ───────────────────────────────────────────────
+
+
+def _no_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.ai.routing.asyncio.sleep", _instant)
+
+
+def test_rate_limit_rotates_to_next_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "or-key-A", "A", 100))
+    client.portal.call(lambda: _add_key("openrouter", "or-key-B", "B", 100))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "rot-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Rot", "rot-inst", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    tried: list[str] = []
+
+    async def _fail_first_key(spec, api_key, model, operation, payload=None, **kwargs):
+        if not tried:
+            tried.append(api_key)
+            raise ProviderCallError(
+                "Rate limit reached", code="rate_limited", status_code=429, retryable=True, retry_after=0
+            )
+        tried.append(api_key)
+        return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="served by second key")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _fail_first_key)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "served by second key"
+    # Exactly two distinct keys were used: the throttled one, then the healthy one.
+    assert len(tried) == 2 and len(set(tried)) == 2
+
+    async def _states() -> dict[str, str]:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_credentials(db, "openrouter")
+            return {row.label: row.status for row in rows}
+
+    states = client.portal.call(_states)
+    assert sorted(states.values()) == ["healthy", "rate_limited"]
+
+
+def test_invalid_key_is_flagged_and_skipped(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openai", "bad-key", "bad", 100))
+    client.portal.call(lambda: _add_key("openai", "good-key", "good", 100))
+    model_id = client.portal.call(lambda: _add_model("openai", "inv-model", ["text.chat"]))
+    instance_id = client.portal.call(lambda: _create_instance("Inv", "inv-inst", "provider", provider="openai"))
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    async def _reject_bad_key(spec, api_key, model, operation, payload=None, **kwargs):
+        if api_key == "bad-key":
+            raise ProviderCallError("invalid api key", code="invalid_credential", status_code=401, retryable=False)
+        return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="ok via good key")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _reject_bad_key)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "ok via good key"
+
+    async def _states() -> dict[str, str]:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_credentials(db, "openai")
+            return {row.label: row.status for row in rows}
+
+    states = client.portal.call(_states)
+    assert states["bad"] == "invalid" and states["good"] == "healthy"
+
+    # The invalid key is never selected again, even on a fresh request.
+    async def _select() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await select_credential(db, "openai", "round_robin")
+            return row.label
+
+    assert client.portal.call(_select) == "good"
+
+
+def test_account_wide_limit_does_not_rotate(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "acct-key", "acct", 100))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "acct-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Acct", "acct-inst", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    calls: list[str] = []
+
+    async def _account_limit(spec, api_key, model, operation, payload=None, **kwargs):
+        calls.append(api_key)
+        raise ProviderCallError(
+            "organization-wide rate limit exceeded", code="rate_limited", status_code=429, retryable=True
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _account_limit)
+    with pytest.raises(RoutingError):
+        client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    # Rotating would be pointless, so the key is called exactly once.
+    assert calls == ["acct-key"]
+
+
+def test_transient_503_retries_same_key_then_succeeds(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("groq", "retry-key", "retry", 100))
+    model_id = client.portal.call(lambda: _add_model("groq", "retry-model", ["text.chat"]))
+    instance_id = client.portal.call(lambda: _create_instance("Retry", "retry-inst", "provider", provider="groq"))
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    calls: list[str] = []
+
+    async def _flaky(spec, api_key, model, operation, payload=None, **kwargs):
+        calls.append(api_key)
+        if len(calls) < 3:
+            raise ProviderCallError("service overloaded", code="provider_unavailable", status_code=503, retryable=True)
+        return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="recovered")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _flaky)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "recovered"
+    # The same key was retried in place until the provider recovered.
+    assert calls == ["retry-key", "retry-key", "retry-key"]
+    assert result.attempts[0]["category"] == quota.OVERLOAD
+
+
+def test_permanent_error_is_not_retried(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("deepseek", "perm-key", "perm", 100))
+    model_id = client.portal.call(lambda: _add_model("deepseek", "perm-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Perm", "perm-inst", "provider", provider="deepseek")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    calls: list[str] = []
+
+    async def _bad_request(spec, api_key, model, operation, payload=None, **kwargs):
+        calls.append(api_key)
+        raise ProviderCallError("context length exceeded", code="invalid_request", status_code=400, retryable=False)
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _bad_request)
+    with pytest.raises(RoutingError) as exc:
+        client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert exc.value.code == "invalid_request"
+    assert calls == ["perm-key"]  # no retry storm on a deterministic 4xx
+
+
+def test_cooldown_expiry_restores_key(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("xai", "cool-key", "cool", 100))
+
+    async def _pause_key() -> None:
+        from datetime import timedelta
+
+        from app.ai.quota import RPM
+        from app.models import utcnow
+
+        async with AsyncSessionLocal() as db:
+            row = await catalog.list_credentials(db, "xai")
+            assert row
+            decision = classify_error(
+                ProviderCallError("slow down", code="rate_limited", status_code=429, retryable=True, retry_after=0)
+            )
+            assert decision.category == RPM
+            row[0].status = decision.status
+            row[0].unavailable_reason = decision.category
+            row[0].cooldown_until = utcnow() + timedelta(seconds=300)
+            await db.commit()
+
+    client.portal.call(_pause_key)
+
+    async def _select_while_cooled() -> str | None:
+        async with AsyncSessionLocal() as db:
+            try:
+                row = await select_credential(db, "xai", "round_robin")
+                return row.label
+            except RoutingError:
+                return None
+
+    assert client.portal.call(_select_while_cooled) is None
+
+    async def _expire_cooldown() -> None:
+        from datetime import timedelta
+
+        from app.models import utcnow
+
+        async with AsyncSessionLocal() as db:
+            row = await catalog.list_credentials(db, "xai")
+            row[0].cooldown_until = utcnow() - timedelta(seconds=1)
+            await db.commit()
+
+    client.portal.call(_expire_cooldown)
+    assert client.portal.call(_select_while_cooled) == "cool"
+
+
+def test_timeout_on_generation_does_not_retry_in_place(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openai", "img-key", "img", 100))
+    model_id = client.portal.call(
+        lambda: _add_model("openai", "img-model", ["image.generation"])
+    )
+    instance_id = client.portal.call(
+        lambda: _create_instance("Img", "img-inst", "provider", provider="openai")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    calls: list[str] = []
+
+    async def _timeout(spec, api_key, model, operation, payload=None, **kwargs):
+        calls.append(api_key)
+        raise ProviderCallError("connection timed out", code="timeout", status_code=408, retryable=True)
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _timeout)
+    with pytest.raises(RoutingError):
+        client.portal.call(lambda: _execute(instance_id, "image", {"prompt": "a cat"}))
+    # Image generation is not idempotent: an uncertain timeout must not be
+    # repeated in place, so the key is called exactly once.
+    assert calls == ["img-key"]
+
+
+def test_key_health_counts_for_dashboard(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("anthropic", "h1", "active", 100))
+    client.portal.call(lambda: _add_key("anthropic", "h2", "limited", 100))
+
+    async def _seed_states() -> None:
+        from datetime import timedelta
+
+        from app.models import utcnow
+
+        async with AsyncSessionLocal() as db:
+            rows = {row.label: row for row in await catalog.list_credentials(db, "anthropic")}
+            rows["limited"].status = "rate_limited"
+            rows["limited"].unavailable_reason = "rpm"
+            rows["limited"].cooldown_until = utcnow() + timedelta(seconds=60)
+            rows["active"].status = "invalid"
+            await db.commit()
+
+    client.portal.call(_seed_states)
+
+    async def _counts() -> dict[str, int]:
+        async with AsyncSessionLocal() as db:
+            return catalog.credential_health_counts(await catalog.list_credentials(db, "anthropic"))
+
+    counts = client.portal.call(_counts)
+    assert counts["total"] == 2
+    assert counts["active"] == 0
+    assert counts["rate_limited"] == 1
+    assert counts["invalid"] == 1

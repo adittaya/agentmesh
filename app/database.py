@@ -143,6 +143,11 @@ _AI_SCHEMA_STATEMENTS = [
     # shipped before this column existed, and create_all never alters existing
     # tables, so it has to be added here.
     "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
+    # Multi-key rotation state: why a key is paused, when its quota replenishes,
+    # and a per-key request counter for usage accounting.
+    "ALTER TABLE ai_provider_credentials ADD COLUMN unavailable_reason VARCHAR(40) NOT NULL DEFAULT ''",
+    "ALTER TABLE ai_provider_credentials ADD COLUMN quota_reset_at DATETIME",
+    "ALTER TABLE ai_provider_credentials ADD COLUMN request_count INTEGER NOT NULL DEFAULT 0",
 ]
 
 
