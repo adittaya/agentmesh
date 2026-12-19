@@ -61,7 +61,7 @@
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>Google accounts</h2><p>{{ google_connections|length }} saved</p></div><div class="list-actions"><a class="btn btn-sm" href="/token-manager">{{ icon('key') }} Token Manager</a><a class="btn btn-sm" href="/colab/token">{{ icon('key') }} Access token</a></div></div>
+  <div class="card-head"><div><h2>Google accounts</h2><p>{{ google_connections|length }} saved</p></div><div class="list-actions"><a class="btn btn-sm" href="/token-manager">{{ icon('key') }} Token Manager</a></div></div>
   <div class="list">
     {% for item in google_connections %}
     <article class="list-item">

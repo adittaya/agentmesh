@@ -56,14 +56,6 @@
   </div>
 </section>
 
-<section class="card" aria-labelledby="sec-tools">
-  <div class="card-head"><div><h2 id="sec-tools">4 · Tool permissions</h2><p>Per-tool gates are shared by agents, MCP and the management UI.</p></div><span class="tier-label tier-expert">Expert</span></div>
-  <div class="card-body">
-    <p class="hint"><strong>{{ permissions.values()|map('length')|sum }}</strong> explicit gate{{ '' if permissions.values()|map('length')|sum == 1 else 's' }} recorded. Tool permissions are managed in <a href="/connections">Connected accounts</a>, which is the canonical place for the same gates.</p>
-    <div class="list-actions"><a class="btn btn-sm" href="/connections">{{ icon('users', 'icon icon-sm') }} Manage tool access</a></div>
-  </div>
-</section>
-
 <section class="card" aria-labelledby="sec-project">
   <div class="card-head"><div><h2 id="sec-project">5 · Project boundary</h2><p>All credentials, tasks, files and settings are scoped to the selected project.</p></div></div>
   <div class="health-grid">

@@ -39,11 +39,6 @@ export SUPABASE_URL=""
 export SUPABASE_SERVICE_ROLE_KEY=""
 export SUPABASE_STORAGE_BUCKET="agent-files"
 
-# --- Bridge / sandbox execution ---
-export BRIDGE_URL="http://127.0.0.1:8787"
-export BRIDGE_SHARED_SECRET=""
-export BRIDGE_TIMEOUT_SECONDS="180"
-
 # --- Uploads / retention / behavior ---
 export MAX_UPLOAD_BYTES="2147483648"   # 2 GiB
 export FILE_TTL_DAYS="7"

@@ -3,11 +3,9 @@
 {% block title %}Overview · AgentMesh{% endblock %}
 
 {% block content %}
-{# Sandbox profiles are retired (Colab replaced CodeSandbox); their errors are no longer actionable. #}
-{% set sandbox_issues = 0 %}
 {% set task_issues = failed_task_count|default(0)|int %}
 {% set account_issues = (connection_issue_count|default(0)|int) + (integration_issue_count|default(0)|int) %}
-{% set attention_total = sandbox_issues + task_issues + account_issues %}
+{% set attention_total = task_issues + account_issues %}
 {% set has_agents = counts.total|default(0)|int > 0 %}
 
 <header class="context-head">
@@ -34,12 +32,6 @@
   {% set attention_tag = 'Integration issue' %}
   {% set attention_href = '/connections' %}
   {% set attention_action = 'Review connection' %}
-{% elif sandbox_issues %}
-  {% set attention_title = 'A sandbox profile has an error' %}
-  {% set attention_description = 'Open the profile to read its last error, then retry the environment.' %}
-  {% set attention_tag = 'Environment issue' %}
-  {% set attention_href = '/sandboxes' ~ ('#profile-' ~ error_profile_id if error_profile_id else '') %}
-  {% set attention_action = 'Review profile' %}
 {% else %}
   {% set attention_title = 'A task failed' %}
   {% set attention_description = 'Open Task activity to read the failure reason, then retry the task.' %}
@@ -63,7 +55,6 @@
   </div>
   {% if attention_total > 1 %}
   <div class="attention-others" aria-label="Other issues">
-    {% if sandbox_issues %}<a class="attention-chip" href="/sandboxes{% if error_profile_id %}#profile-{{ error_profile_id }}{% endif %}">{{ sandbox_issues }} environment issue{{ '' if sandbox_issues == 1 else 's' }}</a>{% endif %}
     {% if task_issues %}<a class="attention-chip" href="#task-activity">{{ task_issues }} failed task{{ '' if task_issues == 1 else 's' }}</a>{% endif %}
     {% if account_issues %}<a class="attention-chip" href="/connections">{{ account_issues }} connection issue{{ '' if account_issues == 1 else 's' }}</a>{% endif %}
   </div>

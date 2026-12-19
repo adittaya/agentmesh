@@ -112,11 +112,12 @@ fi
 if [ "$DEPLOY_CLOUDFLARE_PROXY" = "yes" ]; then
   if [ -f "$ROOT/cloudflare/wrangler.toml" ] && have npx; then
     if [ "$WRANGLER_OK" = "yes" ] || [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-      log "Deploying Cloudflare proxy worker (cloudflare/)..."
+      log "Deploying Cloudflare Pages worker and frontend (canonical)..."
       (
-        cd "$ROOT/cloudflare"
-        npx --yes wrangler@4 deploy
-      ) || warn "Cloudflare proxy deploy failed. Continuing."
+        cd "$ROOT"
+        npx --yes wrangler@4 pages deploy cloudflare/pages \
+          --project-name agentmesh --branch main
+      ) || warn "Cloudflare Pages deploy failed. Continuing."
     else
       warn "Skipping Cloudflare proxy deploy: wrangler not authenticated."
       warn "Cloudflare cf auth is ${CF_OK}. Wrangler uses separate auth."

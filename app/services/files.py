@@ -358,22 +358,6 @@ def s3_multipart_abort(stored_name: str, upload_id: str) -> None:
 
 
 
-def _r2_delete_url(stored_name: str) -> str:
-    """Generate a delete URL for Cloudflare R2 object removal."""
-    if not _R2_CLIENT or not _R2_BUCKET:
-        return ""
-    try:
-        url = _R2_CLIENT.generate_presigned_url(
-            "delete_object",
-            Params={"Bucket": _R2_BUCKET, "Key": stored_name},
-            ExpiresIn=60,
-        )
-        return url
-    except Exception as e:
-        logger.warning("Failed to generate R2 delete URL: %s", e)
-        return ""
-
-
 def _object_url(stored_name: str) -> str:
     encoded = quote(stored_name, safe="")
     return f"{supabase_base_url()}/object/{settings.supabase_storage_bucket}/{encoded}"

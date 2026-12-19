@@ -16,11 +16,5 @@ binding = "DB"
 database_name = "agentmesh-db"
 database_id = "156e2193-0e09-4144-b9bc-663bd78426fc"
 
-# Cloudflare R2: enable R2 in dashboard, then create bucket `agentmesh-files`
-# and bind it here (uncomment after bucket exists):
-# [[r2_buckets]]
-# binding = "FILES_BUCKET"
-# bucket_name = "agentmesh-files"
-
 [observability]
 enabled = true

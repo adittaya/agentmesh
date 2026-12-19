@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Expose the real AgentMesh API over a public HTTPS URL with no
-# account or billing: Cloudflare quick tunnel -> FastAPI -> Node bridge.
+# Expose the real AgentMesh API over a public HTTPS URL with no account or
+# billing: Cloudflare quick tunnel -> FastAPI (Colab executes tools).
 #
 #   ./scripts/serve_https.sh
-#
-# Then call it with curl or Python:
-#   curl "$PUBLIC_URL/api/v1/health" -H "Authorization: Bearer $CONTROL_API_TOKEN"
 #
 # The tunnel lives only while this process runs. Stop with Ctrl+C.
 set -euo pipefail
@@ -14,7 +11,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 API_PORT="${API_PORT:-8000}"
-BRIDGE_PORT="${BRIDGE_PORT:-8787}"
 TOOLS_DIR="$ROOT_DIR/.tools"
 CLOUDFLARED="$TOOLS_DIR/cloudflared"
 CF_LOG="$TOOLS_DIR/cloudflared.log"
@@ -22,10 +18,6 @@ CF_LOG="$TOOLS_DIR/cloudflared.log"
 if [ ! -x .venv/bin/uvicorn ]; then
   echo "Python environment missing. Run: make install" >&2
   exit 1
-fi
-if [ ! -d bridge/node_modules ]; then
-  echo "Installing bridge dependencies..."
-  (cd bridge && npm install)
 fi
 
 HTTPS_ENV="$ROOT_DIR/.env.https"
@@ -65,9 +57,6 @@ random_secret() {
 if [ -z "$(env_get SECRET_KEY)" ] || [[ "$(env_get SECRET_KEY)" == *change-me* ]]; then
   env_set SECRET_KEY "$(random_secret 48)"
 fi
-if [ -z "$(env_get BRIDGE_SHARED_SECRET)" ] || [[ "$(env_get BRIDGE_SHARED_SECRET)" == *change-me* ]]; then
-  env_set BRIDGE_SHARED_SECRET "$(random_secret 32)"
-fi
 if [ -z "$(env_get CONTROL_API_TOKEN)" ]; then
   env_set CONTROL_API_TOKEN "$(random_secret 32)"
 fi
@@ -80,7 +69,6 @@ fi
 env_set ENVIRONMENT "production"
 env_set COOKIE_SECURE "true"
 env_set TRUST_PROXY_HEADERS "true"
-env_set BRIDGE_PORT "$BRIDGE_PORT"
 
 set -a
 # shellcheck disable=SC1090
@@ -102,12 +90,11 @@ if [ ! -x "$CLOUDFLARED" ]; then
 fi
 
 TUNNEL_PID=""
-BRIDGE_PID=""
 API_PID=""
 cleanup() {
   echo ""
-  echo "Shutting down tunnel, API, and bridge..."
-  for pid in "$API_PID" "$BRIDGE_PID" "$TUNNEL_PID"; do
+  echo "Shutting down tunnel and API..."
+  for pid in "$API_PID" "$TUNNEL_PID"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
 }
@@ -131,20 +118,6 @@ if [ -z "$PUBLIC_URL" ]; then
 fi
 
 export PUBLIC_BASE_URL="$PUBLIC_URL"
-
-echo "Starting Node bridge on 127.0.0.1:$BRIDGE_PORT..."
-(
-  cd bridge
-  BRIDGE_PORT="$BRIDGE_PORT" BRIDGE_HOST=127.0.0.1 node src/server.js
-) &
-BRIDGE_PID=$!
-
-for _ in $(seq 1 60); do
-  if curl -fsS "http://127.0.0.1:$BRIDGE_PORT/health" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.25
-done
 
 echo "Starting FastAPI on 127.0.0.1:$API_PORT..."
 .venv/bin/uvicorn app.main:app \
@@ -180,28 +153,12 @@ cat <<EOF
 
   OpenAPI docs   : $PUBLIC_URL/docs
   Health         : $PUBLIC_URL/healthz
+  Agent guide    : $PUBLIC_URL/agent.md
 
-  Curl — list profiles
-    curl -s "$PUBLIC_URL/api/v1/sandboxes" \\
-      -H "Authorization: Bearer $CONTROL_API_TOKEN"
-
-  Curl — add a sandbox profile
-    curl -s -X POST "$PUBLIC_URL/api/v1/sandboxes" \\
-      -H "Authorization: Bearer $CONTROL_API_TOKEN" \\
-      -H "Content-Type: application/json" \\
-      -d '{"name":"mybox","csb_sandbox_id":"gl24xk","csb_api_key":"csb_v1_..."}'
-
-  Curl — run a command (use the profile id from above)
-    curl -s -X POST "$PUBLIC_URL/api/v1/sandbox/PROFILE_ID/run" \\
-      -H "Authorization: Bearer $CONTROL_API_TOKEN" \\
-      -H "Content-Type: application/json" \\
-      -d '{"command":"echo hello"}'
-
-  Python
-    import requests
-    base = "$PUBLIC_URL"
-    headers = {"Authorization": "Bearer $CONTROL_API_TOKEN"}
-    print(requests.get(f"{base}/api/v1/sandboxes", headers=headers).json())
+  Connect a Google account in the dashboard, then call the public MCP:
+    curl -s -X POST "$PUBLIC_URL/Collab/MCP" \\
+      -H 'Content-Type: application/json' \\
+      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
   Press Ctrl+C to stop. The tunnel URL changes on every restart.
 ══════════════════════════════════════════════════════════════════

@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
-"""Export a static, interactive preview of AgentMesh for Firebase Hosting.
+"""Export a static, interactive preview of AgentMesh for local viewing.
 
-Firebase Hosting's free (Spark) tier can only serve static assets. This script
-renders the real Jinja templates with seeded demo data and adds a small client
-side shim so the preview remains interactive without the FastAPI backend.
-
-Firebase is the public frontend URL. This snapshot contains no backend hostname;
-API calls and generated keys require a connected application backend.
+This script renders the real Jinja templates with seeded demo data and adds a
+small client-side shim so the preview remains interactive without the FastAPI
+backend. The live public frontend is Cloudflare Pages, not Firebase.
 """
 
 from __future__ import annotations
@@ -16,18 +13,14 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
-import urllib.request
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-BRIDGE_PORT = 8798
 PROJECT_URL = "https://agentmesh-aoq.pages.dev"
 
 # Demo credentials are visible in the published static files on purpose. They
@@ -54,8 +47,6 @@ os.environ.update(
         "DATABASE_URL": f"sqlite+aiosqlite:///{TMP / 'demo.db'}",
         "STORAGE_DIR": str(TMP / "drops"),
         "CLEANUP_ENABLED": "false",
-        "BRIDGE_URL": f"http://127.0.0.1:{BRIDGE_PORT}",
-        "BRIDGE_SHARED_SECRET": "static-export-secret-0123456789",
         "SECRET_KEY": "static-export-secret-key-0123456789abcdef",
         "PUBLIC_BASE_URL": PROJECT_URL,
         "ENVIRONMENT": "staging",
@@ -78,31 +69,6 @@ from app.services.files import (  # noqa: E402
     new_expiry,
     storage_path,
 )
-
-
-def start_bridge() -> subprocess.Popen[bytes]:
-    env = {
-        **os.environ,
-        "MOCK_CODESANDBOX": "true",
-        "BRIDGE_PORT": str(BRIDGE_PORT),
-        "BRIDGE_HOST": "127.0.0.1",
-        "BRIDGE_SHARED_SECRET": "static-export-secret-0123456789",
-    }
-    proc = subprocess.Popen(
-        ["node", "src/server.js"],
-        cwd=ROOT / "bridge",
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    for _ in range(60):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{BRIDGE_PORT}/health", timeout=1):
-                return proc
-        except Exception:
-            time.sleep(0.1)
-    proc.terminate()
-    raise RuntimeError("Mock bridge did not start.")
 
 
 def expiry_for(choice: str):
@@ -497,51 +463,44 @@ def build_health(payload: dict) -> str:
 
 def inject_manifest_note(manifest: str) -> str:
     note = (
-        "\n> **Firebase demo.** This manifest was generated with sample data. "
+        "\n> **Static demo.** This manifest was generated with sample data. "
         "The embedded token is a demo value, not a production credential.\n"
     )
-    marker = "# AgentMesh — Agent & MCP Guide\n"
+    marker = "# AgentMesh — Unified Agent & Operations Guide\n"
     if marker in manifest:
         return manifest.replace(marker, marker + note, 1)
     return note + manifest
 
 
 def main() -> None:
-    bridge = start_bridge()
-    try:
-        with TestClient(app) as client:
-            client.portal.call(seed)
-            pages = {
-                "index.html": ("/", "dashboard"),
-                "projects.html": ("/projects", "projects"),
-                "connections.html": ("/connections", "connections"),
-                "account.html": ("/signup", "account"),
-                "integrations.html": ("/integrations", "integrations"),
-                "sandboxes.html": ("/sandboxes", "sandboxes"),
-                "orchestration.html": ("/orchestration", "orchestration"),
-                "github.html": ("/github", "github"),
-                "universal-api.html": ("/universal-api", "universal-api"),
-                "packages.html": ("/packages", "packages"),
-                "colab.html": ("/colab", "colab"),
-                "developer.html": ("/developer", "developer"),
-                "security.html": ("/security", "security"),
-                "keys.html": ("/keys", "keys"),
-                "mcp.html": ("/mcp", "mcp"),
-                "files.html": ("/files", "files"),
-                "agent-guide.html": ("/agent-guide", "guide"),
-            }
-            rendered = {
-                filename: (client.get(path).text, page)
-                for filename, (path, page) in pages.items()
-            }
-            agent_md = client.get(
-                f"/agent.md?token={quote(DEMO_KEY, safe='')}"
-            ).text
-            openapi = client.get("/openapi.json").json()
-            health = client.get("/healthz").json()
-    finally:
-        bridge.terminate()
-        bridge.wait(timeout=5)
+    with TestClient(app) as client:
+        client.portal.call(seed)
+        pages = {
+            "index.html": ("/", "dashboard"),
+            "projects.html": ("/projects", "projects"),
+            "connections.html": ("/connections", "connections"),
+            "account.html": ("/signup", "account"),
+            "integrations.html": ("/integrations", "integrations"),
+            "github.html": ("/github", "github"),
+            "universal-api.html": ("/universal-api", "universal-api"),
+            "packages.html": ("/packages", "packages"),
+            "colab.html": ("/colab", "colab"),
+            "developer.html": ("/developer", "developer"),
+            "security.html": ("/security", "security"),
+            "keys.html": ("/keys", "keys"),
+            "mcp.html": ("/mcp", "mcp"),
+            "files.html": ("/files", "files"),
+            "agent-guide.html": ("/agent-guide", "guide"),
+        }
+        rendered = {
+            filename: (client.get(path).text, page)
+            for filename, (path, page) in pages.items()
+        }
+        agent_md = client.get(
+            f"/agent.md?token={quote(DEMO_KEY, safe='')}"
+        ).text
+        openapi = client.get("/openapi.json").json()
+        health = client.get("/healthz").json()
 
     if DIST.exists():
         shutil.rmtree(DIST)

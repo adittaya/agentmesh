@@ -65,7 +65,6 @@
       <a href="/projects" class="{% if current_page == 'projects' %}active{% endif %}" {% if current_page == 'projects' %}aria-current="page"{% endif %}>Projects</a>
       <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}" {% if current_page == 'integrations' %}aria-current="page"{% endif %}>Integrations</a>
       <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %}>Files</a>
-      <a href="/console#storage-card">Storage</a>
 
       <details class="more-menu" data-menu>
         <summary class="more-trigger" aria-label="More pages">
@@ -112,11 +111,6 @@
       {{ icon('file') }}
       <span>Files</span>
     </a>
-    <a href="/console#storage-card">
-      {{ icon('file') }}
-      <span>Storage</span>
-    </a>
-
     <details class="more-sheet" data-menu>
       <summary class="more-trigger {% if secondary %}active{% endif %}" aria-label="More pages">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>

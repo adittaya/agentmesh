@@ -1199,7 +1199,7 @@ ARTIFACT_TOOL_NAMES: dict[str, ToolHandler] = {
 }
 
 # Expose artifact tools through Collab MCP too (same endpoint Gemini uses).
-COLAB_TOOL_NAMES = {**COLAB_TOOL_NAMES, **ARTIFACT_TOOL_NAMES}
+COLAB_TOOL_NAMES.update(ARTIFACT_TOOL_NAMES)
 
 ENDPOINTS: dict[str, _Endpoint] = {
     "/Collab/MCP": _Endpoint("colab_gpu", True, COLAB_TOOL_NAMES),

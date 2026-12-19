@@ -18,7 +18,7 @@
   </div>
   <div class="action-row">
     <a class="btn" href="/connections">{{ icon('users') }} Connected accounts</a>
-    <a class="btn" href="/colab/token">{{ icon('key') }} Access token</a>
+    <a class="btn" href="/token-manager">{{ icon('key') }} Access token</a>
     <a class="btn" href="/integrations">{{ icon('settings') }} Advanced integration settings</a>
     {% if not (integration and integration.enabled and integration.configured) %}<a class="btn btn-primary" href="/integrations">Configure Colab bridge</a>{% endif %}
   </div>
