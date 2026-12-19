@@ -18,6 +18,7 @@
 - [x] Colab downloads default to compact artifact ref + small preview when DB context exists (no large inline MCP payloads).
 - [x] Add tests for presign routes (mocked S3).
 - [x] Add edge Worker artifact handlers (`artifact_list`, `artifact_delete`, `artifact_cleanup_expired`, `artifact_storage_stats`, `artifact_update_expiry`).
+- [x] Add edge `system_fix_guide` MCP tool (alias `agentmesh_system_fix_guide`) with safe live diagnostics and targeted repair steps for MCP/Colab/storage/quota/deployment problems.
 
 ## Phase 2 - Cloudflare Worker backend (strangler)
 - [x] Scaffold `worker/` (TypeScript + Hono + MCP SDK + D1 binding).

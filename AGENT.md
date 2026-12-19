@@ -566,6 +566,14 @@ out = dl.content   # bytes from Tigris, SHA256 verified
 
 All three are available on `/Collab/MCP` (and universal `/MCP`). Gemini orchestrates small JSON; Colab does HTTP PUT/GET to presigned URLs.
 
+**Step 6 — system repair guide tool**
+
+| Tool | MCP call | Returns |
+|---|---|---|
+| `system_fix_guide` (alias `agentmesh_system_fix_guide`) | `tools/call {name: "system_fix_guide", arguments:{problem?, include_live_checks?, brief?}}` | Full ordered troubleshooting guide, safe non-secret edge/storage diagnostics, and symptom-targeted fixes |
+
+The guide is handled at the Cloudflare edge before backend fallback, so it remains available when Render/Colab is degraded. Example symptoms: `create_runtime quota`, `401 on /mcp`, `unknown tool`, `artifact list broken`. Use `brief:true` for a compact targeted answer.
+
 ---
 
 ### 3.9 Integration registry and tool discovery

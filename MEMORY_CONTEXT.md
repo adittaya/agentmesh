@@ -38,6 +38,7 @@ AgentMesh is an MCP bridge/control plane for AI agents. Core use case: Gemini cu
 - New artifact tools exposed:
   - `artifact_upload_init`, `artifact_upload_complete`, `artifact_get_download_url` (via MCP tool schemas + catalog)
   - `artifact_list`, `artifact_delete`, `artifact_cleanup_expired`, `artifact_storage_stats`, `artifact_update_expiry`
+- Edge repair tool: `system_fix_guide` (alias `agentmesh_system_fix_guide`) returns a full ordered troubleshooting guide, safe non-secret live diagnostics, and symptom-targeted fixes. It works even when the backend or Colab is degraded because it is handled at the edge before backend fallback.
 - Gemini (or any client) calls MCP `artifact_upload_init` → gets small JSON with presigned Tigris URL + token
 - Colab does **direct HTTP PUT** to that URL (no Gemini `curl`, no backend proxy)
 - `artifact_upload_complete` → finalizes metadata in Tigris
@@ -68,7 +69,7 @@ This removes Render bandwidth limits, Supabase free caps (50MB/1GB/5GB), and Wor
 - SigV4 presign (manual HMAC, no external SDK dependency).
 - Tigris metadata JSON (`__agentmesh_meta/`).
 - `listMetaObjects`/`getMeta`/`patchMeta`/`putMeta`/`deleteArtifact`.
-- MCP `tools/list`/`tools/call` dispatch (including artifact tools).
+- MCP `tools/list`/`tools/call` dispatch (including artifact tools and the edge `system_fix_guide` repair guide).
 
 ### Tigris access key
 - New scoped key created via `tigris access-keys create` and written to local `.env.local.sh` (gitignored).

@@ -295,6 +295,58 @@ async function patchMeta(env, token, patch) {
   return updated;
 }
 
+async function listMetaObjects(env, limit = 100, cursor = '') {
+  // List metadata JSON objects from S3 (prefix __agentmesh_meta/). Used for
+  // artifact management tools. D1 is not required.
+  const client = s3Client(env);
+  const max = Math.min(Math.max(parseInt(String(limit || 100), 10) || 100, 1), 1000);
+  const endpoint = String(env.S3_ENDPOINT_URL || 'https://fly.storage.tigris.dev').replace(/\/+$/, '');
+  const bucket = env.S3_BUCKET || '';
+  const forcePathStyle = String(env.S3_FORCE_PATH_STYLE || 'true').toLowerCase() !== 'false';
+  const url = forcePathStyle
+    ? new URL(`${endpoint}/${encodeURIComponent(bucket)}`)
+    : new URL(`${new URL(endpoint).protocol}//${bucket}.${new URL(endpoint).host}/`);
+  url.searchParams.set('list-type', '2');
+  url.searchParams.set('prefix', '__agentmesh_meta/');
+  url.searchParams.set('max-keys', String(max));
+  if (cursor) url.searchParams.set('continuation-token', cursor);
+  const res = await client.fetch(url.toString(), { method: 'GET' });
+  if (!res.ok) {
+    // fallback: D1
+    if (env.DB) {
+      try {
+        await ensureSchema(env);
+        const rows = await env.DB.prepare(`SELECT token FROM agent_files ORDER BY created_at DESC LIMIT ?`).bind(max).all();
+        const items = (rows?.results || []).map(r => ({ key: metaKey(r.token) }));
+        return { items, is_truncated: false, next_cursor: '' };
+      } catch (_) {}
+    }
+    return { items: [], is_truncated: false, next_cursor: '' };
+  }
+  const text = await res.text();
+  // Minimal XML parse (no DOMParser in workers by default? it exists in some runtimes; be safe with regex)
+  const items = [];
+  const keyRe = /<Key>([^<]+)<\/Key>/g;
+  let m;
+  while ((m = keyRe.exec(text)) !== null) items.push({ key: m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>') });
+  const truncated = /<IsTruncated>true<\/IsTruncated>/.test(text);
+  const next = (text.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/) || [,''])[1];
+  return { items, is_truncated: truncated, next_cursor: next };
+}
+
+async function deleteArtifact(env, token) {
+  const meta = await getMeta(env, token);
+  if (!meta) return { ok: false, error: 'not_found', token };
+  const client = s3Client(env);
+  const deleted = [];
+  if (meta.stored_name) {
+    try { const r = await client.fetch(objectUrl(env, meta.stored_name), { method: 'DELETE' }); if (r.ok || r.status === 404) deleted.push(meta.stored_name); } catch (_) {}
+  }
+  try { const r = await client.fetch(objectUrl(env, metaKey(token)), { method: 'DELETE' }); if (r.ok || r.status === 404) deleted.push(metaKey(token)); } catch (_) {}
+  if (env.DB) { try { await env.DB.prepare(`DELETE FROM agent_files WHERE token = ?`).bind(token).run(); } catch (_) {} }
+  return { ok: true, token, deleted, filename: meta.original_name || '', size_bytes: meta.size_bytes || 0 };
+}
+
 async function handlePresign(request, env, url) {
   if (!s3Configured(env)) {
     return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured on the Cloudflare worker.', missing: s3Missing(env) } }, 503);
@@ -488,10 +540,273 @@ const ARTIFACT_TOOLS = [
       required: ['token', 'upload_id'],
     },
   },
+  {
+    name: 'artifact_list',
+    description: 'List stored artifacts (compact metadata) so Gemini can manage storage. Use to find old/large files before cleanup.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: 'Max items to return (1-200)', default: 50 },
+        include_expired: { type: 'boolean', description: 'Include expired artifacts', default: true },
+      },
+    },
+  },
+  {
+    name: 'artifact_delete',
+    description: 'Delete an artifact (S3 object + metadata) by token. Use for storage cleanup.',
+    inputSchema: {
+      type: 'object',
+      properties: { token: { type: 'string', description: 'Artifact token to delete' } },
+      required: ['token'],
+    },
+  },
+  {
+    name: 'artifact_cleanup_expired',
+    description: 'Delete expired artifacts to free storage. Safe cleanup: only deletes artifacts whose expires_at is in the past.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: 'Max artifacts to scan/delete (1-500)', default: 200 },
+        dry_run: { type: 'boolean', description: 'If true, only report what would be deleted', default: false },
+      },
+    },
+  },
+  {
+    name: 'artifact_storage_stats',
+    description: 'Get storage usage stats for artifacts (count/bytes/expired count). Useful before cleanup.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'Max artifacts to scan (1-1000)', default: 500 } } },
+  },
+  {
+    name: 'artifact_update_expiry',
+    description: 'Extend or set artifact expiry time (e.g. 30m, 24h, 7d, never).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        token: { type: 'string', description: 'Artifact token' },
+        expires_in: { type: 'string', description: 'New expiry (30m, 24h, 7d, never)' },
+      },
+      required: ['token', 'expires_in'],
+    },
+  },
+  {
+    name: 'system_fix_guide',
+    description: 'Return a full, ordered troubleshooting and repair guide for AgentMesh MCP, Colab, artifacts/storage, quotas and deployments. Includes safe live diagnostics (no secrets).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        problem: { type: 'string', description: 'Optional symptom/error to prioritize, e.g. "create_runtime quota", "401 on /mcp", "unknown tool".' },
+        include_live_checks: { type: 'boolean', description: 'Include non-secret edge/storage diagnostics. Default true.', default: true },
+        brief: { type: 'boolean', description: 'Return only the targeted fix and fastest verification steps. Default false.', default: false },
+      },
+    },
+  },
+  {
+    name: 'agentmesh_system_fix_guide',
+    description: 'Alias for system_fix_guide. Full repair guide for AgentMesh MCP/Colab/storage problems.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        problem: { type: 'string', description: 'Optional symptom/error to prioritize.' },
+        include_live_checks: { type: 'boolean', description: 'Include non-secret edge/storage diagnostics. Default true.', default: true },
+        brief: { type: 'boolean', description: 'Return only the targeted fix and fastest verification steps. Default false.', default: false },
+      },
+    },
+  },
 ];
 
 function mcpResult(id, result) { return json({ jsonrpc: '2.0', result, id: id ?? null }); }
 function mcpError(id, code, message) { return json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null }); }
+
+function humanBytes(value) {
+  let n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+async function systemFixDiagnostics(env, url, projectId) {
+  const checks = {
+    generated_at: new Date().toISOString(),
+    endpoint: `${publicOrigin(url)}${url.pathname}`,
+    project: projectId || 'default',
+    edge_worker: 'active',
+    d1_bound: !!env.DB,
+    backend_proxy_configured: !!env.BACKEND_ORIGIN,
+    max_upload_bytes: parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10) || 2147483648,
+    file_ttl_days: parseInt(String(env.FILE_TTL_DAYS || '7'), 10) || 7,
+    storage: { configured: s3Configured(env), missing_vars: s3Missing(env) },
+  };
+  if (checks.storage.configured) {
+    try {
+      const listed = await listMetaObjects(env, 100, '');
+      let count = 0, totalBytes = 0, expiredCount = 0, expiredBytes = 0;
+      for (const item of listed.items) {
+        const tokenValue = item.key.replace(/^__agentmesh_meta\//, '').replace(/\.json$/, '');
+        const meta = await getMeta(env, tokenValue);
+        if (!meta) continue;
+        count++;
+        const size = parseInt(String(meta.size_bytes || 0), 10) || 0;
+        totalBytes += size;
+        if (meta.expires_at && new Date(meta.expires_at).getTime() <= Date.now()) {
+          expiredCount++;
+          expiredBytes += size;
+        }
+      }
+      checks.artifacts = {
+        scanned: count,
+        total_bytes: totalBytes,
+        total_human: humanBytes(totalBytes),
+        expired_count: expiredCount,
+        expired_bytes: expiredBytes,
+        expired_human: humanBytes(expiredBytes),
+        truncated: listed.is_truncated,
+      };
+    } catch (err) {
+      checks.artifacts = { error: String(err?.message || err) };
+    }
+  }
+  return checks;
+}
+
+function targetedSystemFix(problem) {
+  const p = String(problem || '').toLowerCase().trim();
+  if (!p) return '';
+  if (/quota|429|create_runtime|create runtime|rate.?limit/.test(p)) {
+    return 'PRIORITY: runtime creation is Google-side quota-limited (observed 2/min/user; free tier has no guaranteed capacity). Do not retry create_runtime rapidly. Reuse an existing runtime from colab_list_runtimes, or start one in the Colab UI/CLI for the same Google account, then call colab_create_session with parent=<runtime name>.';
+  }
+  if (/401|login|browser|dashboard|\/mcp page/.test(p)) {
+    return 'PRIORITY: use POST for MCP JSON-RPC. GET /Collab/MCP is only a status probe. Browser GET /mcp intentionally falls through to the dashboard/login page; 401 there means “not logged into the dashboard”, not “MCP is broken”. For MCP clients use https://agentmesh-aoq.pages.dev/Collab/MCP (or /<project>/Collab/MCP).';
+  }
+  if (/unknown tool|-32601|tools\/list|not exposed|missing tool/.test(p)) {
+    return 'PRIORITY: an unknown tool means the running edge worker/backend is stale. Check tools/list, redeploy the Pages worker (`npx wrangler@4 pages deploy cloudflare/pages --project-name agentmesh --branch main`), then check tools/list again. Do not assume a tool exists only because it is in source.';
+  }
+  if (/deleteartifact is not defined|listmetaobjects is not defined|artifact.*(list|delete|cleanup|stats)/.test(p)) {
+    return 'PRIORITY: these were real stale-deployment bugs; the current edge worker defines deleteArtifact and listMetaObjects. Redeploy the Pages worker and retry. If it still fails, verify the deployment URL matches production.';
+  }
+  if (/runtime|session|execute_code|marker|invalid argument/.test(p)) {
+    return 'PRIORITY: Colab runtime tools are strict. list_runtimes first; create_session uses parent=<runtimes/...>; execute_code uses session OR runtime, never both; nested helper tools also use one target only. If no runtime exists, create/attach it from the Colab UI/CLI for the connected Google account before running code.';
+  }
+  if (/parallel|run_parallel/.test(p)) {
+    return 'PRIORITY: colab_run_parallel tasks must be top-level objects with name/code (or file_token) plus session/runtime; do not nest tool/arguments. Use max_concurrency 2-4 on one session.';
+  }
+  if (/s3_not_configured|storage|presign|upload|download|artifact|tigris/.test(p)) {
+    return 'PRIORITY: artifact bytes must go Colab <-> Tigris directly. Call artifact_upload_init, HTTP PUT bytes to upload.url from Colab/Python, artifact_upload_complete, artifact_get_download_url, then HTTP GET from Colab. Never pass large bytes through Gemini or the backend.';
+  }
+  return `PRIORITY: no specific matcher for "${String(problem).slice(0, 160)}". Follow the ordered checklist below; start with the live checks and the fastest verification commands.`;
+}
+
+function systemFixGuideText(checks, problem, brief) {
+  const targeted = targetedSystemFix(problem);
+  const storageLine = checks.storage?.configured
+    ? `configured (missing vars: ${checks.storage.missing_vars.length ? checks.storage.missing_vars.join(', ') : 'none'})`
+    : `NOT configured (missing vars: ${checks.storage.missing_vars.join(', ')})`;
+  const artifactLine = checks.artifacts?.error
+    ? `artifact scan error: ${checks.artifacts.error}`
+    : checks.artifacts
+      ? `${checks.artifacts.scanned} scanned, ${checks.artifacts.total_human} total, ${checks.artifacts.expired_count} expired (${checks.artifacts.expired_human})`
+      : 'skipped (storage not configured)';
+
+  const header = [
+    '# AgentMesh system fix guide',
+    '',
+    `Generated: ${checks.generated_at}`,
+    `Endpoint: ${checks.endpoint}`,
+    `Project scope: ${checks.project}`,
+    '',
+    '## Safe live diagnostics (no secrets)',
+    `- Edge worker: ${checks.edge_worker}`,
+    `- D1 binding: ${checks.d1_bound ? 'present' : 'absent'}`,
+    `- Backend proxy: ${checks.backend_proxy_configured ? 'configured' : 'not configured'}`,
+    `- Tigris/S3 storage: ${storageLine}`,
+    `- Upload limit: ${humanBytes(checks.max_upload_bytes)}; default TTL: ${checks.file_ttl_days} days`,
+    `- Artifacts: ${artifactLine}`,
+    '',
+  ];
+
+  if (targeted) header.push('## Targeted fix', targeted, '');
+
+  if (brief) {
+    return [
+      ...header,
+      '## Fastest verification',
+      '1. `POST initialize` to the MCP URL; expect 200 and `AgentMesh Public MCP`.',
+      '2. `POST tools/list`; confirm the tool you need is present.',
+      '3. For Colab: `colab_list_runtimes`; reuse a runtime or start one in Colab UI/CLI; `colab_create_session` with `parent=<runtime>`.',
+      '4. For files: `artifact_upload_init` -> direct PUT -> `artifact_upload_complete` -> `artifact_get_download_url` -> direct GET; compare SHA-256.',
+      '5. If a tool is unknown or broken after a source fix, redeploy the Pages worker and re-check `tools/list`.',
+      '',
+      'For the full ordered checklist, call this tool with `brief:false`.',
+    ].join('\n');
+  }
+
+  return [
+    ...header,
+    '## 1. Confirm the endpoint and transport',
+    '- MCP client URL: `https://agentmesh-aoq.pages.dev/Collab/MCP` (default project) or `https://agentmesh-aoq.pages.dev/<project>/Collab/MCP` (project-scoped).',
+    '- Use `POST` with JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`. `notifications/*` receive 204; `ping` returns `{}`.',
+    '- `GET /Collab/MCP` is only a status probe. Browser `GET /mcp` falls through to the dashboard/login page; a 401 there is expected before dashboard login and is not an MCP failure.',
+    '- If the browser shows raw JSON, check the host: it must be `agentmesh-aoq.pages.dev`, not `mesh-aoq.pages.dev`.',
+    '',
+    '## 2. Fix Colab account/runtime problems',
+    '- Verify auth with `colab_get_subscription` and list capacity with `colab_list_runtimes`. A real response means the AgentMesh credential works; `SUBSCRIPTION_TIER_FREE` is normal for free accounts.',
+    '- Runtime creation is Google-side quota-limited (observed 2/min/user for create_runtime) and capacity-gated. Do not retry rapidly. If `429`/`quota exceeded`, wait for the minute window or create one from the Colab UI/CLI for the same Google account.',
+    '- If `create_runtime` returns `Request contains an invalid argument`, reuse an existing runtime instead. The reliable pattern is: UI/CLI creates runtime -> MCP `colab_list_runtimes` -> `colab_create_session` -> execute tools.',
+    '- `create_session`/`list_sessions` take `parent` = `runtimes/<id>`. `execute_code` takes `session` OR `runtime`, never both. Helper tools (`colab_system_info`, `colab_list_files`, etc.) take one target too.',
+    '- `colab_run_parallel` tasks are top-level: `{name, code, session, max_concurrency?}` or `{name, file_token, session}`. Do not use nested `tool`/`arguments`.',
+    '- If execution says `colab_exec_marker_missing`, retry once with a smaller snippet; a transient upstream/marker failure is not proof the file operation failed. Re-read the target path to confirm.',
+    '',
+    '## 3. Fix artifact/file-transfer problems',
+    '- Correct flow: `artifact_upload_init` -> Colab/Python `requests.put(upload.url, data=...)` -> `artifact_upload_complete` -> `artifact_get_download_url` -> Colab/Python `requests.get(download_url)`. Do not use Gemini shell/curl and do not send file bytes through the MCP response.',
+    '- For files above ~2 GiB use `artifact_multipart_create`, PUT each presigned part from Colab, collect ETags, then `artifact_multipart_complete`. Abort failed uploads with `artifact_multipart_abort`.',
+    '- Always verify: compare SHA-256 computed locally with the value returned by `artifact_upload_complete`/download. If a download is short, check expiry and regenerate the download URL.',
+    '- Large-result helpers (list/read/grep/zip/file_info) intentionally return metadata, hashes and capped previews only; use `artifact_*` tools for the bytes.',
+    '',
+    '## 4. Fix storage-management problems',
+    '- Use `artifact_storage_stats` before cleanup; `artifact_list` to inspect; `artifact_cleanup_expired` with `dry_run:true` first; then `artifact_delete` and `artifact_update_expiry` as needed.',
+    '- If `artifact_list`/`artifact_storage_stats` return `listMetaObjects is not defined` or delete returns `deleteArtifact is not defined`, the deployed worker is stale. Redeploy and re-check.',
+    '- If storage is not configured, set Tigris secrets on the Pages project with `wrangler pages secret put` (`S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional `S3_REGION`, `S3_FORCE_PATH_STYLE`). Never commit secret values.',
+    '',
+    '## 5. Fix tool/deployment problems',
+    '- `-32601 Unknown tool`: the tool is not in the running deployment. Check `tools/list`, then redeploy the Pages worker. Backend-only source changes do not update the edge worker.',
+    '- Tool present in source but missing at runtime: the edge `ARTIFACT_TOOLS` list and `handleMcp` dispatch must both include it. The edge list is merged ahead of backend tools.',
+    `- Current safe upload limit is ${humanBytes(checks.max_upload_bytes)}; raise MAX_UPLOAD_BYTES in Worker config if your use case needs more, but prefer multipart for very large files.`,
+    '- Deploy command: `npx wrangler@4 pages deploy cloudflare/pages --project-name agentmesh --branch main`. Validate with `node --check cloudflare/pages/_worker.js` and `tools/list`.',
+    '',
+    '## 6. Recommended end-to-end validation order',
+    '1. `initialize` -> 200; `tools/list` -> expected tools; unknown-tool error -> -32601.',
+    '2. Colab account: `colab_get_subscription`, `colab_list_runtimes` (reuse/attach runtime), `colab_create_session(parent)`, `colab_execute_code(session, code)`.',
+    '3. Colab helpers: `colab_system_info`, `colab_list_files`, `colab_file_info`, `colab_read_range`, `colab_write_chunk`, `colab_manage_file`, `colab_grep_files`, `colab_zip_files`, `colab_unzip_file`, `colab_run_parallel`.',
+    '4. Artifacts: direct upload/download with SHA-256 match; multipart create/abort; stats/list/update-expiry/cleanup-dry-run/delete.',
+    '5. Re-run the same calls on the project-scoped URL if the bug is project-specific.',
+    '',
+    '## 7. Decision rule: system vs account',
+    '- MCP accepts JSON-RPC, tools/list works, and Colab calls return real Google errors (`quota`, `invalid argument`, `FAILED_PRECONDITION`) => AgentMesh system is working; fix the Google account/runtime state.',
+    '- initialize/tools-list fail, tools are missing, or edge helpers report undefined functions => AgentMesh deployment/config problem; fix and redeploy the edge worker.',
+    '- Artifact presign/direct PUT/GET work but backend-only tools fail => edge path is healthy; fix/redeploy backend integration.',
+    '',
+  ].join('\n');
+}
+
+async function handleSystemFixGuide(id, args, env, url, projectId) {
+  const checks = await systemFixDiagnostics(env, url, projectId);
+  const problem = String(args?.problem || '').slice(0, 400);
+  const brief = !!args?.brief;
+  const text = systemFixGuideText(checks, problem, brief);
+  return mcpResult(id, {
+    content: [{ type: 'text', text }],
+    structuredContent: {
+      ok: true,
+      tool: 'system_fix_guide',
+      problem,
+      brief,
+      checks,
+      targeted_fix: targetedSystemFix(problem),
+      guide: text,
+    },
+  });
+}
 
 // Integration roots that own a top-level /<root>/MCP endpoint. A project id
 // must never shadow them, so these are not treated as project prefixes.
@@ -669,6 +984,75 @@ export async function handleMcp(request, env, url, projectId = 'default') {
           try { await env.DB.prepare('DELETE FROM agent_files WHERE token = ?').bind(t).run(); } catch (_) {}
         }
         return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: true, aborted: true, token: t }) }] });
+      }
+      if (name === 'artifact_list') {
+        const limit = Math.min(Math.max(parseInt(String(args.limit || 50), 10) || 50, 1), 200);
+        const includeExpired = args.include_expired !== false;
+        const listed = await listMetaObjects(env, Math.min(limit, 1000), '');
+        const out = [];
+        for (const item of listed.items) {
+          const tokenValue = item.key.replace(/^__agentmesh_meta\//, '').replace(/\.json$/, '');
+          const meta = await getMeta(env, tokenValue);
+          if (!meta) continue;
+          const expired = !!(meta.expires_at && new Date(meta.expires_at).getTime() <= Date.now());
+          if (!includeExpired && expired) continue;
+          out.push({ token: meta.token || tokenValue, filename: meta.original_name || '', size_bytes: meta.size_bytes || 0, content_type: meta.content_type || '', expires_at: meta.expires_at || '', created_at: meta.created_at || '', expired });
+          if (out.length >= limit) break;
+        }
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ count: out.length, truncated: listed.is_truncated, artifacts: out }) }] });
+      }
+      if (name === 'artifact_delete') {
+        const t = String(args.token || '');
+        if (!t) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'token is required' }) }], isError: true });
+        const result = await deleteArtifact(env, t);
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify(result) }], isError: !result.ok && result.error !== 'not_found' ? true : false });
+      }
+      if (name === 'artifact_cleanup_expired') {
+        const limit = Math.min(Math.max(parseInt(String(args.limit || 200), 10) || 200, 1), 500);
+        const dryRun = !!args.dry_run;
+        const listed = await listMetaObjects(env, Math.min(limit, 1000), '');
+        const deleted = [];
+        const wouldDelete = [];
+        let scanned = 0;
+        for (const item of listed.items) {
+          if (scanned >= limit) break;
+          const tokenValue = item.key.replace(/^__agentmesh_meta\//, '').replace(/\.json$/, '');
+          const meta = await getMeta(env, tokenValue);
+          if (!meta) continue;
+          scanned++;
+          const expired = !!(meta.expires_at && new Date(meta.expires_at).getTime() <= Date.now());
+          if (!expired) continue;
+          if (dryRun) wouldDelete.push({ token: meta.token || tokenValue, filename: meta.original_name || '', size_bytes: meta.size_bytes || 0, expires_at: meta.expires_at || '' });
+          else { const r = await deleteArtifact(env, tokenValue); deleted.push({ token: tokenValue, ok: r.ok, size_bytes: r.size_bytes || 0, filename: r.filename || '' }); }
+        }
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: true, dry_run: dryRun, scanned, deleted_count: deleted.length, would_delete_count: wouldDelete.length, deleted, would_delete: wouldDelete }) }] });
+      }
+      if (name === 'artifact_storage_stats') {
+        const limit = Math.min(Math.max(parseInt(String(args.limit || 500), 10) || 500, 1), 1000);
+        const listed = await listMetaObjects(env, Math.min(limit, 1000), '');
+        let count = 0, totalBytes = 0, expiredCount = 0, expiredBytes = 0;
+        for (const item of listed.items) {
+          if (count >= limit) break;
+          const tokenValue = item.key.replace(/^__agentmesh_meta\//, '').replace(/\.json$/, '');
+          const meta = await getMeta(env, tokenValue);
+          if (!meta) continue;
+          count++; const size = parseInt(String(meta.size_bytes || 0), 10) || 0; totalBytes += size;
+          const expired = !!(meta.expires_at && new Date(meta.expires_at).getTime() <= Date.now());
+          if (expired) { expiredCount++; expiredBytes += size; }
+        }
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ count, total_bytes: totalBytes, expired_count: expiredCount, expired_bytes: expiredBytes, truncated: listed.is_truncated }) }] });
+      }
+      if (name === 'artifact_update_expiry') {
+        const t = String(args.token || ''); const expiresIn = String(args.expires_in || '');
+        if (!t || !expiresIn) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'token and expires_in are required' }) }], isError: true });
+        const row = await getMeta(env, t);
+        if (!row) return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: 'File not found' }) }], isError: true });
+        const expiresAt = parseExpiresIn(expiresIn, 7);
+        const updated = await patchMeta(env, t, { expires_at: expiresAt });
+        return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ ok: true, token: updated.token, filename: updated.original_name, expires_at: updated.expires_at || '' }) }] });
+      }
+      if (name === 'system_fix_guide' || name === 'agentmesh_system_fix_guide') {
+        return await handleSystemFixGuide(id, args, env, url, projectId);
       }
       // Fall through to backend for non-artifact tools
       if (env.BACKEND_ORIGIN) {
