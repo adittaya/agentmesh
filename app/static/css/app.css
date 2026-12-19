@@ -3472,7 +3472,8 @@ body.sheet-open .bottom-nav > .more-sheet > .more-panel {
   }
 
   .bottom-nav {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    /* Five real destinations: Overview, Colab, Connect, Files, More. */
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     padding: 6px;
     border-radius: 20px;
     box-shadow: var(--shadow-lg), inset 0 1px 0 var(--glass-border);

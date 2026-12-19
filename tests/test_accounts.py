@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -643,6 +644,34 @@ def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:
     assert 'class="desktop-nav"' not in login.text
     assert 'class="bottom-nav"' not in login.text
     assert "Welcome back" in login.text
+
+
+def test_home_bottom_nav_matches_its_five_destinations(client: TestClient) -> None:
+    """The mobile tab bar has five real destinations and no empty sixth slot."""
+
+    token = _csrf(client, "/signup")
+    created = client.post(
+        "/signup",
+        data={
+            "csrf_token": token,
+            "email": "nav@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+
+    nav = re.search(r'<nav class="bottom-nav".*?</nav>', client.get("/").text, re.S)
+    assert nav, "Home page has no mobile bottom navigation"
+    tabs, _, sheet = nav.group(0).partition('<details class="more-sheet"')
+    assert tabs.count("<a ") == 4
+    assert "</details>" in sheet
+    for label in ("Overview", "Colab", "Connect", "Files", "More"):
+        assert f"<span>{label}</span>" in nav.group(0)
+
+    css = (Path(__file__).resolve().parents[1] / "app/static/css/app.css").read_text()
+    assert "repeat(6, minmax(0, 1fr))" not in css
 
 
 @pytest.mark.parametrize(
