@@ -138,21 +138,31 @@ async def _ensure_schema_compat(connection) -> None:
 # Additive AI schema updates. These run in their own transactions (one per
 # statement) because the best-effort block above shares a single transaction on
 # Postgres, where the first already-applied ALTER aborts everything after it.
-_AI_SCHEMA_STATEMENTS = [
-    # ai_models.variants_json stores a model's named varieties. The ai_* tables
-    # shipped before this column existed, and create_all never alters existing
-    # tables, so it has to be added here.
-    "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
-    # Multi-key rotation state: why a key is paused, when its quota replenishes,
-    # and a per-key request counter for usage accounting.
-    "ALTER TABLE ai_provider_credentials ADD COLUMN unavailable_reason VARCHAR(40) NOT NULL DEFAULT ''",
-    "ALTER TABLE ai_provider_credentials ADD COLUMN quota_reset_at DATETIME",
-    "ALTER TABLE ai_provider_credentials ADD COLUMN request_count INTEGER NOT NULL DEFAULT 0",
-]
+
+
+def _ai_schema_statements(datetime_type: str) -> list[str]:
+    return [
+        # ai_models.variants_json stores a model's named varieties. The ai_*
+        # tables shipped before this column existed, and create_all never
+        # alters existing tables, so it has to be added here.
+        "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
+        # Multi-key rotation state: why a key is paused, when its quota
+        # replenishes, and a per-key request counter for usage accounting.
+        "ALTER TABLE ai_provider_credentials ADD COLUMN unavailable_reason VARCHAR(40) NOT NULL DEFAULT ''",
+        f"ALTER TABLE ai_provider_credentials ADD COLUMN quota_reset_at {datetime_type}",
+        "ALTER TABLE ai_provider_credentials ADD COLUMN request_count INTEGER NOT NULL DEFAULT 0",
+    ]
 
 
 async def _ensure_ai_schema() -> None:
-    for stmt in _AI_SCHEMA_STATEMENTS:
+    try:
+        dialect = engine.dialect.name
+    except Exception:  # pragma: no cover - defensive
+        dialect = ""
+    # Postgres has no DATETIME type; it needs a real timestamp type. SQLite is
+    # permissive and the rest of the schema uses DATETIME, so keep that there.
+    datetime_type = "TIMESTAMP WITH TIME ZONE" if dialect in {"postgresql", "postgres"} else "DATETIME"
+    for stmt in _ai_schema_statements(datetime_type):
         try:
             async with engine.begin() as connection:
                 await connection.exec_driver_sql(stmt)
