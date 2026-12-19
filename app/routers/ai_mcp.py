@@ -17,13 +17,31 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import catalog
 from app.ai.mcp import dispatch
-from app.database import get_db
+from app.database import Base, get_db
 from app.routers.mcp_public import JsonRpcRequest
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+
+@router.get("/__ai_diag_tables", include_in_schema=False)
+async def ai_diag_tables(db: DbDep) -> dict[str, Any]:
+    from sqlalchemy import text
+
+    rows = (
+        await db.execute(
+            text(
+                "SELECT table_schema, table_name FROM information_schema.tables "
+                "WHERE table_name LIKE 'ai_%' ORDER BY table_schema, table_name"
+            )
+        )
+    ).all()
+    return {
+        "live": [f"{row[0]}.{row[1]}" for row in rows],
+        "metadata": sorted(name for name in Base.metadata.tables if name.startswith("ai_")),
+    }
 
 
 @router.get("/AI/{slug}/MCP")
