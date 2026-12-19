@@ -22,7 +22,7 @@ from app.ai.adapters import ProviderCallError, ProviderResponse, call_provider
 from app.ai.capabilities import normalize_capabilities, required_for_operation
 from app.ai.discovery import DiscoveryError, discover_models
 from app.ai.models import AIProviderCredential, MCPInstance, UniversalAlias
-from app.ai.registry import PROVIDERS, get_provider
+from app.ai.registry import get_provider
 from app.security import decrypt_secret
 
 logger = logging.getLogger(__name__)
@@ -214,12 +214,17 @@ async def resolve_candidates(
     eligible: list[Candidate] = []
     for candidate in candidates:
         model = models[candidate.model_id]
-        spec = get_provider(candidate.provider_key)
+        spec = await catalog.resolve_provider(db, candidate.provider_key)
         if spec is None:
             continue
-        config = await catalog.get_provider_config(db, candidate.provider_key)
-        if config is not None and not config.enabled:
-            continue
+        if get_provider(candidate.provider_key) is None:
+            custom = await catalog.get_custom_provider(db, candidate.provider_key)
+            if custom is not None and not custom.enabled:
+                continue
+        else:
+            config = await catalog.get_provider_config(db, candidate.provider_key)
+            if config is not None and not config.enabled:
+                continue
         capabilities = set(catalog.loads(model.capabilities_json, []))
         needed = required | set(candidate.required_capabilities)
         if needed and not needed.issubset(capabilities):
@@ -373,7 +378,7 @@ async def mark_failure(
 async def check_credential(db: AsyncSession, credential: AIProviderCredential) -> tuple[bool, str]:
     """Validate one key with a real provider discovery request."""
 
-    spec = get_provider(credential.provider_key)
+    spec = await catalog.resolve_provider(db, credential.provider_key)
     if spec is None:
         return False, "Unknown provider."
     base_url, discovery_url = await catalog.effective_urls(db, credential.provider_key)
@@ -405,8 +410,15 @@ async def execute(
     *,
     requested_model: str = "",
     capability: str = "",
+    variant: str = "",
 ) -> RoutedResult:
-    """Resolve, route, execute and record one unified model request."""
+    """Resolve, route, execute and record one unified model request.
+
+    ``variant`` names one of the selected model's captured varieties (for
+    example a reasoning-effort tier or a thinking mode). Its captured option
+    patch is merged into the request options for whichever implementation ends
+    up serving the call.
+    """
 
     needed = normalize_capabilities([capability] if capability else required_for_operation(operation))
     capability_key = needed[0] if needed else ""
@@ -423,9 +435,19 @@ async def execute(
     for candidate in candidates[:max_attempts]:
         if failover is False and candidate.provider_key != first_provider:
             break
-        spec = PROVIDERS.get(candidate.provider_key)
+        spec = await catalog.resolve_provider(db, candidate.provider_key)
         if spec is None:
             continue
+        effective_payload = payload
+        if variant:
+            model = await catalog.get_model(db, candidate.model_id)
+            if model is not None:
+                params = catalog.variant_params(model, variant)
+                if params:
+                    effective_payload = {
+                        **payload,
+                        "options": {**(payload.get("options") or {}), **params},
+                    }
         try:
             credential = await select_credential(db, candidate.provider_key, rotation)
         except RoutingError as exc:
@@ -452,7 +474,7 @@ async def execute(
                 decrypt_secret(credential.secret_encrypted),
                 candidate.provider_model_id,
                 operation,
-                payload,
+                effective_payload,
                 base_url=base_url,
                 timeout=float(settings.get("timeout_seconds") or 45),
             )

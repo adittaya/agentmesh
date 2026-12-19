@@ -94,6 +94,85 @@ def _display_name(raw: dict[str, Any], model_id: str) -> str:
     return model_id
 
 
+# Keys whose array values look like a model's own named varieties. The names are
+# never assumed: whatever the provider lists here is captured verbatim.
+_VARIANT_LIST_KEYS = (
+    "variants",
+    "model_variants",
+    "variant_options",
+    "reasoning_effort",
+    "reasoning_efforts",
+    "effort_levels",
+    "thinking_levels",
+    "quality_levels",
+)
+# Boolean flags that indicate a named "thinking"/"reasoning" variety exists.
+_VARIANT_FLAG_KEYS = ("thinking", "extended_thinking", "reasoning", "is_reasoning_model")
+# Recognized reasoning-effort tier names. When a captured variety happens to use
+# one of these names and the provider supplied no explicit option patch, we
+# attach the provider-neutral effort parameter so the tier is functional. This
+# never renames or filters a variety — it only supplies a sensible default patch.
+_REASONING_EFFORTS = {"minimal", "low", "medium", "high", "max"}
+
+
+def _coerce_variant_params(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return dict(value)
+    return {}
+
+
+def extract_variants(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Capture a model's own named varieties from structured provider metadata.
+
+    A "variant" is any provider-declared named configuration of a model: an
+    reasoning-effort tier (low/medium/high), a thinking mode, or any other name
+    the provider chooses. Nothing is inferred from the model id or name, and no
+    variant list is hardcoded — each entry is normalized to ``{id, label,
+    params}`` and stored exactly as captured. ``params`` is the free-form option
+    patch applied when that variant is selected.
+    """
+
+    variants: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(vid: Any, label: Any = "", params: Any = None) -> None:
+        key = str(vid or "").strip()
+        if not key or key.lower() in seen:
+            return
+        seen.add(key.lower())
+        patch = _coerce_variant_params(params)
+        if not patch and key.lower() in _REASONING_EFFORTS:
+            patch = {"reasoning_effort": key}
+        variants.append(
+            {
+                "id": key,
+                "label": str(label or key).strip() or key,
+                "params": patch,
+            }
+        )
+
+    for list_key in _VARIANT_LIST_KEYS:
+        value = raw.get(list_key)
+        if not isinstance(value, list):
+            continue
+        for item in value:
+            if isinstance(item, str):
+                add(item, item)
+            elif isinstance(item, dict):
+                vid = item.get("id") or item.get("name") or item.get("slug") or item.get("value")
+                label = item.get("label") or item.get("name") or vid
+                params = item.get("params") or item.get("options") or item.get("patch") or {}
+                if vid:
+                    add(vid, label, params)
+
+    for flag_key in _VARIANT_FLAG_KEYS:
+        if raw.get(flag_key) is True:
+            label = "Thinking" if flag_key in {"thinking", "extended_thinking"} else "Reasoning"
+            add("thinking" if flag_key != "reasoning" else "reasoning", label, {flag_key: True})
+
+    return variants
+
+
 def normalize_discovered_model(
     provider_key: str, raw: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -110,6 +189,7 @@ def normalize_discovered_model(
         "provider_model_id": provider_model_id,
         "display_name": _display_name(raw, provider_model_id),
         "capabilities": classify_capabilities(provider_key, raw),
+        "variants": extract_variants(raw),
         "metadata": raw,
         "context_window": _context_window(raw),
         "input_cost_per_million": input_cost,

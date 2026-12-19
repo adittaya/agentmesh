@@ -24,7 +24,7 @@ from app.ai.capabilities import (
 )
 from app.ai.discovery import discover_models, suggest_alias_groups
 from app.ai.models import MCPInstance
-from app.ai.registry import PROVIDERS, get_provider
+from app.ai.registry import PROVIDERS
 from app.ai.routing import (
     CREDENTIAL_ROTATIONS,
     ROUTING_POLICIES,
@@ -54,6 +54,19 @@ def _redirect(request: Request, path: str) -> RedirectResponse:
     return RedirectResponse(url=path, status_code=303)
 
 
+def _split_list(value: str | list[str] | None) -> list[str]:
+    """Accept either a comma-separated string or a repeated form field."""
+
+    if value is None:
+        return []
+    if isinstance(value, list):
+        items: list[str] = []
+        for entry in value:
+            items.extend(part.strip() for part in str(entry).split(","))
+        return [item for item in items if item]
+    return [part.strip() for part in str(value).split(",") if part.strip()]
+
+
 async def _page(
     request: Request,
     db: AsyncSession,
@@ -68,22 +81,42 @@ async def _page(
         assignments[instance.id] = await catalog.list_instance_models(db, instance.id)
     selected_instance = next((item for item in instances if item.id == instance_id), None)
     providers = await catalog.list_provider_configs(db)
+    custom_provider_rows = await catalog.list_custom_providers(db)
+    custom_providers = [catalog.public_custom_provider(row) for row in custom_provider_rows]
     models = [catalog.public_model(item) for item in await catalog.list_models(db)]
     credentials = [
         catalog.public_credential(item) for item in await catalog.list_credentials(db)
     ]
     aliases = await catalog.list_aliases(db)
-    provider_models = [
+
+    def _counts(key: str) -> tuple[int, int]:
+        cred_count = sum(
+            1 for cred in credentials if cred["provider_key"] == key and cred["enabled"]
+        )
+        model_count = sum(1 for model in models if model["provider_key"] == key)
+        return cred_count, model_count
+
+    provider_models = []
+    for item in providers:
+        cred_count, model_count = _counts(item["key"])
+        provider_models.append({**item, "custom": False, "credential_count": cred_count, "model_count": model_count})
+    for item in custom_providers:
+        cred_count, model_count = _counts(item["key"])
+        provider_models.append({**item, "custom": True, "credential_count": cred_count, "model_count": model_count})
+
+    # Provider choices for every dropdown, built-in and custom alike.
+    provider_options: list[dict[str, Any]] = [
+        {"key": spec.key, "name": spec.name, "adapter": spec.adapter, "operations": list(spec.operations)}
+        for spec in PROVIDERS.values()
+    ]
+    provider_options += [
         {
-            **item,
-            "credential_count": sum(
-                1
-                for cred in credentials
-                if cred["provider_key"] == item["key"] and cred["enabled"]
-            ),
-            "model_count": sum(1 for model in models if model["provider_key"] == item["key"]),
+            "key": row.provider_key,
+            "name": row.name,
+            "adapter": row.adapter,
+            "operations": catalog.loads(row.operations_json, []),
         }
-        for item in providers
+        for row in custom_provider_rows
     ]
     return render(
         request,
@@ -99,6 +132,7 @@ async def _page(
         instance=catalog.public_instance(selected_instance) if selected_instance else None,
         assignments=assignments,
         providers=provider_models,
+        custom_providers=custom_providers,
         credentials=credentials,
         models=models,
         aliases=aliases,
@@ -106,7 +140,8 @@ async def _page(
         capability_labels=CAPABILITIES,
         routing_policies=ROUTING_POLICIES,
         credential_rotations=CREDENTIAL_ROTATIONS,
-        provider_options=[item for item in PROVIDERS.values()],
+        provider_options=provider_options,
+        adapters=catalog.ADAPTERS,
         usage=await catalog.recent_usage(db, 80),
         errors=await catalog.recent_errors(db, 80),
         summary=await catalog.usage_summary(db),
@@ -291,7 +326,7 @@ async def ai_discover(
     csrf_token: Annotated[str, Form()],
 ):
     _guard(request, csrf_token)
-    spec = get_provider(provider_key)
+    spec = await catalog.resolve_provider(db, provider_key)
     if spec is None:
         raise HTTPException(status_code=404, detail="Unknown provider.")
     base_url, discovery_url = await catalog.effective_urls(db, provider_key)
@@ -318,6 +353,119 @@ async def ai_discover(
         message += f" {failures[0]}"
     flash(request, message, "success" if not failures else "warning")
     return _redirect(request, "/ai/catalog")
+
+
+# ── Custom providers ────────────────────────────────────────────────────────
+
+
+@dashboard_router.post("/ai/providers/custom")
+async def ai_create_custom_provider(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()],
+    name: Annotated[str, Form()] = "",
+    adapter: Annotated[str, Form()] = "openai_compatible",
+    base_url: Annotated[str, Form()] = "",
+    models_path: Annotated[str, Form()] = "/models",
+    auth_header: Annotated[str, Form()] = "Authorization",
+    auth_scheme: Annotated[str, Form()] = "Bearer",
+    operations: Annotated[str, Form()] = "",
+    default_capabilities: Annotated[str, Form()] = "",
+    streaming: Annotated[str, Form()] = "on",
+    notes: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.save_custom_provider(
+            db,
+            provider_key=provider_key,
+            name=name,
+            adapter=adapter,
+            base_url=base_url,
+            models_path=models_path,
+            auth_header=auth_header,
+            auth_scheme=auth_scheme,
+            operations=_split_list(operations),
+            default_capabilities=_split_list(default_capabilities),
+            streaming=streaming in {"on", "true", "1"},
+            notes=notes,
+        )
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+    else:
+        flash(request, f"Custom provider '{record.provider_key}' added. Store a key, then scan its models.")
+    return _redirect(request, "/ai/providers")
+
+
+@dashboard_router.post("/ai/providers/custom/{provider_id}/update")
+async def ai_update_custom_provider(
+    request: Request,
+    provider_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()] = "",
+    name: Annotated[str, Form()] = "",
+    adapter: Annotated[str, Form()] = "openai_compatible",
+    base_url: Annotated[str, Form()] = "",
+    models_path: Annotated[str, Form()] = "/models",
+    auth_header: Annotated[str, Form()] = "Authorization",
+    auth_scheme: Annotated[str, Form()] = "Bearer",
+    operations: Annotated[str, Form()] = "",
+    default_capabilities: Annotated[str, Form()] = "",
+    streaming: Annotated[str, Form()] = "",
+    enabled: Annotated[str, Form()] = "",
+    notes: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.save_custom_provider(
+            db,
+            existing_id=provider_id,
+            provider_key=provider_key,
+            name=name,
+            adapter=adapter,
+            base_url=base_url,
+            models_path=models_path,
+            auth_header=auth_header,
+            auth_scheme=auth_scheme,
+            operations=_split_list(operations),
+            default_capabilities=_split_list(default_capabilities),
+            streaming=streaming in {"on", "true", "1"},
+            enabled=enabled in {"on", "true", "1"},
+            notes=notes,
+        )
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+    else:
+        flash(request, f"Custom provider '{record.provider_key}' updated.")
+    return _redirect(request, "/ai/providers")
+
+
+@dashboard_router.post("/ai/providers/custom/{provider_id}/delete")
+async def ai_delete_custom_provider(
+    request: Request,
+    provider_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    _guard(request, csrf_token)
+    removed = await catalog.delete_custom_provider(db, provider_id)
+    flash(request, "Custom provider removed." if removed else "Custom provider not found.", "success" if removed else "error")
+    return _redirect(request, "/ai/providers")
+
+
+@dashboard_router.post("/ai/providers/custom/{provider_id}/toggle")
+async def ai_toggle_custom_provider(
+    request: Request,
+    provider_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    enabled: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    await catalog.set_custom_provider_enabled(db, provider_id, enabled in {"on", "true", "1"})
+    return _redirect(request, "/ai/providers")
 
 
 @dashboard_router.post("/ai/credentials/{credential_id}/toggle")
@@ -416,6 +564,46 @@ async def ai_save_capabilities(
         raise HTTPException(status_code=404, detail="Model not found.")
     flash(request, "Capability overrides saved.")
     return _redirect(request, "/ai/capabilities")
+
+
+@dashboard_router.post("/ai/models/{model_id}/variants")
+async def ai_save_variants(
+    request: Request,
+    model_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    variant_id: Annotated[list[str], Form()] = [],
+    variant_label: Annotated[list[str], Form()] = [],
+    variant_params: Annotated[list[str], Form()] = [],
+):
+    """Replace a model's varieties from parallel repeatable form fields.
+
+    Each row is ``id | label | optional JSON params``. Names are stored exactly
+    as entered — nothing is validated against a fixed list.
+    """
+
+    _guard(request, csrf_token)
+    variants: list[dict[str, Any]] = []
+    for index, raw_id in enumerate(variant_id):
+        vid = str(raw_id or "").strip()
+        if not vid:
+            continue
+        label = str(variant_label[index] if index < len(variant_label) else "").strip()
+        raw_params = str(variant_params[index] if index < len(variant_params) else "").strip()
+        params: dict[str, Any] = {}
+        if raw_params:
+            import json as _json
+
+            try:
+                parsed = _json.loads(raw_params)
+                params = parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                flash(request, f"Variant '{vid}' params were not valid JSON; saved without params.", "warning")
+        variants.append({"id": vid, "label": label or vid, "params": params})
+    if not await catalog.set_model_variants(db, model_id, variants):
+        raise HTTPException(status_code=404, detail="Model not found.")
+    flash(request, f"Saved {len(variants)} variety name(s) for this model.")
+    return _redirect(request, "/ai/catalog")
 
 
 # ── MCP instances ───────────────────────────────────────────────────────────
@@ -703,6 +891,7 @@ async def ai_check_health(request: Request, db: DbDep, csrf_token: Annotated[str
 class AIExecuteRequest(BaseModel):
     operation: str
     model: str = ""
+    variant: str = ""
     arguments: dict[str, Any] = {}
 
 
@@ -728,18 +917,28 @@ async def api_ai_capabilities() -> dict[str, Any]:
 
 
 @api_router.get("/providers")
-async def api_ai_providers() -> dict[str, Any]:
-    return {
-        "providers": [
-            {
-                "key": spec.key,
-                "name": spec.name,
-                "adapter": spec.adapter,
-                "operations": list(spec.operations),
-            }
-            for spec in PROVIDERS.values()
-        ]
-    }
+async def api_ai_providers(db: DbDep) -> dict[str, Any]:
+    providers = [
+        {
+            "key": spec.key,
+            "name": spec.name,
+            "adapter": spec.adapter,
+            "operations": list(spec.operations),
+            "custom": False,
+        }
+        for spec in PROVIDERS.values()
+    ]
+    providers += [
+        {
+            "key": row.provider_key,
+            "name": row.name,
+            "adapter": row.adapter,
+            "operations": catalog.loads(row.operations_json, []),
+            "custom": True,
+        }
+        for row in await catalog.list_custom_providers(db)
+    ]
+    return {"providers": providers}
 
 
 @api_router.post("/instances/{slug}/execute")
@@ -754,6 +953,7 @@ async def api_ai_execute(slug: str, body: AIExecuteRequest, db: DbDep) -> dict[s
             body.operation,
             body.arguments,
             requested_model=body.model,
+            variant=body.variant,
         )
     except RoutingError as exc:
         raise HTTPException(status_code=422, detail={"code": exc.code, "message": exc.message})
@@ -762,6 +962,7 @@ async def api_ai_execute(slug: str, body: AIExecuteRequest, db: DbDep) -> dict[s
         "provider": routed.provider_key,
         "model": routed.model_id,
         "alias": routed.alias,
+        "variant": body.variant,
         "operation": body.operation,
         "text": routed.response.text,
         "content": routed.response.content,

@@ -183,10 +183,14 @@ Two instance types:
   Agents request a stable logical alias (e.g. `universal-chat`) and routing
   picks a physical implementation by policy.
 
-Supported providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek and
+Built-in providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek and
 xAI Grok. Each has its own base/discovery URL overrides, operations and adapter.
-Provider keys are Fernet-encrypted, never rendered after storage, and may be
-stored multiple times per provider with rotation, cooldown and circuit breakers.
+**Custom providers** can also be added under AI → Providers: you supply the id,
+base URL, model-list path, protocol adapter (OpenAI-compatible / Gemini /
+Anthropic), auth header and scheme, and the operations it supports. Nothing about
+a custom provider is hardcoded. Provider keys are Fernet-encrypted, never
+rendered after storage, and may be stored multiple times per provider with
+rotation, cooldown and circuit breakers.
 
 Routing policies: `priority` (higher number first), `round_robin`,
 `lowest_cost`, `lowest_latency`, `health_based`, `automatic_failover`. Model
@@ -194,10 +198,18 @@ capabilities come from live provider metadata plus administrator overrides —
 never from model names. Tools are advertised only when an enabled model has the
 capability; unsupported operations are rejected, never emulated.
 
-Operator flow: store a key → validate it in Health Monitoring → Discover models
-in AI Providers → enable models and assign them to an instance (or create
-universal mappings) → copy the MCP URL from the instance page. Agents only need
-that URL; they never supply provider keys.
+One-tap scanning: the **Scan models** button on a provider calls its real
+`/models` endpoint with a stored key and imports every model it returns, along
+with each model's **varieties** (named configurations such as reasoning-effort
+tiers `low/medium/high` or a `thinking` mode). Variety names are captured
+verbatim from provider metadata or entered by the admin — never pre-selected or
+renamed. Selecting a variety when calling a model merges its captured option
+patch into the request.
+
+Operator flow: store a key → validate it in Health Monitoring → Scan models in
+AI Providers → enable models and assign them to an instance (or create universal
+mappings) → copy the MCP URL from the instance page. Agents only need that URL;
+they never supply provider keys.
 
 ---
 

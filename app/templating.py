@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,15 @@ def timeuntil(value: datetime | None) -> str:
 templates.env.filters["timeuntil"] = timeuntil
 templates.env.filters["datetime_utc"] = datetime_utc
 templates.env.filters["datetime_local"] = datetime_local
+
+
+def _matches(value: Any, pattern: str) -> bool:
+    """Jinja ``match`` test: True when *value* matches the regex *pattern*."""
+
+    return re.search(pattern, str(value)) is not None
+
+
+templates.env.tests["match"] = _matches
 templates.env.globals["app_name"] = settings.app_name
 templates.env.globals["current_year"] = datetime.now(timezone.utc).year
 templates.env.globals["environment"] = settings.environment

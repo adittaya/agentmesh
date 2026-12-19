@@ -4844,3 +4844,38 @@ html {
     overflow-wrap: anywhere;
   }
 }
+
+/* ── AI model varieties ──────────────────────────────────────────────────── */
+.ai-variant-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-variant-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(140px, 1.2fr) minmax(160px, 1.6fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai-variant-row .mono {
+  font-family: var(--font-mono, inherit);
+  font-size: 0.82rem;
+}
+
+.badge-ai-variant {
+  background: var(--accent-soft, var(--surface-3));
+  color: var(--accent, var(--text));
+  border: 1px solid var(--accent-border, var(--line));
+}
+
+@media (max-width: 759px) {
+  .ai-variant-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .ai-variant-row .input:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}

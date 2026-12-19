@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.capabilities import classify_capabilities, normalize_capabilities
 from app.ai.models import (
+    AICustomProvider,
     AIErrorLog,
     AIModel,
     AIProviderConfig,
@@ -26,7 +27,7 @@ from app.ai.models import (
     UniversalAlias,
     UniversalAliasImplementation,
 )
-from app.ai.registry import PROVIDERS, get_provider, normalized_provider_key
+from app.ai.registry import PROVIDERS, ProviderSpec, get_provider, normalized_provider_key
 from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
 from app.security import encrypt_secret
@@ -50,6 +51,38 @@ def loads(value: str | None, default: Any) -> Any:
 
 def fingerprint(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+
+
+def normalize_variants(values: Any) -> list[dict[str, Any]]:
+    """Sanitize a list of model varieties into ``{id, label, params}`` entries.
+
+    Variant ids and labels are stored exactly as given — the system never
+    renames, filters or pre-selects them. ``params`` is an arbitrary option
+    patch applied when the variant is used.
+    """
+
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if not isinstance(values, list):
+        return result
+    for item in values:
+        if isinstance(item, str):
+            item = {"id": item}
+        if not isinstance(item, dict):
+            continue
+        vid = str(item.get("id") or "").strip()
+        if not vid or vid.lower() in seen:
+            continue
+        seen.add(vid.lower())
+        params = item.get("params")
+        result.append(
+            {
+                "id": vid[:120],
+                "label": str(item.get("label") or vid).strip()[:120] or vid[:120],
+                "params": params if isinstance(params, dict) else {},
+            }
+        )
+    return result
 
 
 def public_credential(record: AIProviderCredential) -> dict[str, Any]:
@@ -78,6 +111,7 @@ def public_model(record: AIModel) -> dict[str, Any]:
         "name": record.display_name or record.provider_model_id,
         "capabilities": loads(record.capabilities_json, []),
         "overrides": loads(record.capability_overrides_json, {}),
+        "variants": loads(record.variants_json, []),
         "context_window": record.context_window,
         "input_cost_per_million": record.input_cost_per_million,
         "output_cost_per_million": record.output_cost_per_million,
@@ -146,9 +180,12 @@ async def get_provider_config(db: AsyncSession, provider_key: str) -> AIProvider
 
 
 async def effective_urls(db: AsyncSession, provider_key: str) -> tuple[str, str]:
-    spec = get_provider(provider_key)
+    spec = await resolve_provider(db, provider_key)
     if spec is None:
         return "", ""
+    if get_provider(provider_key) is None:
+        # Custom providers have no override row; their own endpoints are final.
+        return spec.base_url, f"{spec.base_url.rstrip('/')}{spec.models_path}"
     config = await get_provider_config(db, provider_key)
     if config is None:
         return spec.base_url, spec.models_path
@@ -156,6 +193,169 @@ async def effective_urls(db: AsyncSession, provider_key: str) -> tuple[str, str]
         config.base_url.strip() or spec.base_url,
         config.discovery_url.strip() or f"{(config.base_url.strip() or spec.base_url).rstrip('/')}{spec.models_path}",
     )
+
+
+# ── Custom providers ────────────────────────────────────────────────────────
+
+
+ADAPTERS = ("openai_compatible", "gemini", "anthropic")
+
+
+def normalize_provider_key(value: str | None) -> str:
+    """Slugify an administrator-chosen provider key (lowercase, hyphens)."""
+
+    import re
+
+    return re.sub(r"[^a-z0-9-]+", "-", str(value or "").strip().lower()).strip("-")[:40]
+
+
+def custom_provider_spec(record: AICustomProvider) -> ProviderSpec:
+    """Build a runtime ProviderSpec from a stored custom provider."""
+
+    return ProviderSpec(
+        key=record.provider_key,
+        name=record.name or record.provider_key,
+        adapter=record.adapter,
+        base_url=record.base_url,
+        models_path=record.models_path or "/models",
+        operations=tuple(loads(record.operations_json, [])),
+        default_capabilities=tuple(loads(record.default_capabilities_json, [])),
+        auth_header=record.auth_header,
+        auth_scheme=record.auth_scheme,
+        extra_headers=loads(record.extra_headers_json, {}),
+        streaming=bool(record.streaming),
+        notes=record.notes,
+    )
+
+
+async def get_custom_provider(db: AsyncSession, provider_key: str) -> AICustomProvider | None:
+    return await db.scalar(
+        select(AICustomProvider).where(
+            AICustomProvider.project_id == get_project_id(db),
+            AICustomProvider.provider_key == normalized_provider_key(provider_key),
+        )
+    )
+
+
+async def resolve_provider(db: AsyncSession, provider_key: str) -> ProviderSpec | None:
+    """Return the spec for a built-in or project-defined custom provider."""
+
+    key = normalized_provider_key(provider_key)
+    builtin = PROVIDERS.get(key)
+    if builtin is not None:
+        return builtin
+    custom = await get_custom_provider(db, key)
+    if custom is None:
+        return None
+    return custom_provider_spec(custom)
+
+
+async def list_custom_providers(db: AsyncSession) -> list[AICustomProvider]:
+    return list(
+        (
+            await db.scalars(
+                select(AICustomProvider)
+                .where(AICustomProvider.project_id == get_project_id(db))
+                .order_by(AICustomProvider.name)
+            )
+        ).all()
+    )
+
+
+async def save_custom_provider(
+    db: AsyncSession,
+    *,
+    provider_key: str,
+    name: str,
+    adapter: str,
+    base_url: str,
+    models_path: str = "/models",
+    auth_header: str = "Authorization",
+    auth_scheme: str = "Bearer",
+    extra_headers: dict[str, str] | None = None,
+    operations: list[str] | None = None,
+    default_capabilities: list[str] | None = None,
+    streaming: bool = True,
+    enabled: bool = True,
+    notes: str = "",
+    existing_id: str = "",
+) -> AICustomProvider:
+    key = normalize_provider_key(provider_key)
+    if not key:
+        raise ValueError("A provider id is required (letters, numbers and hyphens).")
+    if key in PROVIDERS:
+        raise ValueError(f"'{key}' is a built-in provider id; choose a different custom id.")
+    base = str(base_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise ValueError("Base URL must start with http:// or https://.")
+    if adapter not in ADAPTERS:
+        raise ValueError(f"Unknown adapter: {adapter}")
+    record: AICustomProvider | None = None
+    if existing_id:
+        record = await db.get(AICustomProvider, existing_id)
+        if record is None or record.project_id != get_project_id(db):
+            raise ValueError("Custom provider not found.")
+    else:
+        duplicate = await get_custom_provider(db, key)
+        if duplicate is not None:
+            raise ValueError(f"A custom provider with id '{key}' already exists.")
+        record = AICustomProvider(id=new_uuid(), project_id=get_project_id(db), provider_key=key)
+        db.add(record)
+    record.name = (name or key).strip()[:120]
+    record.adapter = adapter
+    record.base_url = base[:500]
+    record.models_path = (str(models_path or "/models").strip() or "/models")[:200]
+    if not record.models_path.startswith("/"):
+        record.models_path = "/" + record.models_path
+    record.auth_header = (auth_header or "Authorization").strip()[:80]
+    record.auth_scheme = (auth_scheme or "").strip()[:30]
+    record.extra_headers_json = dumps(extra_headers or {})
+    record.operations_json = dumps([str(item) for item in (operations or []) if str(item).strip()])
+    record.default_capabilities_json = dumps(
+        [str(item) for item in (default_capabilities or []) if str(item).strip()]
+    )
+    record.streaming = bool(streaming)
+    record.enabled = bool(enabled)
+    record.notes = (notes or "").strip()
+    await db.commit()
+    return record
+
+
+async def delete_custom_provider(db: AsyncSession, provider_id: str) -> bool:
+    record = await db.get(AICustomProvider, provider_id)
+    if record is None or record.project_id != get_project_id(db):
+        return False
+    await db.delete(record)
+    await db.commit()
+    return True
+
+
+async def set_custom_provider_enabled(db: AsyncSession, provider_id: str, enabled: bool) -> bool:
+    record = await db.get(AICustomProvider, provider_id)
+    if record is None or record.project_id != get_project_id(db):
+        return False
+    record.enabled = bool(enabled)
+    await db.commit()
+    return True
+
+
+def public_custom_provider(record: AICustomProvider) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "key": record.provider_key,
+        "name": record.name,
+        "adapter": record.adapter,
+        "base_url": record.base_url,
+        "models_path": record.models_path,
+        "auth_header": record.auth_header,
+        "auth_scheme": record.auth_scheme,
+        "extra_headers": loads(record.extra_headers_json, {}),
+        "operations": loads(record.operations_json, []),
+        "default_capabilities": loads(record.default_capabilities_json, []),
+        "streaming": bool(record.streaming),
+        "enabled": bool(record.enabled),
+        "notes": record.notes,
+    }
 
 
 async def save_provider_config(
@@ -227,7 +427,7 @@ async def add_credential(
     priority: int = 100,
 ) -> AIProviderCredential:
     key = normalized_provider_key(provider_key)
-    if get_provider(key) is None:
+    if get_provider(key) is None and await get_custom_provider(db, key) is None:
         raise ValueError(f"Unknown provider: {provider_key}")
     secret = str(api_key or "").strip()
     if not secret:
@@ -332,6 +532,7 @@ async def upsert_discovered_models(
         row.display_name = str(item.get("display_name") or model_id)[:255]
         row.metadata_json = dumps(item.get("metadata") or {})
         row.capabilities_json = dumps(normalize_capabilities(item.get("capabilities") or []))
+        row.variants_json = dumps(normalize_variants(item.get("variants") or []))
         row.context_window = item.get("context_window")
         row.input_cost_per_million = item.get("input_cost_per_million")
         row.output_cost_per_million = item.get("output_cost_per_million")
@@ -349,9 +550,10 @@ async def add_manual_model(
     capabilities: list[str],
     *,
     context_window: int | None = None,
+    variants: list[dict[str, Any]] | None = None,
 ) -> AIModel:
     key = normalized_provider_key(provider_key)
-    if get_provider(key) is None:
+    if get_provider(key) is None and await get_custom_provider(db, key) is None:
         raise ValueError(f"Unknown provider: {provider_key}")
     model_id = str(model_id or "").strip()
     if not model_id:
@@ -374,11 +576,43 @@ async def add_manual_model(
         db.add(row)
     row.display_name = (display_name or model_id).strip()[:255]
     row.capabilities_json = dumps(normalize_capabilities(capabilities))
+    if variants is not None:
+        row.variants_json = dumps(normalize_variants(variants))
     row.context_window = context_window
     row.source = "manual"
     row.discovered_at = utcnow()
     await db.commit()
     return row
+
+
+async def set_model_variants(db: AsyncSession, model_id: str, variants: Any) -> bool:
+    """Replace a model's varieties with an administrator-edited list."""
+
+    row = await get_model(db, model_id)
+    if row is None:
+        return False
+    row.variants_json = dumps(normalize_variants(variants))
+    await db.commit()
+    return True
+
+
+def variant_params(model: AIModel, variant_id: str) -> dict[str, Any]:
+    """Return the option patch captured for a named variant.
+
+    Matching is case-insensitive on the variant id. Unknown or empty variant
+    ids resolve to an empty patch so callers never have to special-case them.
+    """
+
+    wanted = str(variant_id or "").strip().lower()
+    if not wanted:
+        return {}
+    for variant in loads(model.variants_json, []):
+        if not isinstance(variant, dict):
+            continue
+        if str(variant.get("id", "")).strip().lower() == wanted:
+            params = variant.get("params")
+            return dict(params) if isinstance(params, dict) else {}
+    return {}
 
 
 async def set_model_enabled(db: AsyncSession, model_id: str, enabled: bool) -> bool:

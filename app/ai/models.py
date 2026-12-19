@@ -88,12 +88,53 @@ class AIProviderCredential(Base):
     )
 
 
+class AICustomProvider(Base):
+    """An administrator-defined provider that is not part of the built-in registry.
+
+    Custom providers are stored per project and behave exactly like registry
+    entries at execution time: they carry their own base URL, discovery path,
+    auth header, protocol adapter and supported operations. Nothing about a
+    custom provider is hardcoded — the administrator supplies every field.
+    """
+
+    __tablename__ = "ai_custom_providers"
+    __table_args__ = (
+        UniqueConstraint("project_id", "provider_key", name="uq_ai_custom_provider_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    adapter: Mapped[str] = mapped_column(String(30), nullable=False, default="openai_compatible")
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    models_path: Mapped[str] = mapped_column(String(200), nullable=False, default="/models")
+    auth_header: Mapped[str] = mapped_column(String(80), nullable=False, default="Authorization")
+    auth_scheme: Mapped[str] = mapped_column(String(30), nullable=False, default="Bearer")
+    extra_headers_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    operations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    default_capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class AIModel(Base):
     """One physically available model from one provider.
 
     ``capabilities_json`` holds canonical capability keys such as
     ``text.chat``; ``metadata_json`` keeps the raw provider metadata so the
-    classifier and the catalog can be re-evaluated later.
+    classifier and the catalog can be re-evaluated later. ``variants_json``
+    holds the model's own named varieties (reasoning effort levels, thinking
+    modes, or any provider-specific names) exactly as they were captured.
     """
 
     __tablename__ = "ai_models"
@@ -114,6 +155,7 @@ class AIModel(Base):
     capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     capability_overrides_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    variants_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     input_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)

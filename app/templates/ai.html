@@ -197,20 +197,63 @@
 
 {# ── AI Providers ──────────────────────────────────────────────────────── #}
 {% if section == 'providers' %}
+<section class="card" aria-labelledby="ai-custom-provider-title">
+  <div class="card-head"><div><h2 id="ai-custom-provider-title">Add a custom provider</h2><p class="hint">Point AgentMesh at any OpenAI-compatible, Gemini or Anthropic endpoint. Nothing is hardcoded — you supply the base URL, discovery path, auth header and the operations it supports.</p></div><span class="tier-label">{{ icon('plus') }} Custom</span></div>
+  <div class="card-body">
+    <form method="post" action="/ai/providers/custom" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-cp-key">Provider id</label><input class="input" id="ai-cp-key" name="provider_key" required maxlength="40" placeholder="my-gateway"><span class="hint">Used in URLs and credentials. Lowercase letters, numbers, hyphens.</span></div>
+        <div class="field"><label for="ai-cp-name">Display name</label><input class="input" id="ai-cp-name" name="name" maxlength="120" placeholder="My AI gateway"></div>
+        <div class="field"><label for="ai-cp-base">Base URL</label><input class="input" id="ai-cp-base" name="base_url" required placeholder="https://gateway.example.com/v1"></div>
+        <div class="field"><label for="ai-cp-path">Model list path</label><input class="input" id="ai-cp-path" name="models_path" value="/models" placeholder="/models"><span class="hint">Appended to the base URL for one-tap scanning.</span></div>
+        <div class="field"><label for="ai-cp-adapter">Protocol adapter</label><select class="input" id="ai-cp-adapter" name="adapter">{% for adapter in adapters %}<option value="{{ adapter }}">{{ adapter }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-cp-auth-header">Auth header</label><input class="input" id="ai-cp-auth-header" name="auth_header" value="Authorization" placeholder="Authorization"><span class="hint">Leave as Authorization for Bearer tokens; use x-api-key, x-goog-api-key, etc. when required.</span></div>
+        <div class="field"><label for="ai-cp-auth-scheme">Auth scheme prefix</label><input class="input" id="ai-cp-auth-scheme" name="auth_scheme" value="Bearer" placeholder="Bearer"><span class="hint">Blank sends the raw key with no prefix.</span></div>
+        <div class="field"><label for="ai-cp-operations">Supported operations</label><input class="input" id="ai-cp-operations" name="operations" placeholder="chat, complete, embed, tool_call"><span class="hint">Comma-separated. These decide which AI tools the MCP advertises.</span></div>
+        <div class="field full"><label class="check"><input type="checkbox" name="streaming" checked> Supports streaming</label></div>
+        <div class="field full"><label for="ai-cp-notes">Notes</label><textarea class="input" id="ai-cp-notes" name="notes" rows="2" placeholder="Why this provider exists"></textarea></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add custom provider</button>
+    </form>
+  </div>
+</section>
+
 <section class="card" data-search-scope aria-labelledby="ai-providers-title">
-  <div class="card-head"><div><h2 id="ai-providers-title">Provider endpoints and discovery</h2><p class="hint">Blank base/discovery URLs use the audited registry defaults. Discovery calls the real provider API using one of your stored keys.</p></div><span class="tier-label">{{ providers|length }} built-in</span></div>
+  <div class="card-head"><div><h2 id="ai-providers-title">Provider endpoints and discovery</h2><p class="hint">Built-in providers use the audited registry defaults. One-tap discovery calls the real provider API with one of your stored keys and captures each model's own varieties.</p></div><span class="tier-label">{{ providers|rejectattr('custom')|list|length }} built-in · {{ custom_providers|length }} custom</span></div>
   <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search providers…"></label></div>
   <div class="list">
     {% for item in providers %}
     <article class="list-item" data-search-row data-search-text="{{ item.name }} {{ item.key }} {{ item.adapter }}">
       <div class="list-main--grow">
-        <strong>{{ item.name }}</strong>
-        <p class="hint mono">{{ item.key }} · {{ item.adapter }}</p>
+        <strong>{{ item.name }}{% if item.custom %} <span class="badge badge-active">custom</span>{% endif %}</strong>
+        <p class="hint mono">{{ item.key }} · {{ item.adapter }}{% if item.custom %} · {{ item.base_url }}{{ item.models_path }}{% endif %}</p>
         <div class="list-meta"><span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Enabled' if item.enabled else 'Disabled' }}</span><span class="badge">{{ item.credential_count }} key{{ '' if item.credential_count == 1 else 's' }}</span><span class="badge">{{ item.model_count }} models</span></div>
         <p class="hint">{{ item.operations|join(', ') }}</p>
       </div>
       <div class="ai-provider-actions">
-        <details class="disclosure"><summary>Configure &amp; discover</summary><div class="disclosure-body stack">
+        <details class="disclosure"><summary>{% if item.custom %}Edit &amp; scan{% else %}Configure &amp; discover{% endif %}</summary><div class="disclosure-body stack">
+          {% if item.custom %}
+          <form method="post" action="/ai/providers/custom/{{ item.id }}/update" class="stack">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="form-grid two">
+              <div class="field"><label for="ai-cp-edit-key-{{ item.id }}">Provider id</label><input class="input" id="ai-cp-edit-key-{{ item.id }}" name="provider_key" value="{{ item.key }}" required maxlength="40"></div>
+              <div class="field"><label for="ai-cp-edit-name-{{ item.id }}">Display name</label><input class="input" id="ai-cp-edit-name-{{ item.id }}" name="name" value="{{ item.name }}" maxlength="120"></div>
+              <div class="field"><label for="ai-cp-edit-base-{{ item.id }}">Base URL</label><input class="input" id="ai-cp-edit-base-{{ item.id }}" name="base_url" value="{{ item.base_url }}" required></div>
+              <div class="field"><label for="ai-cp-edit-path-{{ item.id }}">Model list path</label><input class="input" id="ai-cp-edit-path-{{ item.id }}" name="models_path" value="{{ item.models_path }}"></div>
+              <div class="field"><label for="ai-cp-edit-adapter-{{ item.id }}">Protocol adapter</label><select class="input" id="ai-cp-edit-adapter-{{ item.id }}" name="adapter">{% for adapter in adapters %}<option value="{{ adapter }}" {% if adapter == item.adapter %}selected{% endif %}>{{ adapter }}</option>{% endfor %}</select></div>
+              <div class="field"><label for="ai-cp-edit-auth-{{ item.id }}">Auth header</label><input class="input" id="ai-cp-edit-auth-{{ item.id }}" name="auth_header" value="{{ item.auth_header }}"></div>
+              <div class="field"><label for="ai-cp-edit-scheme-{{ item.id }}">Auth scheme prefix</label><input class="input" id="ai-cp-edit-scheme-{{ item.id }}" name="auth_scheme" value="{{ item.auth_scheme }}"></div>
+              <div class="field"><label for="ai-cp-edit-ops-{{ item.id }}">Supported operations</label><input class="input" id="ai-cp-edit-ops-{{ item.id }}" name="operations" value="{{ item.operations|join(', ') }}"></div>
+              <div class="field"><label class="check"><input type="checkbox" name="streaming" {% if item.streaming %}checked{% endif %}> Supports streaming</label></div>
+              <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if item.enabled %}checked{% endif %}> Provider enabled</label></div>
+              <div class="field full"><label for="ai-cp-edit-notes-{{ item.id }}">Notes</label><textarea class="input" id="ai-cp-edit-notes-{{ item.id }}" name="notes" rows="2">{{ item.notes }}</textarea></div>
+            </div>
+            <div class="action-row">
+              <button type="submit" class="btn btn-sm">{{ icon('check') }} Save provider</button>
+            </div>
+          </form>
+          {% else %}
           <form method="post" action="/ai/providers/{{ item.key }}/config" class="stack">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <div class="form-grid two">
@@ -221,7 +264,11 @@
             </div>
             <button type="submit" class="btn btn-sm">{{ icon('check') }} Save config</button>
           </form>
-          <form method="post" action="/ai/providers/{{ item.key }}/discover"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-primary" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('refresh') }} Discover models</button></form>
+          {% endif %}
+          <form method="post" action="/ai/providers/{{ item.key }}/discover" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-primary" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('refresh') }} Scan models</button></form>
+          {% if item.custom %}
+          <form method="post" action="/ai/providers/custom/{{ item.id }}/delete" class="ai-inline-form" data-confirm="Delete this custom provider, its keys and its models?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger">{{ icon('trash') }} Delete provider</button></form>
+          {% endif %}
         </div></details>
       </div>
     </article>
@@ -292,7 +339,7 @@
   <div class="table-wrap">
     <table class="data-table ai-catalog-table">
       <caption class="sr-only">Models discovered from configured providers</caption>
-      <thead><tr><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Capabilities</th><th scope="col">Context</th><th scope="col">Price / 1M in·out</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+      <thead><tr><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Capabilities</th><th scope="col">Varieties</th><th scope="col">Context</th><th scope="col">Price / 1M in·out</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
       <tbody>
         {% for model in models %}
         {% set caps = model.capabilities %}
@@ -300,13 +347,14 @@
           <td data-label="Model"><strong>{{ model.name }}</strong><p class="hint mono">{{ model.model_id }}</p><p class="hint">{{ model.source }} · {{ model.discovered_at or 'manual' }}</p></td>
           <td data-label="Provider"><span class="badge">{{ model.provider_key }}</span></td>
           <td data-label="Capabilities"><div class="ai-cap-chips">{% for cap in caps %}<span class="badge">{{ cap }}</span>{% endfor %}</div></td>
+          <td data-label="Varieties">{% if model.variants %}<div class="ai-cap-chips">{% for variant in model.variants %}<span class="badge badge-ai-variant" title="{{ variant.params|tojson if variant.params else '' }}">{{ variant.label }}</span>{% endfor %}</div>{% else %}<span class="hint">—</span>{% endif %}</td>
           <td data-label="Context">{{ model.context_window or '—' }}</td>
           <td data-label="Price">{{ model.input_cost_per_million if model.input_cost_per_million is not none else '—' }} · {{ model.output_cost_per_million if model.output_cost_per_million is not none else '—' }}</td>
           <td data-label="Status"><span class="badge badge-{{ 'active' if model.enabled else 'expired' }}">{{ 'Enabled' if model.enabled else 'Disabled' }}</span></td>
-          <td data-label="Actions"><div class="ai-row-actions"><form method="post" action="/ai/models/{{ model.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if model.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if model.enabled else 'Enable' }}</button></form><a class="btn btn-sm" href="/ai/capabilities#model-{{ model.id }}">Capabilities</a></div></td>
+          <td data-label="Actions"><div class="ai-row-actions"><form method="post" action="/ai/models/{{ model.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if model.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if model.enabled else 'Enable' }}</button></form><a class="btn btn-sm" href="#ai-variants">Varieties</a></div></td>
         </tr>
         {% else %}
-        <tr><td colspan="7"><div class="empty">{{ icon('database', 'icon') }}<strong>Catalog is empty</strong><p>Store a key, validate it, then discover models from AI Providers.</p></div></td></tr>
+        <tr><td colspan="8"><div class="empty">{{ icon('database', 'icon') }}<strong>Catalog is empty</strong><p>Store a key, validate it, then discover models from AI Providers.</p></div></td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -327,6 +375,43 @@
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add model</button>
     </form>
+  </div>
+</section>
+
+<section class="card" id="ai-variants" aria-labelledby="ai-variants-title">
+  <div class="card-head"><div><h2 id="ai-variants-title">Model varieties</h2><p class="hint">Each model's own named varieties — reasoning-effort tiers, thinking modes, or any provider-specific names. Names are stored exactly as captured or entered; nothing is pre-selected or hardcoded. Leave a row blank to remove it.</p></div><span class="tier-label">{{ models|selectattr('variants')|list|length }} with varieties</span></div>
+  <div class="card-body stack">
+    {% for model in models %}
+    <details class="panel" id="ai-variant-{{ model.id }}">
+      <summary><strong>{{ model.name }}</strong> <span class="hint mono">{{ model.provider_key }} · {{ model.model_id }}</span><span class="badge">{{ model.variants|length }} varie{{ 'ty' if model.variants|length == 1 else 'ties' }}</span></summary>
+      <div class="details-body stack">
+        {% if model.variants %}
+        <div class="ai-cap-chips">{% for variant in model.variants %}<span class="badge badge-ai-variant" title="{{ variant.params|tojson if variant.params else 'no option patch' }}">{{ variant.label }} <span class="hint mono">({{ variant.id }})</span></span>{% endfor %}</div>
+        {% else %}
+        <p class="info-state">{{ icon('info') }} No varieties captured yet. Add one below, or re-scan the provider to capture whatever it exposes.</p>
+        {% endif %}
+        <form method="post" action="/ai/models/{{ model.id }}/variants" class="stack" data-ai-variant-form>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="ai-variant-rows" data-ai-variant-rows>
+            {% for variant in model.variants %}
+            <div class="ai-variant-row" data-ai-variant-row>
+              <input class="input" name="variant_id" value="{{ variant.id }}" placeholder="id (e.g. high, thinking)" aria-label="Variety id">
+              <input class="input" name="variant_label" value="{{ variant.label }}" placeholder="Label shown in the UI" aria-label="Variety label">
+              <input class="input mono" name="variant_params" value="{{ variant.params|tojson if variant.params else '' }}" placeholder='{"reasoning_effort":"high"}' aria-label="Variety option patch (JSON)">
+              <button type="button" class="btn btn-sm btn-danger" data-ai-variant-remove aria-label="Remove variety">{{ icon('trash') }}</button>
+            </div>
+            {% endfor %}
+          </div>
+          <div class="action-row">
+            <button type="button" class="btn btn-sm" data-ai-variant-add="{{ model.id }}">{{ icon('plus') }} Add variety</button>
+            <button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Save varieties</button>
+          </div>
+        </form>
+      </div>
+    </details>
+    {% else %}
+    <div class="empty">{{ icon('database', 'icon') }}<strong>No models yet</strong><p>Scan a provider to capture its models and varieties.</p></div>
+    {% endfor %}
   </div>
 </section>
 {% endif %}
@@ -516,38 +601,86 @@
   }
 
   // Catalog filters: AND across filter kinds, OR within a kind.
-  var scope = document.querySelector('[data-ai-catalog-table]') ? document.querySelector('[data-ai-catalog-table]').closest('[data-search-scope]') : null;
-  if (!scope) return;
-  var search = scope.querySelector('[data-ai-catalog-search]');
-  var selects = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-select]'));
-  var flags = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-flag]'));
-  var rows = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-row]'));
-  var empty = scope.querySelector('[data-ai-catalog-empty]');
-  function apply() {
-    var term = search ? search.value.trim().toLowerCase() : '';
-    var chosen = {};
-    selects.forEach(function (el) { if (el.value) chosen[el.dataset.aiCatalogSelect] = el.value; });
-    var requiredFlags = flags.filter(function (el) { return el.checked; }).map(function (el) { return el.dataset.aiCatalogFlag; });
-    var visible = 0;
-    rows.forEach(function (row) {
-      var ok = !term || (row.dataset.searchText || '').toLowerCase().indexOf(term) >= 0;
-      ok = ok && (!chosen.provider || row.dataset.provider === chosen.provider);
-      ok = ok && (!chosen.capability || (' ' + row.dataset.capabilities + ' ').indexOf(' ' + chosen.capability + ' ') >= 0);
-      ok = ok && (!chosen.enabled || row.dataset.enabled === chosen.enabled);
-      ok = ok && (!chosen.context || Number(row.dataset.context || 0) >= Number(chosen.context));
-      ok = ok && (!chosen.pricing || (chosen.pricing === 'free' ? Number(row.dataset.price || 0) === 0 : Number(row.dataset.price || 0) > 0));
-      requiredFlags.forEach(function (flag) {
-        var key = flag === 'tool_calling' ? 'tool' : flag;
-        ok = ok && row.dataset[key] === 'true';
+  var catalogSearch = document.querySelector('[data-ai-catalog-search]');
+  if (catalogSearch) {
+    var scope = catalogSearch.closest('[data-search-scope]');
+    var selects = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-select]'));
+    var flags = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-flag]'));
+    var rows = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-row]'));
+    var empty = scope.querySelector('[data-ai-catalog-empty]');
+    function apply() {
+      var term = catalogSearch.value.trim().toLowerCase();
+      var chosen = {};
+      selects.forEach(function (el) { if (el.value) chosen[el.dataset.aiCatalogSelect] = el.value; });
+      var requiredFlags = flags.filter(function (el) { return el.checked; }).map(function (el) { return el.dataset.aiCatalogFlag; });
+      var visible = 0;
+      rows.forEach(function (row) {
+        var ok = !term || (row.dataset.searchText || '').toLowerCase().indexOf(term) >= 0;
+        ok = ok && (!chosen.provider || row.dataset.provider === chosen.provider);
+        ok = ok && (!chosen.capability || (' ' + row.dataset.capabilities + ' ').indexOf(' ' + chosen.capability + ' ') >= 0);
+        ok = ok && (!chosen.enabled || row.dataset.enabled === chosen.enabled);
+        ok = ok && (!chosen.context || Number(row.dataset.context || 0) >= Number(chosen.context));
+        ok = ok && (!chosen.pricing || (chosen.pricing === 'free' ? Number(row.dataset.price || 0) === 0 : Number(row.dataset.price || 0) > 0));
+        requiredFlags.forEach(function (flag) {
+          var key = flag === 'tool_calling' ? 'tool' : flag;
+          ok = ok && row.dataset[key] === 'true';
+        });
+        row.hidden = !ok;
+        if (ok) visible += 1;
       });
-      row.hidden = !ok;
-      if (ok) visible += 1;
-    });
-    if (empty) empty.hidden = visible > 0;
+      if (empty) empty.hidden = visible > 0;
+    }
+    catalogSearch.addEventListener('input', apply);
+    selects.forEach(function (el) { el.addEventListener('change', apply); });
+    flags.forEach(function (el) { el.addEventListener('change', apply); });
   }
-  if (search) search.addEventListener('input', apply);
-  selects.forEach(function (el) { el.addEventListener('change', apply); });
-  flags.forEach(function (el) { el.addEventListener('change', apply); });
+
+  // Variety editor: add and remove rows inside each model's variant form.
+  function variantRow() {
+    var row = document.createElement('div');
+    row.className = 'ai-variant-row';
+    row.setAttribute('data-ai-variant-row', '');
+    var id = document.createElement('input');
+    id.className = 'input';
+    id.name = 'variant_id';
+    id.placeholder = 'id (e.g. high, thinking)';
+    id.setAttribute('aria-label', 'Variety id');
+    var label = document.createElement('input');
+    label.className = 'input';
+    label.name = 'variant_label';
+    label.placeholder = 'Label shown in the UI';
+    label.setAttribute('aria-label', 'Variety label');
+    var params = document.createElement('input');
+    params.className = 'input mono';
+    params.name = 'variant_params';
+    params.placeholder = '{"reasoning_effort":"high"}';
+    params.setAttribute('aria-label', 'Variety option patch (JSON)');
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn-sm btn-danger';
+    remove.setAttribute('data-ai-variant-remove', '');
+    remove.setAttribute('aria-label', 'Remove variety');
+    remove.textContent = 'Remove';
+    row.appendChild(id);
+    row.appendChild(label);
+    row.appendChild(params);
+    row.appendChild(remove);
+    return row;
+  }
+  document.addEventListener('click', function (event) {
+    var addBtn = event.target.closest('[data-ai-variant-add]');
+    if (addBtn) {
+      var form = addBtn.closest('form');
+      var container = form ? form.querySelector('[data-ai-variant-rows]') : null;
+      if (container) container.appendChild(variantRow());
+      return;
+    }
+    var removeBtn = event.target.closest('[data-ai-variant-remove]');
+    if (removeBtn) {
+      var target = removeBtn.closest('[data-ai-variant-row]');
+      if (target) target.remove();
+    }
+  });
 })();
 </script>
 {% endblock %}

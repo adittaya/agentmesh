@@ -126,6 +126,9 @@ async def _ensure_schema_compat(connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
+        # AI model varieties: added after the initial ai_* tables shipped, so
+        # create_all (which never alters existing tables) cannot add it here.
+        "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
     ]
     for stmt in statements:
         try:

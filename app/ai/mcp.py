@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import catalog
 from app.ai.capabilities import CAPABILITIES
 from app.ai.models import MCPInstance
-from app.ai.registry import PROVIDERS
 from app.ai.routing import RoutingError, execute, resolve_candidates
 from app.routers.mcp_public import (
     INTERNAL_ERROR,
@@ -57,6 +56,14 @@ def _schema(
 
 MODEL_PROP = {"type": "string", "description": "Physical model id or universal logical alias."}
 OPTIONS_PROP = {"type": "object", "description": "Provider-neutral generation options."}
+VARIANT_PROP = {
+    "type": "string",
+    "description": (
+        "Optional named variety of the selected model (for example a "
+        "reasoning-effort tier or a thinking mode). Use ai_list_models to see "
+        "the variants each model captures."
+    ),
+}
 
 TOOLS: dict[str, dict[str, Any]] = {
     "ai_list_models": {
@@ -80,6 +87,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "messages": {"type": "array", "items": {"type": "object"}},
                 "prompt": {"type": "string"},
                 "model": MODEL_PROP,
+                "variant": VARIANT_PROP,
                 "stream": {"type": "boolean"},
                 "options": OPTIONS_PROP,
             }
@@ -93,6 +101,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             {
                 "prompt": {"type": "string"},
                 "model": MODEL_PROP,
+                "variant": VARIANT_PROP,
                 "options": OPTIONS_PROP,
             },
             ["prompt"],
@@ -107,6 +116,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "messages": {"type": "array", "items": {"type": "object"}},
                 "prompt": {"type": "string"},
                 "model": MODEL_PROP,
+                "variant": VARIANT_PROP,
                 "options": OPTIONS_PROP,
             }
         ),
@@ -135,6 +145,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                 "prompt": {"type": "string"},
                 "tools": {"type": "array", "items": {"type": "object"}},
                 "model": MODEL_PROP,
+                "variant": VARIANT_PROP,
             }
         ),
     },
@@ -247,7 +258,7 @@ async def _tool_available(db: AsyncSession, instance: MCPInstance, tool: dict[st
     except RoutingError:
         return False
     for candidate in candidates:
-        spec = PROVIDERS.get(candidate.provider_key)
+        spec = await catalog.resolve_provider(db, candidate.provider_key)
         if spec and operation in spec.operations:
             return True
     return False
@@ -371,6 +382,18 @@ async def _list_models_result(db: AsyncSession, instance: MCPInstance, arguments
         candidates = await resolve_candidates(db, instance, "", capability)
     except RoutingError:
         candidates = []
+    models: list[dict[str, Any]] = []
+    for candidate in candidates:
+        model = await catalog.get_model(db, candidate.model_id)
+        models.append(
+            {
+                "id": candidate.alias or candidate.provider_model_id,
+                "model": candidate.provider_model_id,
+                "provider": candidate.provider_key,
+                "priority": candidate.priority,
+                "variants": catalog.loads(model.variants_json, []) if model else [],
+            }
+        )
     return {
         "instance": instance.slug,
         "type": instance.instance_type,
@@ -378,15 +401,7 @@ async def _list_models_result(db: AsyncSession, instance: MCPInstance, arguments
         "providers": catalog.loads(instance.provider_keys_json, []),
         "routing_policy": instance.routing_policy,
         "capability_filter": capability,
-        "models": [
-            {
-                "id": candidate.alias or candidate.provider_model_id,
-                "model": candidate.provider_model_id,
-                "provider": candidate.provider_key,
-                "priority": candidate.priority,
-            }
-            for candidate in candidates
-        ],
+        "models": models,
     }
 
 
@@ -464,6 +479,7 @@ async def dispatch(
                 _payload(name, arguments),
                 requested_model=str(arguments.get("model") or ""),
                 capability=tool["capability"],
+                variant=str(arguments.get("variant") or ""),
             )
             result = {
                 "ok": True,
@@ -473,6 +489,7 @@ async def dispatch(
                 "model": routed.model_id,
                 "requested_model": routed.requested_model,
                 "alias": routed.alias,
+                "variant": str(arguments.get("variant") or ""),
                 "operation": tool["operation"],
                 "capability": tool["capability"],
                 "text": routed.response.text,

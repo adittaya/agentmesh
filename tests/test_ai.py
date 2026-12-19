@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app.ai import catalog
 from app.ai.adapters import ProviderCallError, ProviderResponse
 from app.ai.capabilities import CAPABILITIES, classify_capabilities
-from app.ai.discovery import discover_models, suggest_alias_groups
+from app.ai.discovery import discover_models, extract_variants, suggest_alias_groups
 from app.ai.models import AIProviderCredential
 from app.ai.registry import PROVIDERS
 from app.ai.routing import RoutingError, execute, select_credential
@@ -125,11 +125,14 @@ async def _execute(
     payload: dict[str, Any] | None = None,
     *,
     model: str = "",
+    variant: str = "",
 ):
     async with AsyncSessionLocal() as db:
         instance = await catalog.get_instance(db, instance_id)
         assert instance is not None
-        return await execute(db, instance, operation, payload or {}, requested_model=model)
+        return await execute(
+            db, instance, operation, payload or {}, requested_model=model, variant=variant
+        )
 
 
 def _rpc(name: str, arguments: dict[str, Any] | None = None, rpc_id: int = 7) -> dict[str, Any]:
@@ -710,3 +713,280 @@ def test_project_scoping_of_ai_data(client: TestClient) -> None:
     assert "default-key" not in page.text
     assert "No keys stored" in client.get("/ai/credentials").text
     assert "Catalog is empty" in client.get("/ai/catalog").text
+
+
+# ── Custom providers ────────────────────────────────────────────────────────
+
+
+def test_custom_provider_lifecycle_and_dropdowns(client: TestClient) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/providers")
+    created = client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "provider_key": "My Gateway!",
+            "name": "My AI Gateway",
+            "adapter": "openai_compatible",
+            "base_url": "https://gateway.example.com/v1",
+            "models_path": "/models",
+            "auth_header": "x-api-key",
+            "auth_scheme": "",
+            "operations": "chat, complete, embed",
+            "streaming": "on",
+            "notes": "internal",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    page = client.get("/ai/providers").text
+    assert "my-gateway" in page
+    assert "My AI Gateway" in page
+    assert "gateway.example.com/v1" in page
+
+    # The custom provider is offered in every provider dropdown.
+    catalog_page = client.get("/ai/catalog").text
+    assert 'value="my-gateway"' in catalog_page
+    credential_page = client.get("/ai/credentials").text
+    assert 'value="my-gateway"' in credential_page
+
+    # Custom providers accept encrypted credentials like built-ins.
+    token = _csrf(client, "/ai/credentials")
+    stored = client.post(
+        "/ai/providers/my-gateway/credentials",
+        data={
+            "csrf_token": token,
+            "label": "Gateway key",
+            "api_key": "gw-secret-value",
+            "priority": "50",
+        },
+        follow_redirects=False,
+    )
+    assert stored.status_code == 303
+    assert "gw-secret-value" not in client.get("/ai/credentials").text
+
+    # A built-in id cannot be reused as a custom provider id.
+    token = _csrf(client, "/ai/providers")
+    clash = client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "provider_key": "openrouter",
+            "name": "Clash",
+            "base_url": "https://x.example/v1",
+        },
+        follow_redirects=False,
+    )
+    assert clash.status_code == 303
+    assert "built-in provider id" in client.get("/ai/providers").text
+
+
+def test_custom_provider_is_project_isolated(client: TestClient) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/providers")
+    client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "provider_key": "solo",
+            "name": "Solo",
+            "base_url": "https://solo.example/v1",
+            "operations": "chat",
+        },
+        follow_redirects=False,
+    )
+    assert "solo" in client.get("/ai/providers").text
+
+    from app.services.projects import create_project
+
+    async def _make_project() -> str:
+        async with AsyncSessionLocal() as db:
+            project = await create_project(db, "Isolated project", "ai-isolated")
+            return project.id
+
+    project_id = client.portal.call(_make_project)
+    token = _csrf(client, "/ai")
+    client.post(
+        f"/projects/{project_id}/select", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert "solo" not in client.get("/ai/providers").text
+
+
+def test_custom_provider_discovery_captures_variants(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/providers")
+    client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "provider_key": "scanme",
+            "name": "ScanMe",
+            "base_url": "https://scanme.example/v1",
+            "models_path": "/models",
+            "auth_header": "Authorization",
+            "auth_scheme": "Bearer",
+            "operations": "chat",
+        },
+        follow_redirects=False,
+    )
+    token = _csrf(client, "/ai/credentials")
+    client.post(
+        "/ai/providers/scanme/credentials",
+        data={"csrf_token": token, "label": "k", "api_key": "scan-key", "priority": "100"},
+        follow_redirects=False,
+    )
+
+    class _ScanClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_ScanClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResponse:
+            return _FakeResponse(
+                {
+                    "data": [
+                        {
+                            "id": "scan-model",
+                            "name": "Scan Model",
+                            "context_length": 64000,
+                            "supported_parameters": ["tools", "reasoning"],
+                            "variants": ["low", "medium", "high"],
+                        }
+                    ]
+                }
+            )
+
+    monkeypatch.setattr("app.ai.discovery.httpx.AsyncClient", _ScanClient)
+    scanned = client.post(
+        "/ai/providers/scanme/discover",
+        data={"csrf_token": _csrf(client, "/ai/providers")},
+        follow_redirects=False,
+    )
+    assert scanned.status_code == 303
+
+    async def _variants(model_id: str) -> list[dict[str, Any]]:
+        async with AsyncSessionLocal() as db:
+            row = next(
+                (m for m in await catalog.list_models(db, "scanme") if m.provider_model_id == model_id),
+                None,
+            )
+            assert row is not None
+            return catalog.loads(row.variants_json, [])
+
+    variants = client.portal.call(lambda: _variants("scan-model"))
+    assert [item["id"] for item in variants] == ["low", "medium", "high"]
+    assert variants[2]["params"] == {"reasoning_effort": "high"}
+    assert "scan-model" in client.get("/ai/catalog").text
+
+
+def test_variant_extraction_is_flexible_and_not_name_based() -> None:
+    # Explicit variant arrays are captured verbatim, including odd names.
+    assert extract_variants({"variants": ["thinking", "fast", "precise"]}) == [
+        {"id": "thinking", "label": "thinking", "params": {}},
+        {"id": "fast", "label": "fast", "params": {}},
+        {"id": "precise", "label": "precise", "params": {}},
+    ]
+    # Object variants keep their own params patch.
+    assert extract_variants(
+        {"variants": [{"id": "high", "label": "High", "params": {"reasoning_effort": "high"}}]}
+    ) == [{"id": "high", "label": "High", "params": {"reasoning_effort": "high"}}]
+    # Reasoning-effort lists map to the neutral effort parameter.
+    assert extract_variants({"reasoning_efforts": ["low", "high"]}) == [
+        {"id": "low", "label": "low", "params": {"reasoning_effort": "low"}},
+        {"id": "high", "label": "high", "params": {"reasoning_effort": "high"}},
+    ]
+    # A thinking flag becomes a named variety.
+    assert extract_variants({"thinking": True}) == [
+        {"id": "thinking", "label": "Thinking", "params": {"thinking": True}}
+    ]
+    # Nothing in the metadata means nothing is invented.
+    assert extract_variants({"id": "some-model"}) == []
+    # Model names never create variants.
+    assert extract_variants({"name": "thinking-machine-v2"}) == []
+
+
+def test_variants_form_route_saves_named_varieties(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "form-key"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "form-model", ["text.chat"])
+    )
+    token = _csrf(client, "/ai/catalog")
+    saved = client.post(
+        f"/ai/models/{model_id}/variants",
+        data={
+            "csrf_token": token,
+            "variant_id": ["low", "thinking", ""],
+            "variant_label": ["Low", "Thinking", ""],
+            "variant_params": ['{"reasoning_effort":"low"}', "", ""],
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+
+    async def _variants() -> list[dict[str, Any]]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_model(db, model_id)
+            assert row is not None
+            return catalog.loads(row.variants_json, [])
+
+    stored = client.portal.call(_variants)
+    assert [item["id"] for item in stored] == ["low", "thinking"]
+    assert stored[0]["params"] == {"reasoning_effort": "low"}
+    assert stored[1]["params"] == {}
+    page = client.get("/ai/catalog").text
+    assert "Low" in page and "Thinking" in page
+
+
+def test_variant_params_are_applied_when_selected(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.portal.call(lambda: _add_key("openrouter", "variant-key"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "variant-model", ["text.chat"])
+    )
+
+    async def _set_variants() -> None:
+        async with AsyncSessionLocal() as db:
+            await catalog.set_model_variants(
+                db,
+                model_id,
+                [
+                    {"id": "high", "label": "High", "params": {"reasoning_effort": "high"}},
+                    {"id": "thinking", "label": "Thinking", "params": {"thinking": True}},
+                ],
+            )
+
+    client.portal.call(_set_variants)
+    instance_id = client.portal.call(
+        lambda: _create_instance("Variant", "variant-inst", "universal", providers=["openrouter"])
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    captured: list[dict[str, Any]] = []
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        captured.append(payload or {})
+        return ProviderResponse(
+            provider_key=spec.key, model_id=model, operation=operation, text="ok"
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    result = client.portal.call(
+        lambda: _execute(instance_id, "chat", {"prompt": "x"}, model="variant-model", variant="high")
+    )
+    assert result.response.text == "ok"
+    assert captured[0]["options"] == {"reasoning_effort": "high"}
+
+    # An unknown variant is ignored rather than crashing.
+    client.portal.call(
+        lambda: _execute(instance_id, "chat", {"prompt": "x"}, model="variant-model", variant="nope")
+    )
+    assert captured[1].get("options", {}) == {}
