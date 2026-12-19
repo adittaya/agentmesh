@@ -31,6 +31,8 @@ async def ai_schema_diag(db: DbDep) -> dict[str, Any]:
     """TEMPORARY: report AI table/column presence. Removed after debugging."""
     from sqlalchemy import text
 
+    from app.database import Base
+
     tables = (
         await db.execute(
             text(
@@ -39,19 +41,12 @@ async def ai_schema_diag(db: DbDep) -> dict[str, Any]:
             )
         )
     ).scalars().all()
-    columns: dict[str, list[str]] = {}
-    for table in tables:
-        cols = (
-            await db.execute(
-                text(
-                    "SELECT column_name FROM information_schema.columns "
-                    "WHERE table_name = :t ORDER BY column_name"
-                ),
-                {"t": table},
-            )
-        ).scalars().all()
-        columns[table] = list(cols)
-    return {"tables": list(tables), "columns": columns}
+    metadata_tables = sorted(name for name in Base.metadata.tables if name.startswith("ai_"))
+    return {
+        "live_tables": list(tables),
+        "metadata_tables": metadata_tables,
+        "missing_from_live": sorted(set(metadata_tables) - set(tables)),
+    }
 
 
 @router.get("/AI/{slug}/MCP")
