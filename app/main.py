@@ -375,7 +375,7 @@ async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSON
             "error": {
                 "code": "internal_error",
                 "message": "An internal server error occurred.",
-                "details": {"type": type(exc).__name__, "error": str(exc)[:300]},
+                "details": {},
             }
         },
     )
