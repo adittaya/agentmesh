@@ -301,6 +301,23 @@ def test_ai_api_auth_and_project_prefix(client: TestClient, monkeypatch: pytest.
 # ── Registry, credentials and capabilities ────────────────────────────────
 
 
+def test_ai_tables_are_registered_for_startup_migration() -> None:
+    from app.database import Base
+
+    expected = {
+        "ai_provider_configs",
+        "ai_provider_credentials",
+        "ai_models",
+        "ai_mcp_instances",
+        "ai_mcp_instance_models",
+        "ai_universal_aliases",
+        "ai_universal_implementations",
+        "ai_usage_records",
+        "ai_error_logs",
+    }
+    assert expected.issubset(set(Base.metadata.tables))
+
+
 def test_provider_registry_is_explicit_and_isolated() -> None:
     assert set(PROVIDERS) == {
         "openrouter",

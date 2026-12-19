@@ -38,6 +38,18 @@ async def ai_diag_tables(db: DbDep) -> dict[str, Any]:
             )
         )
     ).all()
+    from app.database import engine
+
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    rows = (
+        await db.execute(
+            text(
+                "SELECT table_schema, table_name FROM information_schema.tables "
+                "WHERE table_name LIKE 'ai_%' ORDER BY table_schema, table_name"
+            )
+        )
+    ).all()
     return {
         "live": [f"{row[0]}.{row[1]}" for row in rows],
         "metadata": sorted(name for name in Base.metadata.tables if name.startswith("ai_")),
