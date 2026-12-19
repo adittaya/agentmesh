@@ -26,29 +26,6 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
-@router.get("/__ai_schema_diag", include_in_schema=False)
-async def ai_schema_diag(db: DbDep) -> dict[str, Any]:
-    """TEMPORARY: report AI table/column presence. Removed after debugging."""
-    from sqlalchemy import text
-
-    from app.database import Base
-
-    tables = (
-        await db.execute(
-            text(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_name LIKE 'ai\\_%' ORDER BY table_name"
-            )
-        )
-    ).scalars().all()
-    metadata_tables = sorted(name for name in Base.metadata.tables if name.startswith("ai_"))
-    return {
-        "live_tables": list(tables),
-        "metadata_tables": metadata_tables,
-        "missing_from_live": sorted(set(metadata_tables) - set(tables)),
-    }
-
-
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)

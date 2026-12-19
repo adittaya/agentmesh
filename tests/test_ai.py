@@ -318,8 +318,33 @@ def test_ai_tables_are_registered_for_startup_migration() -> None:
         "ai_universal_implementations",
         "ai_usage_records",
         "ai_error_logs",
+        "ai_custom_providers",
     }
     assert expected.issubset(set(Base.metadata.tables))
+
+
+def test_init_db_is_idempotent_and_creates_all_ai_tables(client: TestClient) -> None:
+    # Regression guard: startup migration must be safe to re-run on an existing
+    # database and must leave every AI table present. A previous bug ran
+    # create_all in a shared transaction that Postgres aborted, silently rolling
+    # back newly added tables such as ai_custom_providers.
+    from sqlalchemy import inspect
+
+    from app.database import Base, engine, init_db
+
+    async def _recheck() -> list[str]:
+        await init_db()
+        def _names(sync_conn) -> list[str]:
+            return sorted(
+                name for name in inspect(sync_conn).get_table_names() if name.startswith("ai_")
+            )
+
+        async with engine.connect() as connection:
+            return await connection.run_sync(_names)
+
+    present = client.portal.call(_recheck)
+    expected = {name for name in Base.metadata.tables if name.startswith("ai_")}
+    assert expected.issubset(set(present))
 
 
 def test_provider_registry_is_explicit_and_isolated() -> None:
