@@ -4442,3 +4442,106 @@ textarea.input,
     font-size: 0.75rem;
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Connected accounts — scannable credentials, explicit status, no clipping
+   ═══════════════════════════════════════════════════════════════════════════ */
+html {
+  /* Keep focused fields above the fixed mobile navigation. */
+  scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom));
+}
+
+.connections-page .hint,
+.connections-page .card-head p {
+  color: var(--muted);
+}
+
+.connections-page .connections-intro {
+  display: grid;
+  gap: 4px;
+}
+
+.connections-page .status-line strong {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Account identities must be verifiable, never ellipsised. */
+.connections-page .list-main strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.connections-page .credential-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.connections-page .credential {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.connections-page .credential-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.connections-page .credential-label {
+  color: var(--muted);
+  font-size: var(--fs-label);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Long client IDs, URLs and scope strings wrap instead of being clipped. */
+.connections-page .credential-value {
+  display: block;
+  max-width: 100%;
+  padding: 6px 8px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  border-radius: 8px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.connections-page .credential-value--masked {
+  color: var(--faint);
+  letter-spacing: 0.12em;
+}
+
+.connections-page .credential-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--input-bg);
+}
+
+.connections-page .credential-tags .badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+@media (max-width: 759px) {
+  /* Extra clearance guarantees the fixed nav never covers the last action. */
+  .page:has(.connections-page) {
+    padding-bottom: calc(128px + env(safe-area-inset-bottom));
+  }
+}

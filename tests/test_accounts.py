@@ -486,6 +486,62 @@ def test_github_controls_are_visible_on_website(client: TestClient) -> None:
     assert "GitHub controls" in integrations.text
 
 
+def test_connections_page_shows_full_credentials_and_clear_status(client: TestClient) -> None:
+    page = client.get("/connections")
+    assert page.status_code == 200
+    assert 'class="connections-page"' in page.text
+    assert "Not configured" in page.text
+    assert "Not connected" in page.text
+    assert "credential-value" in page.text
+
+    token = _csrf(client, "/connections")
+    saved = client.post(
+        "/dashboard/oauth/config",
+        data={
+            "csrf_token": token,
+            "client_id": "client-1234567890.apps.googleusercontent.com",
+            "client_secret": "super-secret-value",
+            "redirect_uri": "https://agentmesh-aoq.pages.dev/auth/google/callback",
+            "scopes": "openid https://www.googleapis.com/auth/colaboratory",
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+
+    page = client.get("/connections").text
+    assert "Credentials saved" in page
+    assert "client-1234567890.apps.googleusercontent.com" in page
+    assert 'data-copy="client-1234567890.apps.googleusercontent.com"' in page
+    assert "https://agentmesh-aoq.pages.dev/auth/google/callback" in page
+    assert "super-secret-value" not in page
+    assert "••••••••••••" in page
+
+
+def test_connections_page_reports_connected_account_identity(client: TestClient) -> None:
+    async def _seed() -> None:
+        async with AsyncSessionLocal() as db:
+            db.add(
+                ProviderConnection(
+                    id="conn-google-status",
+                    provider="colab",
+                    label="Work account",
+                    account="owner@example.com",
+                    credential_encrypted=encrypt_secret('{"scope": "openid"}'),
+                    is_active=True,
+                    is_enabled=True,
+                    status="connected",
+                )
+            )
+            await db.commit()
+
+    client.portal.call(_seed)
+    page = client.get("/connections").text
+    assert "Connected as" in page
+    assert "owner@example.com" in page
+    assert "Connected" in page
+    assert "No Google accounts yet" not in page
+
+
 def test_auth_pages_use_focused_login_layout(client: TestClient) -> None:
     client.cookies.clear()
 

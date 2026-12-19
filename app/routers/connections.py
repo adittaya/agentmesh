@@ -106,6 +106,63 @@ async def connections_page(request: Request, db: DbDep) -> Any:
     oauth_config = await get_oauth_config(db, get_base_url(request))
     google = [connection_public(c) for c in await list_connections(db, "colab")]
     github = [connection_public(c) for c in await list_connections(db, "github")]
+
+    def _status(label: str, tone: str, detail: str, account: str = "") -> dict[str, str]:
+        return {"label": label, "tone": tone, "detail": detail, "account": account}
+
+    active_google = next((c for c in google if c["is_active"] and c["is_enabled"]), None)
+    failed_google = next(
+        (c for c in google if c["status"] in {"error", "expired", "disconnected"}), None
+    )
+    if failed_google:
+        google_status = _status(
+            "Needs attention",
+            "status-bad",
+            "A saved Google account reported a problem. Review it below and reconnect if needed.",
+        )
+    elif active_google:
+        google_status = _status(
+            "Connected",
+            "status-ok",
+            "This Google account is active. Colab and Drive tools can use it.",
+            str(active_google["account"] or active_google["label"] or "Google account"),
+        )
+    elif google:
+        google_status = _status(
+            "Saved",
+            "status-warn",
+            "A Google account is saved but not active. Select it below to use it.",
+        )
+    elif oauth_config["configured"]:
+        google_status = _status(
+            "Credentials saved",
+            "status-warn",
+            "OAuth client credentials are saved. Connect a Google account to finish setup.",
+        )
+    else:
+        google_status = _status(
+            "Not configured",
+            "",
+            "Save a Google client ID and secret, then connect an account.",
+        )
+
+    active_github = next((c for c in github if c["is_active"] and c["is_enabled"]), None)
+    if active_github:
+        github_status = _status(
+            "Connected",
+            "status-ok",
+            "This GitHub token is active and available to agents.",
+            str(active_github["account"] or active_github["label"] or "GitHub account"),
+        )
+    elif github:
+        github_status = _status(
+            "Saved", "status-warn", "A GitHub token is saved but not active. Select it below."
+        )
+    else:
+        github_status = _status(
+            "Not connected", "", "Add a GitHub token to enable repository and package tools."
+        )
+
     permissions = await list_tool_permissions(db)
     integrations: list[dict[str, Any]] = []
     for record in await list_integrations(db):
@@ -127,6 +184,8 @@ async def connections_page(request: Request, db: DbDep) -> Any:
         oauth_config=oauth_config,
         google_connections=google,
         github_connections=github,
+        google_status=google_status,
+        github_status=github_status,
         integrations=integrations,
         current_page="connections",
     )

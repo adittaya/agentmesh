@@ -32,7 +32,7 @@
       <span class="brand-copy"><strong>AgentMesh</strong></span>
     </a>
     <div class="project-selector" data-project-selector>
-      <button type="button" class="project-chip" data-project-toggle aria-haspopup="listbox" aria-expanded="false" aria-controls="project-menu">
+      <button type="button" class="project-chip" data-project-toggle aria-haspopup="listbox" aria-expanded="false" aria-controls="project-menu" aria-label="Switch project" title="Switch project">
         <span class="project-name">{{ current_project.name if current_project else 'Select project' }}</span>
       </button>
       <div class="project-menu" id="project-menu" data-project-menu role="listbox" aria-label="Switch project" hidden>
@@ -67,7 +67,7 @@
       <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %}>Files</a>
 
       <details class="more-menu" data-menu>
-        <summary class="more-trigger" aria-label="More pages">
+        <summary class="more-trigger" aria-label="More pages" title="More pages">
           More
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </summary>
@@ -107,12 +107,12 @@
       {{ icon('link') }}
       <span>Connect</span>
     </a>
-    <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %}>
+    <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %} aria-label="Files — upload and download artifacts" title="Files">
       {{ icon('file') }}
       <span>Files</span>
     </a>
     <details class="more-sheet" data-menu>
-      <summary class="more-trigger {% if secondary %}active{% endif %}" aria-label="More pages">
+      <summary class="more-trigger {% if secondary %}active{% endif %}" aria-label="More pages" title="More pages">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
         <span>More</span>
       </summary>

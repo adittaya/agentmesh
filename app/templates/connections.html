@@ -4,191 +4,250 @@
 {% block title %}Connected accounts · AgentMesh{% endblock %}
 
 {% block content %}
-<header class="page-head">
-  <div>
-    <p class="eyebrow">Workspace</p>
-    <h1>Connected accounts</h1>
-    <p class="page-subtitle">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are stored securely.</p>
-  </div>
-</header>
-
-<section class="card">
-  <div class="card-head"><div><h2>Google sign-in</h2><p>Used to connect Google Colab and Google Drive</p></div></div>
-  <div class="card-body">
-    <details class="panel">
-      <summary>Setup instructions</summary>
-      <div class="details-body">
-        <p class="hint">Create a Web application in Google Cloud, turn on the Colab API and Google Drive API, and add this address to your app:</p>
-        <div class="copy-field"><code>{{ oauth_config.redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ oauth_config.redirect_uri }}">Copy</button></div>
-        <p class="hint mt-2">Drive tools use the regular Drive API v3. Add the scopes <code>https://www.googleapis.com/auth/drive.readonly</code> and <code>https://www.googleapis.com/auth/drive.file</code> to the OAuth consent screen, then reconnect the account. The Drive MCP API and agent-enabled OAuth clients are not required.</p>
-      </div>
-    </details>
-
-    <form method="post" action="/dashboard/oauth/config" class="form mt-3">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="form-grid">
-        <div class="field">
-          <label for="client_id">Client ID</label>
-          <input id="client_id" name="client_id" class="input mono" value="{{ oauth_config.client_id }}" required>
-        </div>
-        <div class="field">
-          <label for="client_secret">Client secret</label>
-          <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}">
-        </div>
-        <div class="field">
-          <label for="redirect_uri">Redirect address</label>
-          <input id="redirect_uri" name="redirect_uri" class="input mono" value="{{ oauth_config.redirect_uri }}" required>
-        </div>
-        <div class="field">
-          <label for="scopes">Permissions</label>
-          <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
-        </div>
-      </div>
-      <p class="hint mt-1">These settings are per project. Use the same project where you registered this redirect URI and added test users. If you regenerate the client secret in Google, paste the new one here and save again — an old secret causes <code>invalid_client</code>.</p>
-      <p class="hint mt-1">Leave the secret as <code>***configured***</code> to keep the one you already saved.</p>
-      <button type="submit" class="btn btn-primary mt-2">Save Google settings</button>
-    </form>
-
-    <div class="list-actions mt-3">
-      {% if oauth_config.configured %}
-      <a href="/auth/google/start" class="btn btn-primary">Connect Google account</a>
-      {% else %}
-      <button type="button" class="btn btn-primary" disabled>Connect Google account</button>
-      <p class="hint mt-2">Save a Google client ID and client secret above to enable this button. Without them, the connection round-trip cannot succeed.</p>
-      {% endif %}
+<div class="connections-page">
+  <header class="page-head">
+    <div>
+      <p class="eyebrow">Workspace</p>
+      <h1>Connected accounts</h1>
+      <p class="page-subtitle">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are encrypted at rest and are never shown again.</p>
     </div>
-  </div>
-</section>
+  </header>
 
-<section class="card">
-  <div class="card-head"><div><h2>Google accounts</h2><p>{{ google_connections|length }} saved</p></div><div class="list-actions"><a class="btn btn-sm" href="/token-manager">{{ icon('key') }} Token Manager</a></div></div>
-  <div class="list">
-    {% for item in google_connections %}
-    <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
-        <div>
-          <strong>{{ item.label or item.account or 'Google account' }}</strong>
-          <code>{{ item.account or 'Waiting for Google' }}</code>
-          <div class="list-meta">
-            <span>{% if item.is_active %}In use{% else %}Saved{% endif %}</span>
-            {% if item.expires_at %}<span>expires {{ item.expires_at }}</span>{% endif %}
+  <section class="card" id="google-config">
+    <div class="card-head">
+      <div><h2>Google sign-in</h2><p>Used to connect Google Colab and Google Drive</p></div>
+      <span class="status-label {{ google_status.tone }}">{{ google_status.label }}</span>
+    </div>
+    <div class="card-body stack">
+      <div class="connections-intro">
+        {% if google_status.account %}<p class="status-line">{{ icon('check', 'icon icon-sm') }} <span>Connected as <strong>{{ google_status.account }}</strong></span></p>{% endif %}
+        <p class="hint">{{ google_status.detail }}</p>
+      </div>
+
+      <details class="panel">
+        <summary>Setup instructions <span class="muted">(expand to configure Google Cloud)</span></summary>
+        <div class="details-body stack">
+          <p class="hint">Create a Web application in Google Cloud, turn on the Colab API and Google Drive API, and add this address to your app:</p>
+          <div class="copy-field"><code>{{ oauth_config.redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ oauth_config.redirect_uri }}" data-copy-label="Redirect address copied.">Copy</button></div>
+          <p class="hint">Drive tools use the regular Drive API v3. Add the scopes <code>https://www.googleapis.com/auth/drive.readonly</code> and <code>https://www.googleapis.com/auth/drive.file</code> to the OAuth consent screen, then reconnect the account. The Drive MCP API and agent-enabled OAuth clients are not required.</p>
+        </div>
+      </details>
+
+      <div class="credential-list" aria-label="Saved Google configuration">
+        <div class="credential">
+          <div class="credential-head">
+            <span class="credential-label">Client ID</span>
+            {% if oauth_config.client_id %}<button type="button" class="btn btn-sm btn-ghost" data-copy="{{ oauth_config.client_id }}" data-copy-label="Client ID copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button>{% endif %}
           </div>
+          <code class="credential-value">{{ oauth_config.client_id or 'Not configured' }}</code>
+        </div>
+        <div class="credential">
+          <div class="credential-head">
+            <span class="credential-label">Client secret</span>
+            <span class="status-label {{ 'status-ok' if oauth_config.secret_configured else '' }}">{{ 'Saved' if oauth_config.secret_configured else 'Not set' }}</span>
+          </div>
+          <code class="credential-value credential-value--masked">{{ '••••••••••••' if oauth_config.secret_configured else 'No secret saved' }}</code>
+        </div>
+        <div class="credential">
+          <div class="credential-head">
+            <span class="credential-label">Redirect address</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-copy="{{ oauth_config.redirect_uri }}" data-copy-label="Redirect address copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button>
+          </div>
+          <code class="credential-value">{{ oauth_config.redirect_uri }}</code>
+        </div>
+        <div class="credential">
+          <div class="credential-head">
+            <span class="credential-label">Permissions</span>
+            {% if oauth_config.scopes %}<button type="button" class="btn btn-sm btn-ghost" data-copy="{{ oauth_config.scopes }}" data-copy-label="Permissions copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button>{% endif %}
+          </div>
+          {% if oauth_config.scopes %}
+          <div class="credential-tags">
+            {% for scope in oauth_config.scopes.split() %}<span class="badge">{{ scope }}</span>{% endfor %}
+          </div>
+          {% else %}
+          <code class="credential-value">No permissions saved</code>
+          {% endif %}
         </div>
       </div>
-      <div class="list-actions">
-        {% if not item.is_active %}
-        <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm">Use this</button>
-        </form>
-        {% endif %}
-        <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
-          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
-        </form>
-        <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this Google account' }}? Agents that use it will need another connected account.">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
-        </form>
-      </div>
-    </article>
-    {% else %}
-    <div class="empty">{{ icon('users') }}<strong>No Google accounts yet</strong><p>Connect one above to use Colab and Drive through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Connect Google</a></div>
-    {% endfor %}
-  </div>
-</section>
 
-<section class="card">
-  <div class="card-head"><div><h2>GitHub accounts</h2><p>{{ github_connections|length }} saved</p></div></div>
-  <div class="card-body">
-    <details class="panel" open>
-      <summary>Add a GitHub account</summary>
-      <div class="details-body">
-        <form method="post" action="/dashboard/connections/github" class="form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <div class="form-grid">
-            <div class="field"><label for="gh_label">Name</label><input id="gh_label" name="label" class="input" placeholder="My GitHub"></div>
-            <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required></div>
+      <details class="panel">
+        <summary>Edit Google configuration</summary>
+        <div class="details-body">
+          <form method="post" action="/dashboard/oauth/config" class="form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="form-grid">
+              <div class="field">
+                <label for="client_id">Client ID</label>
+                <input id="client_id" name="client_id" class="input mono" value="{{ oauth_config.client_id }}">
+              </div>
+              <div class="field">
+                <label for="client_secret">Client secret</label>
+                <input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="{{ '***configured***' if oauth_config.secret_configured else 'Paste client secret' }}" autocomplete="new-password">
+              </div>
+              <div class="field">
+                <label for="redirect_uri">Redirect address</label>
+                <input id="redirect_uri" name="redirect_uri" class="input mono" value="{{ oauth_config.redirect_uri }}">
+              </div>
+              <div class="field">
+                <label for="scopes">Permissions</label>
+                <input id="scopes" name="scopes" class="input mono" value="{{ oauth_config.scopes }}">
+              </div>
+            </div>
+            <p class="hint">These settings are per project. Use the same project where you registered this redirect URI and added test users. If you regenerate the client secret in Google, paste the new one here and save again — an old secret causes <code>invalid_client</code>.</p>
+            <p class="hint">Leave the secret as <code>***configured***</code> to keep the one you already saved.</p>
+            <button type="submit" class="btn btn-primary">{{ icon('check', 'icon icon-sm') }} Save Google settings</button>
+          </form>
+        </div>
+      </details>
+
+      <div class="list-actions">
+        {% if oauth_config.configured %}
+        <a href="/auth/google/start" class="btn btn-primary">{{ icon('link', 'icon icon-sm') }} Connect Google account</a>
+        {% else %}
+        <button type="button" class="btn btn-primary" disabled>Connect Google account</button>
+        <p class="hint">Save a Google client ID and client secret above to enable this button. Without them, the connection round-trip cannot succeed.</p>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Google accounts</h2><p>{{ google_connections|length }} saved</p></div><div class="list-actions"><a class="btn btn-sm" href="/token-manager">{{ icon('key') }} Token Manager</a></div></div>
+    <div class="list">
+      {% for item in google_connections %}
+      <article class="list-item">
+        <div class="list-main">
+          <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+          <div>
+            <strong>{{ item.label or item.account or 'Google account' }}</strong>
+            <code>{{ item.account or 'Waiting for Google' }}</code>
+            <div class="list-meta">
+              <span class="status-label {% if item.status in ['error', 'expired', 'disconnected'] %}status-bad{% elif item.is_active %}status-ok{% endif %}">{% if item.status in ['error', 'expired', 'disconnected'] %}Needs attention{% elif item.is_active %}In use{% else %}Saved{% endif %}</span>
+              {% if item.expires_at %}<span>expires {{ item.expires_at }}</span>{% endif %}
+            </div>
           </div>
-          <p class="hint mt-1">Only the permissions you choose for this token are available to your agents.</p>
-          <details class="panel mt-2">
-            <summary>Token permissions</summary>
+        </div>
+        <div class="list-actions">
+          {% if not item.is_active %}
+          <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm">Use this</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
+            <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
+          </form>
+          <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this Google account' }}? Agents that use it will need another connected account.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
+          </form>
+        </div>
+      </article>
+      {% else %}
+      <div class="empty">{{ icon('users') }}<strong>No Google accounts yet</strong><p>Connect one above to use Colab and Drive through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#google-config">Connect Google</a></div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="card" id="github-config">
+    <div class="card-head">
+      <div><h2>GitHub account</h2><p>Repository, release and package tools</p></div>
+      <span class="status-label {{ github_status.tone }}">{{ github_status.label }}</span>
+    </div>
+    <div class="card-body stack">
+      <div class="connections-intro">
+        {% if github_status.account %}<p class="status-line">{{ icon('check', 'icon icon-sm') }} <span>Connected as <strong>{{ github_status.account }}</strong></span></p>{% endif %}
+        <p class="hint">{{ github_status.detail }}</p>
+      </div>
+      <details class="panel" {% if not github_connections %}open{% endif %}>
+        <summary>Add a GitHub account</summary>
+        <div class="details-body">
+          <form method="post" action="/dashboard/connections/github" class="form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="form-grid">
+              <div class="field"><label for="gh_label">Name</label><input id="gh_label" name="label" class="input" placeholder="My GitHub"></div>
+              <div class="field"><label for="gh_token">Token</label><input id="gh_token" name="token" type="password" class="input mono" required autocomplete="off"></div>
+            </div>
+            <p class="hint">Only the permissions you choose for this token are available to your agents.</p>
+            <details class="panel mt-2">
+              <summary>Token permissions</summary>
+              <div class="details-body">
+                <p class="hint">Fine-grained tokens are best for repositories. Choose <code>Contents</code>, <code>Issues</code>, <code>Pull requests</code> and <code>Actions</code> as needed.</p>
+                <p class="hint">Packages need a classic token with <code>read:packages</code>. Add <code>delete:packages</code> to remove packages or <code>write:packages</code> to restore them.</p>
+                <p class="hint">Workflow edits need <code>workflow</code>. Organization tools need <code>read:org</code>. GitHub enforces these permissions; AgentMesh only exposes the tools you enable below.</p>
+              </div>
+            </details>
+            <button type="submit" class="btn btn-primary mt-2">{{ icon('check', 'icon icon-sm') }} Add GitHub account</button>
+          </form>
+        </div>
+      </details>
+    </div>
+    <div class="list">
+      {% for item in github_connections %}
+      <article class="list-item">
+        <div class="list-main">
+          <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
+          <div>
+            <strong>{{ item.label }}</strong>
+            <code>{{ item.account or 'Not verified yet' }}</code>
+            <div class="list-meta"><span class="status-label {% if item.status in ['error', 'expired', 'disconnected'] %}status-bad{% elif item.is_active %}status-ok{% endif %}">{% if item.status in ['error', 'expired', 'disconnected'] %}Needs attention{% elif item.is_active %}In use{% else %}Saved{% endif %}</span></div>
+          </div>
+        </div>
+        <div class="list-actions">
+          {% if not item.is_active %}
+          <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm">Use this</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
+            <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
+          </form>
+          <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this GitHub account' }}? Agents that use it will need another connected account.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
+          </form>
+        </div>
+      </article>
+      {% else %}
+      <div class="empty">{{ icon('branch') }}<strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#github-config">Add GitHub account</a></div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>Tool access</h2><p>Choose what your agents can do</p></div></div>
+    <form method="post" action="/dashboard/tools/permissions" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% for integration in integrations %}
+      <details class="panel" {% if loop.first %}open{% endif %}>
+        <summary>{{ integration.name }}</summary>
+        <div class="details-body">
+          {% for group in integration.tools|groupby('toolset') %}
+          <details class="panel" {% if loop.first %}open{% endif %}>
+            <summary>{{ group.grouper if group.grouper and group.grouper != 'None' else 'Tools' }}</summary>
             <div class="details-body">
-              <p class="hint">Fine-grained tokens are best for repositories. Choose <code>Contents</code>, <code>Issues</code>, <code>Pull requests</code> and <code>Actions</code> as needed.</p>
-              <p class="hint">Packages need a classic token with <code>read:packages</code>. Add <code>delete:packages</code> to remove packages or <code>write:packages</code> to restore them.</p>
-              <p class="hint">Workflow edits need <code>workflow</code>. Organization tools need <code>read:org</code>. GitHub enforces these permissions; AgentMesh only exposes the tools you enable below.</p>
+              {% for tool in group.list %}
+              <label class="check-row">
+                <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
+                <span><code>{{ tool.name }}</code><span class="quiet-note">{{ tool.description }}</span></span>
+              </label>
+              {% endfor %}
             </div>
           </details>
-          <button type="submit" class="btn btn-primary mt-2">Add GitHub account</button>
-        </form>
-      </div>
-    </details>
-  </div>
-  <div class="list">
-    {% for item in github_connections %}
-    <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot {% if item.is_active %}status-active{% elif item.is_enabled %}status-sleeping{% else %}status-error{% endif %}"></span>
-        <div>
-          <strong>{{ item.label }}</strong>
-          <code>{{ item.account or 'Not verified yet' }}</code>
-          <div class="list-meta"><span>{% if item.is_active %}In use{% else %}Saved{% endif %}</span></div>
+          {% else %}
+          <p class="hint">No tools available for this service yet.</p>
+          {% endfor %}
         </div>
-      </div>
-      <div class="list-actions">
-        {% if not item.is_active %}
-        <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm">Use this</button>
-        </form>
-        {% endif %}
-        <form method="post" action="/dashboard/connections/{{ item.id }}/toggle">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="enabled" value="{{ 'false' if item.is_enabled else 'true' }}">
-          <button type="submit" class="btn btn-sm btn-ghost">{{ 'Turn off' if item.is_enabled else 'Turn on' }}</button>
-        </form>
-        <form method="post" action="/dashboard/connections/{{ item.id }}/delete" data-confirm="Remove {{ item.label or item.account or 'this GitHub account' }}? Agents that use it will need another connected account.">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-sm btn-ghost">Remove</button>
-        </form>
-      </div>
-    </article>
-    {% else %}
-    <div class="empty">{{ icon('branch') }}<strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="/connections">Add GitHub account</a></div>
-    {% endfor %}
-  </div>
-</section>
-
-<section class="card">
-  <div class="card-head"><div><h2>Tool access</h2><p>Choose what your agents can do</p></div></div>
-  <form method="post" action="/dashboard/tools/permissions" class="card-body">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% for integration in integrations %}
-    <details class="panel" {% if loop.first %}open{% endif %}>
-      <summary>{{ integration.name }}</summary>
-      <div class="details-body">
-        {% for group in integration.tools|groupby('toolset') %}
-        <details class="panel" {% if loop.first %}open{% endif %}>
-          <summary>{{ group.grouper if group.grouper and group.grouper != 'None' else 'Tools' }}</summary>
-          <div class="details-body">
-            {% for tool in group.list %}
-            <label class="check-row">
-              <input type="checkbox" name="grant:{{ integration.key }}:{{ tool.name }}" value="on" {% if tool.enabled %}checked{% endif %}>
-              <span><code>{{ tool.name }}</code><span class="quiet-note">{{ tool.description }}</span></span>
-            </label>
-            {% endfor %}
-          </div>
-        </details>
-        {% else %}
-        <p class="hint">No tools available for this service yet.</p>
-        {% endfor %}
-      </div>
-    </details>
-    {% endfor %}
-    <button type="submit" class="btn btn-primary mt-3">Save tool access</button>
-    <p class="hint mt-2">Need to turn off a whole service? <a href="/integrations">Manage integrations →</a></p>
-  </form>
-</section>
+      </details>
+      {% endfor %}
+      <button type="submit" class="btn btn-primary mt-3">{{ icon('check', 'icon icon-sm') }} Save tool access</button>
+      <p class="hint mt-2">Need to turn off a whole service? <a href="/integrations">Manage integrations →</a></p>
+    </form>
+  </section>
+</div>
 {% endblock %}
