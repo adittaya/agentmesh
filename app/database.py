@@ -126,15 +126,33 @@ async def _ensure_schema_compat(connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
-        # AI model varieties: added after the initial ai_* tables shipped, so
-        # create_all (which never alters existing tables) cannot add it here.
-        "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
     ]
     for stmt in statements:
         try:
             await connection.exec_driver_sql(stmt)
         except Exception:
             # Column/table/constraint may already exist or backend may differ.
+            pass
+
+
+# Additive AI schema updates. These run in their own transactions (one per
+# statement) because the best-effort block above shares a single transaction on
+# Postgres, where the first already-applied ALTER aborts everything after it.
+_AI_SCHEMA_STATEMENTS = [
+    # ai_models.variants_json stores a model's named varieties. The ai_* tables
+    # shipped before this column existed, and create_all never alters existing
+    # tables, so it has to be added here.
+    "ALTER TABLE ai_models ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
+]
+
+
+async def _ensure_ai_schema() -> None:
+    for stmt in _AI_SCHEMA_STATEMENTS:
+        try:
+            async with engine.begin() as connection:
+                await connection.exec_driver_sql(stmt)
+        except Exception:
+            # Column already exists or backend differs; nothing to do.
             pass
 
 
@@ -171,3 +189,7 @@ async def init_db() -> None:
         except Exception:
             # Default project already exists.
             pass
+
+    # Additive AI migrations run after the main transaction so a Postgres
+    # rollback in the best-effort block above cannot prevent them.
+    await _ensure_ai_schema()
