@@ -316,8 +316,8 @@ npx wrangler@4 pages deploy cloudflare/pages \
   --project-name agentmesh --branch main
 ```
 
-Useful `make` targets: `test`, `lint`, `mcp-e2e`, `d1-export`, `d1-migrate`,
-`d1-migrations`, `demo`, `https`.
+Useful `make` targets: `test`, `node-test`, `lint`, `mcp-e2e`, `d1-export`,
+`d1-migrate`, `d1-migrations`, `https`.
 
 Verification to run after changes:
 
