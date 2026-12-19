@@ -1,0 +1,291 @@
+"""SQLAlchemy models for the AI management system.
+
+Every table is project-scoped, matching the rest of AgentMesh. JSON payloads
+are stored as ``Text`` (the project has no JSON column convention). Secrets
+are always Fernet ciphertext produced by ``app.security.encrypt_secret``; the
+plaintext key is never persisted.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base
+from app.models import DEFAULT_PROJECT_ID, new_uuid, utcnow
+
+
+class AIProviderConfig(Base):
+    """Per-project, administrator-editable settings for a built-in provider."""
+
+    __tablename__ = "ai_provider_configs"
+    __table_args__ = (
+        UniqueConstraint("project_id", "provider_key", name="uq_ai_provider_project_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Blank means "use the registry default". Admins can point a provider at a
+    # compatible gateway without changing code.
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    discovery_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIProviderCredential(Base):
+    """An encrypted API key belonging to exactly one AI provider."""
+
+    __tablename__ = "ai_provider_credentials"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "provider_key", "key_fingerprint", name="uq_ai_credential_fingerprint"
+        ),
+        Index("ix_ai_credential_rotation", "project_id", "provider_key", "enabled", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    key_fingerprint: Mapped[str] = mapped_column(String(16), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="healthy", index=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    success_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIModel(Base):
+    """One physically available model from one provider.
+
+    ``capabilities_json`` holds canonical capability keys such as
+    ``text.chat``; ``metadata_json`` keeps the raw provider metadata so the
+    classifier and the catalog can be re-evaluated later.
+    """
+
+    __tablename__ = "ai_models"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "provider_key", "provider_model_id", name="uq_ai_model_provider_id"
+        ),
+        Index("ix_ai_model_catalog", "project_id", "provider_key", "enabled"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    provider_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    capability_overrides_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    input_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)
+    output_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="discovered")
+    discovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class MCPInstance(Base):
+    """A provider-based or universal MCP instance exposed to agents."""
+
+    __tablename__ = "ai_mcp_instances"
+    __table_args__ = (UniqueConstraint("project_id", "slug", name="uq_ai_instance_project_slug"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    instance_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    # Set only for provider instances. This is the hard isolation boundary.
+    provider_key: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    # Universal instances list every provider they may route to.
+    provider_keys_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    routing_policy: Mapped[str] = mapped_column(String(30), nullable=False, default="priority")
+    round_robin_cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    health_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown")
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class MCPInstanceModel(Base):
+    """An enabled/assigned model implementation inside one MCP instance."""
+
+    __tablename__ = "ai_mcp_instance_models"
+    __table_args__ = (UniqueConstraint("instance_id", "model_id", name="uq_ai_instance_model"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    instance_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    model_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    alias: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    required_capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class UniversalAlias(Base):
+    """A stable logical model id, independent of physical provider model ids."""
+
+    __tablename__ = "ai_universal_aliases"
+    __table_args__ = (UniqueConstraint("project_id", "alias", name="uq_ai_universal_alias"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    alias: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class UniversalAliasImplementation(Base):
+    """A physical model implementation behind a universal alias.
+
+    An implementation can be disabled without deleting its mapping, and its
+    priority controls routing order.
+    """
+
+    __tablename__ = "ai_universal_implementations"
+    __table_args__ = (
+        UniqueConstraint("alias_id", "model_id", name="uq_ai_alias_implementation"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    alias_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("ai_universal_aliases.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    model_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    required_capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class AIUsageRecord(Base):
+    """One model execution attempt, for analytics, latency and health."""
+
+    __tablename__ = "ai_usage_records"
+    __table_args__ = (Index("ix_ai_usage_project_created", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    instance_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    requested_model: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    operation: Mapped[str] = mapped_column(String(30), nullable=False)
+    capability: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="success", index=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
+class AIErrorLog(Base):
+    """A deduplicated operational error record for health diagnostics."""
+
+    __tablename__ = "ai_error_logs"
+    __table_args__ = (Index("ix_ai_error_project_created", "project_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    instance_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="", index=True)
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    stage: Mapped[str] = mapped_column(String(30), nullable=False, default="execution")
+    code: Mapped[str] = mapped_column(String(80), nullable=False, default="unknown")
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    occurrences: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )

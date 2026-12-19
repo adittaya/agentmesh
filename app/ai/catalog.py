@@ -1,0 +1,945 @@
+"""Database access for AI providers, credentials, models and MCP instances.
+
+All queries are scoped with ``get_project_id(db)``. Secrets are encrypted on
+write and only decrypted inside the execution path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from typing import Any
+
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.capabilities import classify_capabilities, normalize_capabilities
+from app.ai.models import (
+    AIErrorLog,
+    AIModel,
+    AIProviderConfig,
+    AIProviderCredential,
+    AIUsageRecord,
+    MCPInstance,
+    MCPInstanceModel,
+    UniversalAlias,
+    UniversalAliasImplementation,
+)
+from app.ai.registry import PROVIDERS, get_provider, normalized_provider_key
+from app.models import new_uuid, utcnow
+from app.project_context import get_project_id
+from app.security import encrypt_secret
+
+logger = logging.getLogger(__name__)
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def loads(value: str | None, default: Any) -> Any:
+    if not value:
+        return default
+    try:
+        result = json.loads(value)
+        return result if isinstance(result, type(default)) else default
+    except ValueError:
+        return default
+
+
+def fingerprint(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+
+
+def public_credential(record: AIProviderCredential) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "provider_key": record.provider_key,
+        "label": record.label,
+        "key_hint": f"••••{record.key_fingerprint[-4:]}",
+        "priority": record.priority,
+        "enabled": bool(record.enabled),
+        "status": record.status,
+        "cooldown_until": record.cooldown_until.isoformat() if record.cooldown_until else None,
+        "consecutive_failures": record.consecutive_failures,
+        "success_count": record.success_count,
+        "failure_count": record.failure_count,
+        "last_used_at": record.last_used_at.isoformat() if record.last_used_at else None,
+        "last_error": record.last_error or "",
+    }
+
+
+def public_model(record: AIModel) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "provider_key": record.provider_key,
+        "model_id": record.provider_model_id,
+        "name": record.display_name or record.provider_model_id,
+        "capabilities": loads(record.capabilities_json, []),
+        "overrides": loads(record.capability_overrides_json, {}),
+        "context_window": record.context_window,
+        "input_cost_per_million": record.input_cost_per_million,
+        "output_cost_per_million": record.output_cost_per_million,
+        "enabled": bool(record.enabled),
+        "source": record.source,
+        "discovered_at": record.discovered_at.isoformat() if record.discovered_at else None,
+    }
+
+
+def public_instance(record: MCPInstance) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "slug": record.slug,
+        "name": record.name,
+        "description": record.description,
+        "type": record.instance_type,
+        "provider_key": record.provider_key,
+        "provider_keys": loads(record.provider_keys_json, []),
+        "enabled": bool(record.enabled),
+        "routing_policy": record.routing_policy,
+        "config": loads(record.config_json, {}),
+        "health_status": record.health_status,
+        "last_checked_at": record.last_checked_at.isoformat() if record.last_checked_at else None,
+        "path": f"/AI/{record.slug}/MCP",
+    }
+
+
+# ── Provider configuration ──────────────────────────────────────────────────
+
+
+async def list_provider_configs(db: AsyncSession) -> list[dict[str, Any]]:
+    rows = (
+        await db.scalars(
+            select(AIProviderConfig)
+            .where(AIProviderConfig.project_id == get_project_id(db))
+            .order_by(AIProviderConfig.provider_key)
+        )
+    ).all()
+    by_key = {row.provider_key: row for row in rows}
+    result: list[dict[str, Any]] = []
+    for spec in (PROVIDERS[key] for key in sorted(PROVIDERS)):
+        row = by_key.get(spec.key)
+        result.append(
+            {
+                "key": spec.key,
+                "name": spec.name,
+                "adapter": spec.adapter,
+                "operations": list(spec.operations),
+                "enabled": bool(row.enabled) if row else True,
+                "base_url": row.base_url if row else "",
+                "discovery_url": row.discovery_url if row else "",
+                "notes": row.notes if row else spec.notes,
+                "configured": row is not None,
+            }
+        )
+    return result
+
+
+async def get_provider_config(db: AsyncSession, provider_key: str) -> AIProviderConfig | None:
+    return await db.scalar(
+        select(AIProviderConfig).where(
+            AIProviderConfig.project_id == get_project_id(db),
+            AIProviderConfig.provider_key == normalized_provider_key(provider_key),
+        )
+    )
+
+
+async def effective_urls(db: AsyncSession, provider_key: str) -> tuple[str, str]:
+    spec = get_provider(provider_key)
+    if spec is None:
+        return "", ""
+    config = await get_provider_config(db, provider_key)
+    if config is None:
+        return spec.base_url, spec.models_path
+    return (
+        config.base_url.strip() or spec.base_url,
+        config.discovery_url.strip() or f"{(config.base_url.strip() or spec.base_url).rstrip('/')}{spec.models_path}",
+    )
+
+
+async def save_provider_config(
+    db: AsyncSession,
+    provider_key: str,
+    *,
+    enabled: bool,
+    base_url: str,
+    discovery_url: str,
+    notes: str,
+) -> AIProviderConfig:
+    key = normalized_provider_key(provider_key)
+    if get_provider(key) is None:
+        raise ValueError(f"Unknown provider: {provider_key}")
+    config = await get_provider_config(db, key)
+    if config is None:
+        config = AIProviderConfig(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            provider_key=key,
+        )
+        db.add(config)
+    config.enabled = bool(enabled)
+    config.base_url = base_url.strip()[:500]
+    config.discovery_url = discovery_url.strip()[:500]
+    config.notes = notes.strip()
+    await db.commit()
+    return config
+
+
+# ── Credentials ─────────────────────────────────────────────────────────────
+
+
+async def list_credentials(
+    db: AsyncSession, provider_key: str | None = None
+) -> list[AIProviderCredential]:
+    query = select(AIProviderCredential).where(
+        AIProviderCredential.project_id == get_project_id(db)
+    )
+    if provider_key:
+        query = query.where(AIProviderCredential.provider_key == normalized_provider_key(provider_key))
+    return list(
+        (
+            await db.scalars(
+                query.order_by(
+                    AIProviderCredential.provider_key,
+                    AIProviderCredential.priority,
+                    AIProviderCredential.created_at,
+                )
+            )
+        ).all()
+    )
+
+
+async def get_credential(db: AsyncSession, credential_id: str) -> AIProviderCredential | None:
+    return await db.scalar(
+        select(AIProviderCredential).where(
+            AIProviderCredential.id == credential_id,
+            AIProviderCredential.project_id == get_project_id(db),
+        )
+    )
+
+
+async def add_credential(
+    db: AsyncSession,
+    provider_key: str,
+    label: str,
+    api_key: str,
+    priority: int = 100,
+) -> AIProviderCredential:
+    key = normalized_provider_key(provider_key)
+    if get_provider(key) is None:
+        raise ValueError(f"Unknown provider: {provider_key}")
+    secret = str(api_key or "").strip()
+    if not secret:
+        raise ValueError("An API key is required.")
+    mark = fingerprint(secret)
+    existing = await db.scalar(
+        select(AIProviderCredential).where(
+            AIProviderCredential.project_id == get_project_id(db),
+            AIProviderCredential.provider_key == key,
+            AIProviderCredential.key_fingerprint == mark,
+        )
+    )
+    if existing is not None:
+        raise ValueError("This key is already stored for this provider.")
+    record = AIProviderCredential(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        provider_key=key,
+        label=(label or "API key").strip()[:120],
+        key_fingerprint=mark,
+        secret_encrypted=encrypt_secret(secret),
+        priority=int(priority),
+        created_at=utcnow(),
+    )
+    db.add(record)
+    await db.commit()
+    return record
+
+
+async def delete_credential(db: AsyncSession, credential_id: str) -> bool:
+    record = await get_credential(db, credential_id)
+    if record is None:
+        return False
+    await db.delete(record)
+    await db.commit()
+    return True
+
+
+async def set_credential_enabled(db: AsyncSession, credential_id: str, enabled: bool) -> bool:
+    record = await get_credential(db, credential_id)
+    if record is None:
+        return False
+    record.enabled = bool(enabled)
+    if enabled:
+        record.status = "healthy"
+        record.consecutive_failures = 0
+        record.cooldown_until = None
+        record.last_error = None
+    await db.commit()
+    return True
+
+
+# ── Model catalog ───────────────────────────────────────────────────────────
+
+
+async def list_models(
+    db: AsyncSession, provider_key: str | None = None, *, include_disabled: bool = True
+) -> list[AIModel]:
+    query = select(AIModel).where(AIModel.project_id == get_project_id(db))
+    if provider_key:
+        query = query.where(AIModel.provider_key == normalized_provider_key(provider_key))
+    if not include_disabled:
+        query = query.where(AIModel.enabled.is_(True))
+    return list((await db.scalars(query.order_by(AIModel.provider_key, AIModel.provider_model_id))).all())
+
+
+async def get_model(db: AsyncSession, model_id: str) -> AIModel | None:
+    return await db.scalar(
+        select(AIModel).where(AIModel.id == model_id, AIModel.project_id == get_project_id(db))
+    )
+
+
+async def upsert_discovered_models(
+    db: AsyncSession, provider_key: str, discovered: list[dict[str, Any]]
+) -> tuple[int, int]:
+    """Insert new models; refresh metadata on existing ones without disabling them."""
+
+    key = normalized_provider_key(provider_key)
+    existing = {
+        row.provider_model_id: row
+        for row in await list_models(db, key)
+    }
+    added = 0
+    updated = 0
+    for item in discovered:
+        model_id = str(item.get("provider_model_id") or "").strip()
+        if not model_id:
+            continue
+        row = existing.get(model_id)
+        if row is None:
+            row = AIModel(
+                id=new_uuid(),
+                project_id=get_project_id(db),
+                provider_key=key,
+                provider_model_id=model_id,
+                created_at=utcnow(),
+            )
+            db.add(row)
+            added += 1
+        else:
+            updated += 1
+        row.display_name = str(item.get("display_name") or model_id)[:255]
+        row.metadata_json = dumps(item.get("metadata") or {})
+        row.capabilities_json = dumps(normalize_capabilities(item.get("capabilities") or []))
+        row.context_window = item.get("context_window")
+        row.input_cost_per_million = item.get("input_cost_per_million")
+        row.output_cost_per_million = item.get("output_cost_per_million")
+        row.source = "discovered"
+        row.discovered_at = utcnow()
+    await db.commit()
+    return added, updated
+
+
+async def add_manual_model(
+    db: AsyncSession,
+    provider_key: str,
+    model_id: str,
+    display_name: str,
+    capabilities: list[str],
+    *,
+    context_window: int | None = None,
+) -> AIModel:
+    key = normalized_provider_key(provider_key)
+    if get_provider(key) is None:
+        raise ValueError(f"Unknown provider: {provider_key}")
+    model_id = str(model_id or "").strip()
+    if not model_id:
+        raise ValueError("A provider model id is required.")
+    row = await db.scalar(
+        select(AIModel).where(
+            AIModel.project_id == get_project_id(db),
+            AIModel.provider_key == key,
+            AIModel.provider_model_id == model_id,
+        )
+    )
+    if row is None:
+        row = AIModel(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            provider_key=key,
+            provider_model_id=model_id,
+            created_at=utcnow(),
+        )
+        db.add(row)
+    row.display_name = (display_name or model_id).strip()[:255]
+    row.capabilities_json = dumps(normalize_capabilities(capabilities))
+    row.context_window = context_window
+    row.source = "manual"
+    row.discovered_at = utcnow()
+    await db.commit()
+    return row
+
+
+async def set_model_enabled(db: AsyncSession, model_id: str, enabled: bool) -> bool:
+    row = await get_model(db, model_id)
+    if row is None:
+        return False
+    row.enabled = bool(enabled)
+    await db.commit()
+    return True
+
+
+async def set_model_capabilities(
+    db: AsyncSession,
+    model_id: str,
+    overrides: dict[str, bool],
+) -> bool:
+    row = await get_model(db, model_id)
+    if row is None:
+        return False
+    clean = {key: bool(value) for key, value in overrides.items() if isinstance(value, bool)}
+    row.capability_overrides_json = dumps(clean)
+    row.capabilities_json = dumps(
+        classify_capabilities(
+            row.provider_key,
+            loads(row.metadata_json, {}),
+            clean,
+        )
+    )
+    await db.commit()
+    return True
+
+
+# ── MCP instances ───────────────────────────────────────────────────────────
+
+
+async def list_instances(db: AsyncSession, instance_type: str | None = None) -> list[MCPInstance]:
+    query = select(MCPInstance).where(MCPInstance.project_id == get_project_id(db))
+    if instance_type:
+        query = query.where(MCPInstance.instance_type == instance_type)
+    return list((await db.scalars(query.order_by(MCPInstance.name))).all())
+
+
+async def get_instance(db: AsyncSession, instance_id: str) -> MCPInstance | None:
+    return await db.scalar(
+        select(MCPInstance).where(
+            MCPInstance.id == instance_id, MCPInstance.project_id == get_project_id(db)
+        )
+    )
+
+
+async def get_instance_by_slug(db: AsyncSession, slug: str) -> MCPInstance | None:
+    return await db.scalar(
+        select(MCPInstance).where(
+            MCPInstance.slug == slug.strip().lower(),
+            MCPInstance.project_id == get_project_id(db),
+        )
+    )
+
+
+def normalize_slug(value: str) -> str:
+    import re
+
+    slug = re.sub(r"[^a-z0-9-]+", "-", str(value or "").strip().lower()).strip("-")
+    return slug[:80]
+
+
+async def create_instance(
+    db: AsyncSession,
+    *,
+    name: str,
+    slug: str,
+    description: str,
+    instance_type: str,
+    provider_key: str | None,
+    provider_keys: list[str],
+    routing_policy: str,
+    config: dict[str, Any] | None = None,
+) -> MCPInstance:
+    if instance_type not in {"provider", "universal"}:
+        raise ValueError("MCP type must be 'provider' or 'universal'.")
+    normalized = normalize_slug(slug) or normalize_slug(name)
+    if not normalized:
+        raise ValueError("A unique identifier or name is required.")
+    if instance_type == "provider" and get_provider(provider_key) is None:
+        raise ValueError("Provider-based MCPs require a supported provider.")
+    if instance_type == "universal" and not provider_keys:
+        raise ValueError("Universal MCPs require at least one provider.")
+    if await get_instance_by_slug(db, normalized) is not None:
+        raise ValueError(f"An MCP instance with id '{normalized}' already exists.")
+    keys = [normalized_provider_key(key) for key in provider_keys]
+    keys = [key for key in dict.fromkeys(keys) if get_provider(key)]
+    if instance_type == "provider":
+        keys = [normalized_provider_key(str(provider_key))]
+    record = MCPInstance(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        slug=normalized,
+        name=name.strip()[:120] or normalized,
+        description=description.strip(),
+        instance_type=instance_type,
+        provider_key=keys[0] if instance_type == "provider" else None,
+        provider_keys_json=dumps(keys),
+        routing_policy=routing_policy,
+        config_json=dumps(config or {}),
+        created_at=utcnow(),
+    )
+    db.add(record)
+    await db.commit()
+    return record
+
+
+async def update_instance(
+    db: AsyncSession,
+    instance_id: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    enabled: bool | None = None,
+    routing_policy: str | None = None,
+    provider_keys: list[str] | None = None,
+    config: dict[str, Any] | None = None,
+) -> MCPInstance | None:
+    record = await get_instance(db, instance_id)
+    if record is None:
+        return None
+    if name is not None:
+        record.name = name.strip()[:120] or record.name
+    if description is not None:
+        record.description = description.strip()
+    if enabled is not None:
+        record.enabled = bool(enabled)
+    if routing_policy is not None:
+        record.routing_policy = routing_policy
+    if provider_keys is not None and record.instance_type == "universal":
+        keys = [normalized_provider_key(key) for key in provider_keys]
+        keys = [key for key in dict.fromkeys(keys) if get_provider(key)]
+        if not keys:
+            raise ValueError("Universal MCPs require at least one provider.")
+        record.provider_keys_json = dumps(keys)
+    if config is not None:
+        record.config_json = dumps(config)
+    await db.commit()
+    return record
+
+
+async def delete_instance(db: AsyncSession, instance_id: str) -> bool:
+    record = await get_instance(db, instance_id)
+    if record is None:
+        return False
+    await db.execute(delete(MCPInstanceModel).where(MCPInstanceModel.instance_id == record.id))
+    await db.delete(record)
+    await db.commit()
+    return True
+
+
+# ── Instance model assignments ──────────────────────────────────────────────
+
+
+async def list_instance_models(db: AsyncSession, instance_id: str) -> list[dict[str, Any]]:
+    rows = (
+        await db.scalars(
+            select(MCPInstanceModel)
+            .where(
+                MCPInstanceModel.project_id == get_project_id(db),
+                MCPInstanceModel.instance_id == instance_id,
+            )
+            .order_by(MCPInstanceModel.priority)
+        )
+    ).all()
+    models: dict[str, AIModel] = {row.id: row for row in await list_models(db)}
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        model = models.get(row.model_id)
+        result.append(
+            {
+                "id": row.id,
+                "instance_id": row.instance_id,
+                "model_id": row.model_id,
+                "enabled": bool(row.enabled),
+                "priority": row.priority,
+                "alias": row.alias,
+                "required_capabilities": loads(row.required_capabilities_json, []),
+                "provider_key": model.provider_key if model else "",
+                "model": public_model(model) if model else None,
+            }
+        )
+    return result
+
+
+async def assign_model(
+    db: AsyncSession,
+    instance_id: str,
+    model_id: str,
+    *,
+    priority: int = 100,
+    alias: str = "",
+    required_capabilities: list[str] | None = None,
+) -> MCPInstanceModel:
+    instance = await get_instance(db, instance_id)
+    model = await get_model(db, model_id)
+    if instance is None or model is None:
+        raise ValueError("Instance or model not found.")
+    if instance.instance_type == "provider" and model.provider_key != instance.provider_key:
+        raise ValueError("A provider-based MCP can only use models from its own provider.")
+    if instance.instance_type == "universal" and model.provider_key not in loads(
+        instance.provider_keys_json, []
+    ):
+        raise ValueError("Model provider is not enabled for this universal MCP.")
+    existing = await db.scalar(
+        select(MCPInstanceModel).where(
+            MCPInstanceModel.instance_id == instance_id,
+            MCPInstanceModel.model_id == model_id,
+        )
+    )
+    row = existing or MCPInstanceModel(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        instance_id=instance_id,
+        model_id=model_id,
+        created_at=utcnow(),
+    )
+    if existing is None:
+        db.add(row)
+    row.enabled = True
+    row.priority = int(priority)
+    row.alias = (alias or "").strip()[:120]
+    row.required_capabilities = dumps(normalize_capabilities(required_capabilities or []))
+    await db.commit()
+    return row
+
+
+async def set_instance_model_enabled(db: AsyncSession, assignment_id: str, enabled: bool) -> bool:
+    row = await db.scalar(
+        select(MCPInstanceModel).where(
+            MCPInstanceModel.id == assignment_id,
+            MCPInstanceModel.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    row.enabled = bool(enabled)
+    await db.commit()
+    return True
+
+
+async def remove_instance_model(db: AsyncSession, assignment_id: str) -> bool:
+    row = await db.scalar(
+        select(MCPInstanceModel).where(
+            MCPInstanceModel.id == assignment_id,
+            MCPInstanceModel.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.commit()
+    return True
+
+
+# ── Universal aliases ───────────────────────────────────────────────────────
+
+
+async def list_aliases(db: AsyncSession) -> list[dict[str, Any]]:
+    aliases = (
+        await db.scalars(
+            select(UniversalAlias)
+            .where(UniversalAlias.project_id == get_project_id(db))
+            .order_by(UniversalAlias.alias)
+        )
+    ).all()
+    implementations = (
+        await db.scalars(
+            select(UniversalAliasImplementation).where(
+                UniversalAliasImplementation.project_id == get_project_id(db)
+            )
+        )
+    ).all()
+    models: dict[str, AIModel] = {row.id: row for row in await list_models(db)}
+    by_alias: dict[str, list[dict[str, Any]]] = {}
+    for impl in implementations:
+        model = models.get(impl.model_id)
+        by_alias.setdefault(impl.alias_id, []).append(
+            {
+                "id": impl.id,
+                "model_id": impl.model_id,
+                "provider_key": model.provider_key if model else "",
+                "label": model.display_name if model else impl.model_id,
+                "enabled": bool(impl.enabled),
+                "priority": impl.priority,
+                "required_capabilities": loads(impl.required_capabilities_json, []),
+                "note": impl.note,
+            }
+        )
+    return [
+        {
+            "id": alias.id,
+            "alias": alias.alias,
+            "description": alias.description,
+            "implementations": sorted(
+                by_alias.get(alias.id, []), key=lambda item: item["priority"]
+            ),
+        }
+        for alias in aliases
+    ]
+
+
+async def create_alias(db: AsyncSession, alias: str, description: str = "") -> UniversalAlias:
+    value = str(alias or "").strip().lower()
+    if not value or len(value) > 120:
+        raise ValueError("A logical model id (1-120 characters) is required.")
+    if await db.scalar(
+        select(UniversalAlias).where(
+            UniversalAlias.project_id == get_project_id(db), UniversalAlias.alias == value
+        )
+    ):
+        raise ValueError(f"Logical model '{value}' already exists.")
+    row = UniversalAlias(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        alias=value,
+        description=description.strip(),
+        created_at=utcnow(),
+    )
+    db.add(row)
+    await db.commit()
+    return row
+
+
+async def delete_alias(db: AsyncSession, alias_id: str) -> bool:
+    row = await db.scalar(
+        select(UniversalAlias).where(
+            UniversalAlias.id == alias_id, UniversalAlias.project_id == get_project_id(db)
+        )
+    )
+    if row is None:
+        return False
+    await db.execute(
+        delete(UniversalAliasImplementation).where(UniversalAliasImplementation.alias_id == row.id)
+    )
+    await db.delete(row)
+    await db.commit()
+    return True
+
+
+async def add_implementation(
+    db: AsyncSession,
+    alias_id: str,
+    model_id: str,
+    *,
+    priority: int = 100,
+    required_capabilities: list[str] | None = None,
+    note: str = "",
+) -> UniversalAliasImplementation:
+    alias = await db.scalar(
+        select(UniversalAlias).where(
+            UniversalAlias.id == alias_id, UniversalAlias.project_id == get_project_id(db)
+        )
+    )
+    model = await get_model(db, model_id)
+    if alias is None or model is None:
+        raise ValueError("Alias or model not found.")
+    existing = await db.scalar(
+        select(UniversalAliasImplementation).where(
+            UniversalAliasImplementation.alias_id == alias_id,
+            UniversalAliasImplementation.model_id == model_id,
+        )
+    )
+    row = existing or UniversalAliasImplementation(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        alias_id=alias_id,
+        model_id=model_id,
+        created_at=utcnow(),
+    )
+    if existing is None:
+        db.add(row)
+    row.enabled = True
+    row.priority = int(priority)
+    row.required_capabilities_json = dumps(normalize_capabilities(required_capabilities or []))
+    row.note = note.strip()
+    await db.commit()
+    return row
+
+
+async def set_implementation_enabled(db: AsyncSession, implementation_id: str, enabled: bool) -> bool:
+    row = await db.scalar(
+        select(UniversalAliasImplementation).where(
+            UniversalAliasImplementation.id == implementation_id,
+            UniversalAliasImplementation.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    row.enabled = bool(enabled)
+    await db.commit()
+    return True
+
+
+async def delete_implementation(db: AsyncSession, implementation_id: str) -> bool:
+    row = await db.scalar(
+        select(UniversalAliasImplementation).where(
+            UniversalAliasImplementation.id == implementation_id,
+            UniversalAliasImplementation.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.commit()
+    return True
+
+
+# ── Usage and errors ────────────────────────────────────────────────────────
+
+
+async def record_usage(
+    db: AsyncSession,
+    *,
+    instance_id: str | None,
+    provider_key: str,
+    credential_id: str | None,
+    model_id: str | None,
+    requested_model: str,
+    operation: str,
+    capability: str,
+    status: str,
+    latency_ms: int | None,
+    error_code: str | None = None,
+) -> None:
+    db.add(
+        AIUsageRecord(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            instance_id=instance_id,
+            provider_key=provider_key,
+            credential_id=credential_id,
+            model_id=model_id,
+            requested_model=requested_model[:120],
+            operation=operation,
+            capability=capability,
+            status=status,
+            latency_ms=latency_ms,
+            error_code=error_code,
+            created_at=utcnow(),
+        )
+    )
+    await db.commit()
+
+
+async def record_error(
+    db: AsyncSession,
+    *,
+    instance_id: str | None,
+    provider_key: str,
+    credential_id: str | None,
+    model_id: str | None,
+    stage: str,
+    code: str,
+    message: str,
+    status_code: int | None = None,
+) -> None:
+    recent = await db.scalar(
+        select(AIErrorLog).where(
+            AIErrorLog.project_id == get_project_id(db),
+            AIErrorLog.provider_key == provider_key,
+            AIErrorLog.stage == stage,
+            AIErrorLog.code == code,
+            AIErrorLog.message == message[:500],
+        ).order_by(AIErrorLog.created_at.desc())
+    )
+    if recent is not None:
+        recent.occurrences += 1
+        recent.updated_at = utcnow()
+    else:
+        db.add(
+            AIErrorLog(
+                id=new_uuid(),
+                project_id=get_project_id(db),
+                instance_id=instance_id,
+                provider_key=provider_key,
+                credential_id=credential_id,
+                model_id=model_id,
+                stage=stage,
+                code=code,
+                message=message[:500],
+                status_code=status_code,
+                created_at=utcnow(),
+            )
+        )
+    await db.commit()
+
+
+async def recent_usage(db: AsyncSession, limit: int = 100) -> list[dict[str, Any]]:
+    rows = (
+        await db.scalars(
+            select(AIUsageRecord)
+            .where(AIUsageRecord.project_id == get_project_id(db))
+            .order_by(AIUsageRecord.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "instance_id": row.instance_id,
+            "provider_key": row.provider_key,
+            "requested_model": row.requested_model,
+            "model_id": row.model_id,
+            "operation": row.operation,
+            "capability": row.capability,
+            "status": row.status,
+            "latency_ms": row.latency_ms,
+            "error_code": row.error_code or "",
+            "created_at": row.created_at.isoformat() if row.created_at else "",
+        }
+        for row in rows
+    ]
+
+
+async def recent_errors(db: AsyncSession, limit: int = 100) -> list[dict[str, Any]]:
+    rows = (
+        await db.scalars(
+            select(AIErrorLog)
+            .where(AIErrorLog.project_id == get_project_id(db))
+            .order_by(AIErrorLog.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "instance_id": row.instance_id,
+            "provider_key": row.provider_key,
+            "stage": row.stage,
+            "code": row.code,
+            "message": row.message,
+            "status_code": row.status_code,
+            "occurrences": row.occurrences,
+            "created_at": row.created_at.isoformat() if row.created_at else "",
+        }
+        for row in rows
+    ]
+
+
+async def usage_summary(db: AsyncSession) -> dict[str, Any]:
+    rows = (
+        await db.scalars(
+            select(AIUsageRecord).where(AIUsageRecord.project_id == get_project_id(db))
+        )
+    ).all()
+    latencies = [row.latency_ms for row in rows if row.latency_ms is not None]
+    providers: dict[str, int] = {}
+    operations: dict[str, int] = {}
+    for row in rows:
+        providers[row.provider_key] = providers.get(row.provider_key, 0) + 1
+        operations[row.operation] = operations.get(row.operation, 0) + 1
+    return {
+        "total": len(rows),
+        "success": sum(1 for row in rows if row.status == "success"),
+        "failed": sum(1 for row in rows if row.status == "error"),
+        "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else 0,
+        "by_provider": providers,
+        "by_operation": operations,
+    }

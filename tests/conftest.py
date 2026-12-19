@@ -31,6 +31,17 @@ os.environ.update(
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import delete, select  # noqa: E402
 
+from app.ai.models import (  # noqa: E402
+    AIErrorLog,
+    AIModel,
+    AIProviderConfig,
+    AIProviderCredential,
+    AIUsageRecord,
+    MCPInstance,
+    MCPInstanceModel,
+    UniversalAlias,
+    UniversalAliasImplementation,
+)
 from app.database import AsyncSessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import (  # noqa: E402
@@ -137,6 +148,16 @@ class FakeBridge:
 
 async def _truncate() -> None:
     async with AsyncSessionLocal() as db:
+        # AI tables first: implementation/assignment children before parents.
+        await db.execute(delete(UniversalAliasImplementation))
+        await db.execute(delete(MCPInstanceModel))
+        await db.execute(delete(UniversalAlias))
+        await db.execute(delete(MCPInstance))
+        await db.execute(delete(AIModel))
+        await db.execute(delete(AIProviderCredential))
+        await db.execute(delete(AIProviderConfig))
+        await db.execute(delete(AIUsageRecord))
+        await db.execute(delete(AIErrorLog))
         await db.execute(delete(TaskRun))
         await db.execute(delete(PackagePlan))
         await db.execute(delete(AgentFile))

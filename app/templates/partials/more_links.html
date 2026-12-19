@@ -23,6 +23,12 @@
   ('/mcp', 'MCP connections', 'Agent links and tools', 'mcp', 'link'),
   ('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key')
 ] %}
+{% set ai_links = [
+  ('/ai', 'AI Infrastructure', 'Providers, keys and universal MCPs', 'ai', 'sparkles'),
+  ('/ai/instances', 'AI MCP Instances', 'Provider and universal routes', 'ai', 'server'),
+  ('/ai/credentials', 'AI Credentials', 'Encrypted provider keys', 'ai', 'key'),
+  ('/ai/catalog', 'Model Catalog', 'Live provider discoveries', 'ai', 'database')
+] %}
 {% set settings_links = [
   ('/security', 'Security', 'Revoke and review access', 'security', 'shield'),
   ('/account', 'Account', 'Profile and password', 'account', 'settings')
@@ -44,6 +50,16 @@
     <span class="more-section-note">{{ agent_links|length }} destinations</span>
   </div>
   {% for item in agent_links %}
+  {{ nav_item(*item) }}
+  {% endfor %}
+</section>
+
+<section class="more-section">
+  <div class="more-section-head">
+    <h3>AI</h3>
+    <span class="more-section-note">{{ ai_links|length }} destinations</span>
+  </div>
+  {% for item in ai_links %}
   {{ nav_item(*item) }}
   {% endfor %}
 </section>

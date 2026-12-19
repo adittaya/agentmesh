@@ -24,6 +24,8 @@ from app.middleware import SimpleRateLimitMiddleware, TrustedProxyHeadersMiddlew
 from app.routers import (
     accounts,
     agent_files,
+    ai_admin,
+    ai_mcp,
     api,
     colab,
     connections,
@@ -156,10 +158,14 @@ app.include_router(dashboard.router)
 app.include_router(integrations.dashboard_router)
 app.include_router(ui_actions.router)
 app.include_router(workspace_pages.router)
+app.include_router(ai_admin.dashboard_router)
+app.include_router(ai_admin.api_router)
+app.include_router(ai_mcp.router)
 
 # Project-prefixed copies of the machine-facing APIs. They share handlers with
 # the unprefixed routes; get_db() scopes each request from the path parameter.
 for _project_api_router in (
+    ai_admin.api_router,
     api.router,
     orchestrate.router,
     agent_files.router,

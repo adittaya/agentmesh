@@ -143,7 +143,10 @@ async def init_db() -> None:
     """
 
     # Import models so all metadata is registered before create_all.
-    from app import models  # noqa: F401
+    from app import (
+        ai,  # noqa: F401
+        models,  # noqa: F401
+    )
 
     settings.ensure_directories()
     async with engine.begin() as connection:

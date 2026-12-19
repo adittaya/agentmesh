@@ -1,0 +1,130 @@
+"""Static, auditable registry of supported AI providers.
+
+The registry describes *endpoints and protocol families*, not model names.
+Model identities and capabilities come from live provider discovery, provider
+metadata and administrator overrides (see ``capabilities.py``). Keeping this
+data explicit is what makes provider isolation testable: a provider instance
+can only ever resolve credentials and endpoints for its own registry entry.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    key: str
+    name: str
+    adapter: str
+    base_url: str
+    models_path: str
+    operations: tuple[str, ...]
+    default_capabilities: tuple[str, ...]
+    auth_header: str = "Authorization"
+    auth_scheme: str = "Bearer"
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    streaming: bool = True
+    notes: str = ""
+
+
+PROVIDERS: dict[str, ProviderSpec] = {
+    "openrouter": ProviderSpec(
+        key="openrouter",
+        name="OpenRouter",
+        adapter="openai_compatible",
+        base_url="https://openrouter.ai/api/v1",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="Model capabilities are read from OpenRouter's rich /models metadata.",
+    ),
+    "openai": ProviderSpec(
+        key="openai",
+        name="OpenAI",
+        adapter="openai_compatible",
+        base_url="https://api.openai.com/v1",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "image", "speech", "transcribe", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="Images, speech and transcription use the native OpenAI endpoints.",
+    ),
+    "gemini": ProviderSpec(
+        key="gemini",
+        name="Google Gemini",
+        adapter="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "vision", "audio_understanding", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        auth_header="x-goog-api-key",
+        auth_scheme="",
+        notes="The API key is sent with x-goog-api-key; model discovery uses /models.",
+    ),
+    "groq": ProviderSpec(
+        key="groq",
+        name="Groq",
+        adapter="openai_compatible",
+        base_url="https://api.groq.com/openai/v1",
+        models_path="/models",
+        operations=("chat", "complete", "transcribe", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="Fast OpenAI-compatible inference with a native transcription endpoint.",
+    ),
+    "anthropic": ProviderSpec(
+        key="anthropic",
+        name="Anthropic",
+        adapter="anthropic",
+        base_url="https://api.anthropic.com/v1",
+        models_path="/models",
+        operations=("chat", "complete", "vision", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        extra_headers={"anthropic-version": "2023-06-01"},
+        notes="Uses /v1/messages and the anthropic-version header.",
+    ),
+    "deepseek": ProviderSpec(
+        key="deepseek",
+        name="DeepSeek",
+        adapter="openai_compatible",
+        base_url="https://api.deepseek.com",
+        models_path="/models",
+        operations=("chat", "complete", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+    ),
+    "xai": ProviderSpec(
+        key="xai",
+        name="xAI Grok",
+        adapter="openai_compatible",
+        base_url="https://api.x.ai/v1",
+        models_path="/models",
+        operations=("chat", "complete", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+    ),
+}
+
+
+def get_provider(key: str) -> ProviderSpec | None:
+    return PROVIDERS.get(str(key or "").strip().lower())
+
+
+def require_provider(key: str) -> ProviderSpec:
+    spec = get_provider(key)
+    if spec is None:
+        raise KeyError(f"Unknown AI provider: {key}")
+    return spec
+
+
+def provider_options() -> list[dict[str, str]]:
+    return [
+        {
+            "key": spec.key,
+            "name": spec.name,
+            "adapter": spec.adapter,
+            "operations": ", ".join(spec.operations),
+        }
+        for spec in PROVIDERS.values()
+    ]
+
+
+def normalized_provider_key(value: str | None) -> str:
+    return str(value or "").strip().lower()

@@ -1,0 +1,553 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}AI Infrastructure · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a>{{ icon('chevron-right', 'icon icon-xs') }}<span>AI Infrastructure</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head ai-head">
+  <div>
+    <p class="eyebrow">AI infrastructure</p>
+    <h1>Models, keys and MCP routes</h1>
+    <p class="page-subtitle">Provider-isolated and universal MCP endpoints backed by real provider discovery, encrypted credentials and metadata-driven routing. No built-in model catalogue, no demo data.</p>
+    <p class="status-summary">
+      <span class="status-label status-ok">{{ instances|length }} MCP instance{{ '' if instances|length == 1 else 's' }}</span>
+      <span class="status-label">{{ providers|length }} providers</span>
+      <span class="status-label">{{ models|length }} models</span>
+      <span class="status-label">{{ credentials|length }} encrypted keys</span>
+    </p>
+  </div>
+  <div class="action-row">
+    <a class="btn" href="/ai/instances">{{ icon('server') }} Manage MCPs</a>
+    <a class="btn btn-primary" href="/ai/credentials">{{ icon('key') }} Add a key</a>
+  </div>
+</header>
+
+<nav class="ai-tabs" aria-label="AI sections">
+  {% for item in sections %}
+  <a href="{{ item.path }}" class="ai-tab {% if section == item.key or (section == 'instance-detail' and item.key in ['instances', 'provider-instances', 'universal-instances']) %}active{% endif %}" {% if section == item.key %}aria-current="page"{% endif %}>
+    {{ item.label }}
+  </a>
+  {% endfor %}
+</nav>
+
+{# ── AI Overview ───────────────────────────────────────────────────────── #}
+{% if section == 'overview' %}
+<section class="card" aria-labelledby="ai-overview-title">
+  <div class="card-head"><div><h2 id="ai-overview-title">Infrastructure at a glance</h2><p class="hint">Everything below is read from this project's database.</p></div><span class="tier-label">Live</span></div>
+  <div class="card-body">
+    <div class="metric-grid">
+      <div class="metric-card"><span class="metric-label">Requests</span><strong class="metric-value">{{ summary.total }}</strong><span class="hint">{{ summary.success }} succeeded · {{ summary.failed }} failed</span></div>
+      <div class="metric-card"><span class="metric-label">Avg latency</span><strong class="metric-value">{{ summary.avg_latency_ms }}<small> ms</small></strong><span class="hint">Across logged attempts</span></div>
+      <div class="metric-card"><span class="metric-label">Healthy keys</span><strong class="metric-value">{{ credentials|selectattr('status', 'equalto', 'healthy')|list|length }}</strong><span class="hint">of {{ credentials|length }} stored</span></div>
+      <div class="metric-card"><span class="metric-label">Enabled models</span><strong class="metric-value">{{ models|selectattr('enabled')|list|length }}</strong><span class="hint">of {{ models|length }} discovered/manual</span></div>
+    </div>
+    <div class="grid-2 ai-overview-grid">
+      <div class="item-card">
+        <div class="item-card-head"><h3>Getting started</h3>{{ icon('rocket') }}</div>
+        <ol class="ai-steps">
+          <li>Store an encrypted key for a provider under <a href="/ai/credentials">API Credentials</a>.</li>
+          <li>Press <strong>Validate</strong> in <a href="/ai/health">Health Monitoring</a> to verify it against the real API.</li>
+          <li>Run <strong>Discover</strong> in <a href="/ai/providers">AI Providers</a> to populate the <a href="/ai/catalog">Model Catalog</a> from live metadata.</li>
+          <li>Create a <a href="/ai/instances">provider-based or universal MCP instance</a> and assign models to it.</li>
+          <li>Point your agent at <code>{{ mcp_base }}/AI/{slug}/MCP</code> — no AgentMesh bearer token required.</li>
+        </ol>
+      </div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>MCP instances</h3>{{ icon('server') }}</div>
+        {% for item in instances %}
+        <div class="list-item ai-compact-row">
+          <div class="list-main--grow">
+            <strong>{{ item.name }}</strong>
+            <p class="hint mono">{{ item.path }}</p>
+          </div>
+          <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Provider' if item.type == 'provider' else 'Universal' }}</span>
+          <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Open</a>
+        </div>
+        {% else %}
+        <div class="empty">{{ icon('server', 'icon') }}<strong>No MCP instances yet</strong><p>Create one to expose models to agents.</p><a class="btn btn-sm btn-primary" href="/ai/instances">Create instance</a></div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{# ── MCP Instances ─────────────────────────────────────────────────────── #}
+{% if section in ['instances', 'provider-instances', 'universal-instances', 'instance-detail'] %}
+<section class="card" aria-labelledby="ai-instance-create-title">
+  <div class="card-head"><div><h2 id="ai-instance-create-title">Create an MCP instance</h2><p class="hint">A provider instance is locked to one provider. A universal instance may route across the providers you select.</p></div><span class="tier-label">New</span></div>
+  <div class="card-body">
+    <form method="post" action="/ai/instances" class="stack ai-instance-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-instance-name">Name</label><input class="input" id="ai-instance-name" name="name" required maxlength="120" placeholder="Support chat (OpenRouter)"></div>
+        <div class="field"><label for="ai-instance-slug">Unique id</label><input class="input" id="ai-instance-slug" name="slug" maxlength="80" placeholder="support-chat"><span class="hint">Used in the public route: /AI/&lt;id&gt;/MCP</span></div>
+        <div class="field"><label for="ai-instance-type">Type</label><select class="input" id="ai-instance-type" name="instance_type"><option value="provider">Provider-based</option><option value="universal">Universal (multi-provider)</option></select></div>
+        <div class="field"><label for="ai-instance-policy">Routing policy</label><select class="input" id="ai-instance-policy" name="routing_policy">{% for policy in routing_policies %}<option value="{{ policy }}">{{ policy }}</option>{% endfor %}</select></div>
+        <div class="field" data-ai-provider-only><label for="ai-instance-provider">Provider</label><select class="input" id="ai-instance-provider" name="provider_key"><option value="">— select —</option>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
+        <div class="field" data-ai-universal-only hidden><label>Providers this MCP may use</label><div class="check-row ai-provider-checks">{% for spec in provider_options %}<label class="check"><input type="checkbox" name="provider_keys" value="{{ spec.key }}"> {{ spec.name }}</label>{% endfor %}</div></div>
+        <div class="field full"><label for="ai-instance-description">Description</label><textarea class="input" id="ai-instance-description" name="description" rows="2" placeholder="What this MCP is for"></textarea></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create MCP instance</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" data-search-scope aria-labelledby="ai-instance-list-title">
+  <div class="card-head"><div><h2 id="ai-instance-list-title">Managed MCP endpoints</h2><p class="hint">Copy a route into your agent config. Enabled instances serve tools derived from their enabled models.</p></div></div>
+  <div class="toolbar">
+    <label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search instances…"></label>
+    <div class="filters">
+      <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" class="filter-chip" data-filter="provider" aria-pressed="false">Provider</button>
+      <button type="button" class="filter-chip" data-filter="universal" aria-pressed="false">Universal</button>
+      <button type="button" class="filter-chip" data-filter="enabled" aria-pressed="false">Enabled</button>
+    </div>
+  </div>
+  <div class="list">
+    {% for item in instances %}
+    {% if (section != 'provider-instances' or item.type == 'provider') and (section != 'universal-instances' or item.type == 'universal') %}
+    <article class="list-item" data-search-row data-category="{{ item.type }}{% if item.enabled %} enabled{% endif %}" data-search-text="{{ item.name }} {{ item.slug }} {{ item.provider_key }} {{ item.provider_keys|join(' ') }}">
+      <div class="list-main--grow">
+        <strong>{{ item.name }}</strong>
+        <p class="hint">{{ item.description or 'No description' }}</p>
+        <div class="list-meta">
+          <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ item.type|capitalize }}</span>
+          <span class="badge">{{ item.routing_policy }}</span>
+          {% if item.type == 'provider' %}<span class="badge">{{ item.provider_key }}</span>{% else %}<span class="badge">{{ item.provider_keys|join(', ') or 'no providers' }}</span>{% endif %}
+          <span class="status-label status-{{ 'ok' if item.health_status == 'healthy' else 'warn' }}">{{ item.health_status }}</span>
+        </div>
+      </div>
+      <div class="list-actions ai-list-actions">
+        <div class="copy-field"><code>{{ mcp_base }}{{ item.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ item.path }}" data-copy-label="Copied">{{ icon('copy') }} Copy</button></div>
+        <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">{{ icon('edit') }} Edit</a>
+      </div>
+    </article>
+    {% endif %}
+    {% endfor %}
+  </div>
+  <p class="search-empty" data-search-empty hidden>No instances match your search or filter.</p>
+  {% if not instances %}<div class="empty">{{ icon('server', 'icon') }}<strong>No MCP instances yet</strong><p>Create one above to expose real models to agents.</p></div>{% endif %}
+</section>
+
+{% if section == 'instance-detail' and instance %}
+<section class="card" aria-labelledby="ai-instance-detail-title">
+  <div class="card-head"><div><h2 id="ai-instance-detail-title">{{ instance.name }}</h2><p class="hint mono">{{ instance.path }}</p></div><span class="badge badge-{{ 'active' if instance.enabled else 'expired' }}">{{ 'Enabled' if instance.enabled else 'Disabled' }}</span></div>
+  <div class="card-body">
+    <div class="copy-field ai-detail-copy"><code>{{ mcp_base }}{{ instance.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ instance.path }}" data-copy-label="Copied">{{ icon('copy') }} Copy MCP URL</button></div>
+    <form method="post" action="/ai/instances/{{ instance.id }}/update" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-edit-name">Name</label><input class="input" id="ai-edit-name" name="name" value="{{ instance.name }}" required></div>
+        <div class="field"><label for="ai-edit-policy">Routing policy</label><select class="input" id="ai-edit-policy" name="routing_policy">{% for policy in routing_policies %}<option value="{{ policy }}" {% if policy == instance.routing_policy %}selected{% endif %}>{{ policy }}</option>{% endfor %}</select></div>
+        <div class="field full"><label for="ai-edit-description">Description</label><textarea class="input" id="ai-edit-description" name="description" rows="2">{{ instance.description }}</textarea></div>
+        {% if instance.type == 'universal' %}
+        <div class="field full"><label>Allowed providers</label><div class="check-row ai-provider-checks">{% for spec in provider_options %}<label class="check"><input type="checkbox" name="provider_keys" value="{{ spec.key }}" {% if spec.key in instance.provider_keys %}checked{% endif %}> {{ spec.name }}</label>{% endfor %}</div></div>
+        {% endif %}
+        <div class="field"><label for="ai-edit-rotation">Key rotation</label><select class="input" id="ai-edit-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == instance.config.get('credential_rotation') %}selected{% endif %}>{{ rotation }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-edit-attempts">Max attempts</label><input class="input" id="ai-edit-attempts" name="max_attempts" type="number" min="1" max="10" value="{{ instance.config.get('max_attempts', 3) }}"></div>
+        <div class="field"><label for="ai-edit-timeout">Timeout (seconds)</label><input class="input" id="ai-edit-timeout" name="timeout_seconds" type="number" min="1" max="300" value="{{ instance.config.get('timeout_seconds', 45) }}"></div>
+        <div class="field"><label class="check"><input type="checkbox" name="cross_provider_failover" {% if instance.config.get('allow_cross_provider_failover', true) %}checked{% endif %}> Allow cross-provider failover</label><span class="hint">Provider instances can never leave their provider, regardless of this setting.</span></div>
+        <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if instance.enabled %}checked{% endif %}> Instance enabled</label></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('check') }} Save instance</button>
+    </form>
+    <form method="post" action="/ai/instances/{{ instance.id }}/delete" class="ai-inline-form" data-confirm="Delete this MCP instance and its model assignments?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-danger btn-sm">{{ icon('trash') }} Delete instance</button></form>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-instance-models-title">
+  <div class="card-head"><div><h2 id="ai-instance-models-title">Enabled model implementations</h2><p class="hint">Only enabled models here appear as tools and can serve requests.</p></div></div>
+  <div class="card-body">
+    <div class="list">
+      {% for row in assignments.get(instance.id, []) %}
+      <div class="list-item">
+        <div class="list-main--grow"><strong>{{ row.model.name if row.model else row.model_id }}</strong><p class="hint mono">{{ row.provider_key }} · {{ row.alias or row.provider_key }}</p></div>
+        <span class="badge badge-{{ 'active' if row.enabled else 'expired' }}">{{ 'Enabled' if row.enabled else 'Disabled' }}</span>
+        <form method="post" action="/ai/instances/{{ instance.id }}/models/{{ row.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if row.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if row.enabled else 'Enable' }}</button></form>
+        <form method="post" action="/ai/instances/{{ instance.id }}/models/{{ row.id }}/delete"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Remove model">{{ icon('trash') }}</button></form>
+      </div>
+      {% else %}
+      <div class="empty">{{ icon('database', 'icon') }}<strong>No models assigned</strong><p>Assign a discovered model below, then enable it.</p></div>
+      {% endfor %}
+    </div>
+    {% set assignable = models|selectattr('enabled')|list %}
+    {% if assignable %}
+    <form method="post" action="/ai/instances/{{ instance.id }}/models" class="stack ai-assign-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-assign-model">Model</label><select class="input" id="ai-assign-model" name="model_id" required>{% for model in assignable %}{% if (instance.type == 'provider' and model.provider_key == instance.provider_key) or (instance.type == 'universal' and model.provider_key in instance.provider_keys) %}<option value="{{ model.id }}">{{ model.provider_key }} · {{ model.name }}</option>{% endif %}{% endfor %}</select></div>
+        <div class="field"><label for="ai-assign-alias">Local alias (optional)</label><input class="input" id="ai-assign-alias" name="alias" placeholder="fast-chat"></div>
+        <div class="field"><label for="ai-assign-priority">Priority (higher first)</label><input class="input" id="ai-assign-priority" name="priority" type="number" value="100"></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Assign model</button>
+    </form>
+    {% else %}
+    <p class="info-state">{{ icon('info') }} No enabled models yet. Discover models from a validated provider first.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{% endif %}
+
+{# ── AI Providers ──────────────────────────────────────────────────────── #}
+{% if section == 'providers' %}
+<section class="card" data-search-scope aria-labelledby="ai-providers-title">
+  <div class="card-head"><div><h2 id="ai-providers-title">Provider endpoints and discovery</h2><p class="hint">Blank base/discovery URLs use the audited registry defaults. Discovery calls the real provider API using one of your stored keys.</p></div><span class="tier-label">{{ providers|length }} built-in</span></div>
+  <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search providers…"></label></div>
+  <div class="list">
+    {% for item in providers %}
+    <article class="list-item" data-search-row data-search-text="{{ item.name }} {{ item.key }} {{ item.adapter }}">
+      <div class="list-main--grow">
+        <strong>{{ item.name }}</strong>
+        <p class="hint mono">{{ item.key }} · {{ item.adapter }}</p>
+        <div class="list-meta"><span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Enabled' if item.enabled else 'Disabled' }}</span><span class="badge">{{ item.credential_count }} key{{ '' if item.credential_count == 1 else 's' }}</span><span class="badge">{{ item.model_count }} models</span></div>
+        <p class="hint">{{ item.operations|join(', ') }}</p>
+      </div>
+      <div class="ai-provider-actions">
+        <details class="disclosure"><summary>Configure &amp; discover</summary><div class="disclosure-body stack">
+          <form method="post" action="/ai/providers/{{ item.key }}/config" class="stack">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="form-grid two">
+              <div class="field"><label for="ai-base-{{ item.key }}">Base URL override</label><input class="input" id="ai-base-{{ item.key }}" name="base_url" value="{{ item.base_url }}" placeholder="Registry default"></div>
+              <div class="field"><label for="ai-discovery-{{ item.key }}">Discovery URL override</label><input class="input" id="ai-discovery-{{ item.key }}" name="discovery_url" value="{{ item.discovery_url }}" placeholder="Registry default"></div>
+              <div class="field full"><label class="check"><input type="checkbox" name="enabled" {% if item.enabled %}checked{% endif %}> Provider enabled</label></div>
+              <div class="field full"><label for="ai-notes-{{ item.key }}">Notes</label><textarea class="input" id="ai-notes-{{ item.key }}" name="notes" rows="2">{{ item.notes }}</textarea></div>
+            </div>
+            <button type="submit" class="btn btn-sm">{{ icon('check') }} Save config</button>
+          </form>
+          <form method="post" action="/ai/providers/{{ item.key }}/discover"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-primary" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('refresh') }} Discover models</button></form>
+        </div></details>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="search-empty" data-search-empty hidden>No providers match your search.</p>
+</section>
+{% endif %}
+
+{# ── API Credentials ───────────────────────────────────────────────────── #}
+{% if section == 'credentials' %}
+<section class="card" aria-labelledby="ai-credential-add-title">
+  <div class="card-head"><div><h2 id="ai-credential-add-title">Store an encrypted key</h2><p class="hint">Keys are Fernet-encrypted at rest. The plaintext value is never displayed again. Multiple keys per provider are supported.</p></div><span class="tier-label">{{ icon('shield') }} Encrypted</span></div>
+  <div class="card-body">
+    <form method="post" action="/ai/providers/{{ provider_options[0].key }}/credentials" class="stack" id="ai-credential-add-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-credential-provider">Provider</label><select class="input" id="ai-credential-provider" name="provider_key" data-ai-credential-provider>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-credential-label">Label</label><input class="input" id="ai-credential-label" name="label" placeholder="Production key" required></div>
+        <div class="field"><label for="ai-credential-key">API key</label><input class="input" id="ai-credential-key" name="api_key" type="password" autocomplete="off" required></div>
+        <div class="field"><label for="ai-credential-priority">Priority (higher first)</label><input class="input" id="ai-credential-priority" name="priority" type="number" value="100"></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('key') }} Store encrypted key</button>
+    </form>
+  </div>
+</section>
+
+<section class="card" data-search-scope aria-labelledby="ai-credential-list-title">
+  <div class="card-head"><div><h2 id="ai-credential-list-title">Stored credentials</h2><p class="hint">Validate keys from Health Monitoring. Failed keys are cooled down with exponential backoff and circuit breakers.</p></div></div>
+  <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search keys…"></label></div>
+  <div class="list">
+    {% for item in credentials %}
+    <article class="list-item" data-search-row data-search-text="{{ item.provider_key }} {{ item.label }} {{ item.key_hint }}">
+      <div class="list-main--grow">
+        <strong>{{ item.label }}</strong>
+        <p class="hint mono">{{ item.provider_key }} · {{ item.key_hint }}</p>
+        <div class="list-meta"><span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Enabled' if item.enabled else 'Disabled' }}</span><span class="status-label status-{{ 'ok' if item.status == 'healthy' else ('warn' if item.status != 'open' else 'bad') }}">{{ item.status }}</span><span class="badge">priority {{ item.priority }}</span><span class="badge">{{ item.success_count }} ok / {{ item.failure_count }} failed</span>{% if item.cooldown_until %}<span class="badge badge-expired">cooldown {{ item.cooldown_until }}</span>{% endif %}</div>
+        {% if item.last_error %}<p class="field-error">{{ item.last_error }}</p>{% endif %}
+      </div>
+      <div class="list-actions ai-list-actions">
+        <form method="post" action="/ai/credentials/{{ item.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if item.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if item.enabled else 'Enable' }}</button></form>
+        <form method="post" action="/ai/credentials/{{ item.id }}/validate"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm">{{ icon('activity') }} Validate</button></form>
+        <form method="post" action="/ai/credentials/{{ item.id }}/delete" data-confirm="Remove this stored key?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete key">{{ icon('trash') }}</button></form>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  <p class="search-empty" data-search-empty hidden>No keys match your search.</p>
+  {% if not credentials %}<div class="empty">{{ icon('key', 'icon') }}<strong>No keys stored</strong><p>Add an encrypted key above, then validate and discover models.</p></div>{% endif %}
+</section>
+{% endif %}
+
+{# ── Model Catalog ─────────────────────────────────────────────────────── #}
+{% if section == 'catalog' %}
+<section class="card" data-search-scope aria-labelledby="ai-catalog-title">
+  <div class="card-head"><div><h2 id="ai-catalog-title">Model catalog</h2><p class="hint">Every row comes from a live provider discovery response or an explicit administrator entry. Capabilities are metadata-derived, never inferred from model names.</p></div><span class="tier-label">{{ models|length }} models</span></div>
+  <div class="toolbar ai-catalog-toolbar">
+    <label class="search-field">{{ icon('search') }}<input class="input" type="search" data-ai-catalog-search placeholder="Search models…"></label>
+    <label class="field ai-filter-field"><span class="hint">Provider</span><select class="input" data-ai-catalog-select="provider"><option value="">All</option>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></label>
+    <label class="field ai-filter-field"><span class="hint">Capability</span><select class="input" data-ai-catalog-select="capability"><option value="">All</option>{% for key, label in capability_labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+    <label class="field ai-filter-field"><span class="hint">Availability</span><select class="input" data-ai-catalog-select="enabled"><option value="">All</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+    <label class="field ai-filter-field"><span class="hint">Context window</span><select class="input" data-ai-catalog-select="context"><option value="">Any</option><option value="32000">≥ 32k</option><option value="128000">≥ 128k</option><option value="1000000">≥ 1M</option></select></label>
+    <label class="field ai-filter-field"><span class="hint">Pricing</span><select class="input" data-ai-catalog-select="pricing"><option value="">Any</option><option value="free">Free</option><option value="paid">Paid</option></select></label>
+    <label class="check"><input type="checkbox" data-ai-catalog-flag="tool_calling"> Tool calling</label>
+    <label class="check"><input type="checkbox" data-ai-catalog-flag="vision"> Vision</label>
+    <label class="check"><input type="checkbox" data-ai-catalog-flag="streaming"> Streaming</label>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table ai-catalog-table">
+      <caption class="sr-only">Models discovered from configured providers</caption>
+      <thead><tr><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Capabilities</th><th scope="col">Context</th><th scope="col">Price / 1M in·out</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+      <tbody>
+        {% for model in models %}
+        {% set caps = model.capabilities %}
+        <tr data-ai-catalog-row data-search-text="{{ model.name }} {{ model.model_id }} {{ model.provider_key }}" data-provider="{{ model.provider_key }}" data-capabilities="{{ caps|join(' ') }}" data-enabled="{{ 'true' if model.enabled else 'false' }}" data-context="{{ model.context_window or 0 }}" data-price="{{ model.input_cost_per_million or 0 }}" data-tool="{{ 'true' if caps|select('match', '^tool_calling')|list else 'false' }}" data-vision="{{ 'true' if caps|select('match', '^vision')|list else 'false' }}" data-streaming="{{ 'true' if ('text.chat' in caps or 'text.generation' in caps) else 'false' }}">
+          <td data-label="Model"><strong>{{ model.name }}</strong><p class="hint mono">{{ model.model_id }}</p><p class="hint">{{ model.source }} · {{ model.discovered_at or 'manual' }}</p></td>
+          <td data-label="Provider"><span class="badge">{{ model.provider_key }}</span></td>
+          <td data-label="Capabilities"><div class="ai-cap-chips">{% for cap in caps %}<span class="badge">{{ cap }}</span>{% endfor %}</div></td>
+          <td data-label="Context">{{ model.context_window or '—' }}</td>
+          <td data-label="Price">{{ model.input_cost_per_million if model.input_cost_per_million is not none else '—' }} · {{ model.output_cost_per_million if model.output_cost_per_million is not none else '—' }}</td>
+          <td data-label="Status"><span class="badge badge-{{ 'active' if model.enabled else 'expired' }}">{{ 'Enabled' if model.enabled else 'Disabled' }}</span></td>
+          <td data-label="Actions"><div class="ai-row-actions"><form method="post" action="/ai/models/{{ model.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if model.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if model.enabled else 'Enable' }}</button></form><a class="btn btn-sm" href="/ai/capabilities#model-{{ model.id }}">Capabilities</a></div></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7"><div class="empty">{{ icon('database', 'icon') }}<strong>Catalog is empty</strong><p>Store a key, validate it, then discover models from AI Providers.</p></div></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="search-empty" data-ai-catalog-empty hidden>No models match these filters.</p>
+</section>
+
+<section class="card" aria-labelledby="ai-manual-model-title">
+  <div class="card-head"><div><h2 id="ai-manual-model-title">Add a model manually</h2><p class="hint">Use this only when a provider does not expose discovery. Capabilities still come from metadata or explicit overrides — set them in Capability Categories.</p></div></div>
+  <div class="card-body">
+    <form method="post" action="/ai/models/manual" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-manual-provider">Provider</label><select class="input" id="ai-manual-provider" name="provider_key">{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-manual-id">Provider model id</label><input class="input" id="ai-manual-id" name="model_id" required placeholder="model-id-from-provider"></div>
+        <div class="field"><label for="ai-manual-name">Display name</label><input class="input" id="ai-manual-name" name="display_name"></div>
+        <div class="field"><label for="ai-manual-context">Context window (tokens)</label><input class="input" id="ai-manual-context" name="context_window" type="number" min="1"></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add model</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+{# ── Capability Categories ─────────────────────────────────────────────── #}
+{% if section == 'capabilities' %}
+<section class="card" aria-labelledby="ai-cap-taxonomy-title">
+  <div class="card-head"><div><h2 id="ai-cap-taxonomy-title">Capability taxonomy</h2><p class="hint">Operational capabilities map to concrete model operations. A tool is advertised only when an enabled model satisfies its capability.</p></div></div>
+  <div class="card-body">
+    <div class="grid-3">
+      {% for group in capability_sections %}
+      <div class="item-card"><div class="item-card-head"><h3>{{ group.label }}</h3>{{ icon('list') }}</div><p class="hint">{{ group.description }}</p><div class="ai-cap-chips">{% for item in group['items'] %}<span class="badge" title="{{ item.label }}">{{ item.key }}</span>{% endfor %}</div></div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-cap-overrides-title">
+  <div class="card-head"><div><h2 id="ai-cap-overrides-title">Per-model capability overrides</h2><p class="hint">Administrator overrides are authoritative: they can enable or disable any capability for a specific model, regardless of provider metadata.</p></div></div>
+  <div class="card-body stack">
+    {% for model in models %}
+    {% set sections_for_model = model_capability_sections.get(model.id, []) %}
+    <details class="panel" id="model-{{ model.id }}">
+      <summary><strong>{{ model.name }}</strong> <span class="hint mono">{{ model.provider_key }} · {{ model.model_id }}</span><span class="badge">{{ model.capabilities|length }} capabilities</span></summary>
+      <div class="details-body stack">
+        <form method="post" action="/ai/models/{{ model.id }}/capabilities" class="stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          {% for group in sections_for_model %}
+          <fieldset class="field"><legend>{{ group.label }}</legend><p class="hint">{{ group.description }}</p><div class="ai-cap-grid">{% for item in group['items'] %}<label class="check"><input type="checkbox" name="capabilities" value="{{ item.key }}" {% if item.enabled %}checked{% endif %}> {{ item.label }}</label>{% endfor %}</div></fieldset>
+          {% endfor %}
+          <button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Save overrides</button>
+        </form>
+      </div>
+    </details>
+    {% else %}
+    <div class="empty">{{ icon('database', 'icon') }}<strong>No models to classify</strong><p>Discover models first. Capabilities are derived from real provider metadata.</p></div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{# ── Universal Model Mapping ───────────────────────────────────────────── #}
+{% if section == 'mappings' %}
+<section class="card" aria-labelledby="ai-alias-create-title">
+  <div class="card-head"><div><h2 id="ai-alias-create-title">Stable logical model ids</h2><p class="hint">Agents request one alias; routing picks a physical implementation according to the universal MCP's policy.</p></div></div>
+  <div class="card-body">
+    <form method="post" action="/ai/aliases" class="stack ai-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-alias">Logical id</label><input class="input" id="ai-alias" name="alias" required placeholder="universal-chat"></div>
+        <div class="field"><label for="ai-alias-description">Description</label><input class="input" id="ai-alias-description" name="description" placeholder="Fast general-purpose chat"></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create alias</button>
+    </form>
+    <form method="post" action="/ai/aliases/suggest" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm">{{ icon('sparkles') }} Create metadata-suggested mappings</button><span class="hint">Groups models only when capabilities and context window match across providers.</span></form>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-alias-list-title">
+  <div class="card-head"><div><h2 id="ai-alias-list-title">Mappings</h2><p class="hint">Disable an implementation to take it out of rotation without deleting its mapping.</p></div></div>
+  <div class="card-body stack">
+    {% for alias in aliases %}
+    <details class="panel" {% if loop.first %}open{% endif %}>
+      <summary><strong>{{ alias.alias }}</strong><span class="hint">{{ alias.description }}</span><span class="badge">{{ alias.implementations|length }} implementations</span></summary>
+      <div class="details-body stack">
+        <div class="list">
+          {% for impl in alias.implementations %}
+          <div class="list-item"><div class="list-main--grow"><strong>{{ impl.label }}</strong><p class="hint mono">{{ impl.provider_key }} · {{ impl.model_id }}</p><p class="hint">priority {{ impl.priority }}{% if impl.note %} · {{ impl.note }}{% endif %}</p></div><span class="badge badge-{{ 'active' if impl.enabled else 'expired' }}">{{ 'Enabled' if impl.enabled else 'Disabled' }}</span>
+            <form method="post" action="/ai/aliases/{{ alias.id }}/implementations/{{ impl.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if impl.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if impl.enabled else 'Enable' }}</button></form>
+            <form method="post" action="/ai/aliases/{{ alias.id }}/implementations/{{ impl.id }}/delete"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete implementation">{{ icon('trash') }}</button></form>
+          </div>
+          {% else %}<div class="empty">{{ icon('link', 'icon') }}<strong>No implementations yet</strong><p>Link at least one physical model below.</p></div>{% endfor %}
+        </div>
+        <form method="post" action="/ai/aliases/{{ alias.id }}/models" class="stack ai-inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="form-grid two">
+            <div class="field"><label for="ai-impl-model-{{ alias.id }}">Physical model</label><select class="input" id="ai-impl-model-{{ alias.id }}" name="model_id" required>{% for model in models %}<option value="{{ model.id }}">{{ model.provider_key }} · {{ model.name }}</option>{% endfor %}</select></div>
+            <div class="field"><label for="ai-impl-priority-{{ alias.id }}">Priority</label><input class="input" id="ai-impl-priority-{{ alias.id }}" name="priority" type="number" value="100"></div>
+            <div class="field full"><label for="ai-impl-note-{{ alias.id }}">Note</label><input class="input" id="ai-impl-note-{{ alias.id }}" name="note" placeholder="Why this implementation is in the group"></div>
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary">{{ icon('plus') }} Add implementation</button>
+        </form>
+        <form method="post" action="/ai/aliases/{{ alias.id }}/delete" data-confirm="Delete this alias and all of its implementations?" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger">{{ icon('trash') }} Delete alias</button></form>
+      </div>
+    </details>
+    {% else %}
+    <div class="empty">{{ icon('link', 'icon') }}<strong>No universal mappings yet</strong><p>Create an alias above or generate metadata-based suggestions.</p></div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{# ── Routing and Failover ──────────────────────────────────────────────── #}
+{% if section == 'routing' %}
+<section class="card" aria-labelledby="ai-routing-title">
+  <div class="card-head"><div><h2 id="ai-routing-title">Routing policies</h2><p class="hint">Set the policy on each MCP instance. Universal MCPs may fail over across providers; provider instances are permanently isolated.</p></div></div>
+  <div class="card-body">
+    <div class="grid-2">
+      <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><ul class="ai-steps"><li><strong>priority</strong> — highest priority number first.</li><li><strong>round_robin</strong> — rotates through enabled implementations.</li><li><strong>lowest_cost</strong> — uses catalog price metadata.</li><li><strong>lowest_latency</strong> — uses logged per-model latency.</li><li><strong>health_based</strong> — prefers providers with healthy keys.</li><li><strong>automatic_failover</strong> — priority order with retry across implementations.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Key rotation</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>round_robin</strong> — least recently used enabled key.</li><li><strong>priority</strong> — highest priority available key.</li><li><strong>health_based</strong> — healthy keys before degraded ones.</li><li>Rate limits trigger cooldown and exponential backoff; repeated failures open a circuit breaker.</li></ul></div>
+    </div>
+  </div>
+</section>
+<section class="card" aria-labelledby="ai-routing-instances-title">
+  <div class="card-head"><div><h2 id="ai-routing-instances-title">Instance policies</h2></div></div>
+  <div class="table-wrap"><table class="data-table"><caption class="sr-only">Routing configuration by MCP instance</caption><thead><tr><th scope="col">Instance</th><th scope="col">Type</th><th scope="col">Policy</th><th scope="col">Key rotation</th><th scope="col">Attempts</th><th scope="col">Failover</th><th scope="col"></th></tr></thead><tbody>
+    {% for item in instances %}<tr><td data-label="Instance"><strong>{{ item.name }}</strong><p class="hint mono">{{ item.path }}</p></td><td data-label="Type">{{ item.type }}</td><td data-label="Policy">{{ item.routing_policy }}</td><td data-label="Rotation">{{ item.config.get('credential_rotation', 'round_robin') }}</td><td data-label="Attempts">{{ item.config.get('max_attempts', 3) }}</td><td data-label="Failover">{{ 'on' if item.config.get('allow_cross_provider_failover', true) else 'off' }}</td><td data-label="Actions"><a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Edit</a></td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty">{{ icon('server', 'icon') }}<strong>No instances configured</strong></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+
+{# ── Usage Analytics ───────────────────────────────────────────────────── #}
+{% if section == 'analytics' %}
+<section class="card" aria-labelledby="ai-analytics-title">
+  <div class="card-head"><div><h2 id="ai-analytics-title">Usage analytics</h2><p class="hint">Real per-project execution records from the routing engine.</p></div><span class="tier-label">{{ summary.total }} attempts</span></div>
+  <div class="card-body"><div class="metric-grid"><div class="metric-card"><span class="metric-label">Success</span><strong class="metric-value">{{ summary.success }}</strong></div><div class="metric-card"><span class="metric-label">Failures</span><strong class="metric-value">{{ summary.failed }}</strong></div><div class="metric-card"><span class="metric-label">Avg latency</span><strong class="metric-value">{{ summary.avg_latency_ms }}<small> ms</small></strong></div></div></div>
+</section>
+<section class="card" aria-labelledby="ai-usage-log-title">
+  <div class="card-head"><div><h2 id="ai-usage-log-title">Recent attempts</h2></div></div>
+  <div class="table-wrap"><table class="data-table"><caption class="sr-only">Recent model attempts</caption><thead><tr><th scope="col">When</th><th scope="col">Provider</th><th scope="col">Requested</th><th scope="col">Operation</th><th scope="col">Status</th><th scope="col">Latency</th><th scope="col">Error</th></tr></thead><tbody>
+    {% for row in usage %}<tr><td data-label="When"><span class="hint">{{ row.created_at }}</span></td><td data-label="Provider">{{ row.provider_key }}</td><td data-label="Requested"><span class="mono">{{ row.requested_model }}</span></td><td data-label="Operation">{{ row.operation }}<p class="hint">{{ row.capability }}</p></td><td data-label="Status"><span class="badge badge-{{ 'active' if row.status == 'success' else 'expired' }}">{{ row.status }}</span></td><td data-label="Latency">{{ row.latency_ms }} ms</td><td data-label="Error">{{ row.error_code or '—' }}</td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty">{{ icon('activity', 'icon') }}<strong>No usage yet</strong><p>Call an MCP tool or the admin execute API to see real attempts here.</p></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+
+{# ── Health Monitoring ─────────────────────────────────────────────────── #}
+{% if section == 'health' %}
+<section class="card" aria-labelledby="ai-health-title">
+  <div class="card-head"><div><h2 id="ai-health-title">Health monitoring</h2><p class="hint">Validation performs a real discovery request with each enabled key and updates its status, cooldown and failure counters.</p></div><form method="post" action="/ai/health/check"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-primary">{{ icon('refresh') }} Check all keys</button></form></div>
+  <div class="table-wrap"><table class="data-table"><caption class="sr-only">Credential health</caption><thead><tr><th scope="col">Provider</th><th scope="col">Label</th><th scope="col">Status</th><th scope="col">Failures</th><th scope="col">Cooldown</th><th scope="col">Last used</th><th scope="col">Last error</th></tr></thead><tbody>
+    {% for row in credentials %}<tr><td data-label="Provider">{{ row.provider_key }}</td><td data-label="Label">{{ row.label }} <span class="hint mono">{{ row.key_hint }}</span></td><td data-label="Status"><span class="status-label status-{{ 'ok' if row.status == 'healthy' else ('warn' if row.status != 'open' else 'bad') }}">{{ row.status }}</span></td><td data-label="Failures">{{ row.consecutive_failures }} consecutive · {{ row.failure_count }} total</td><td data-label="Cooldown">{{ row.cooldown_until or '—' }}</td><td data-label="Last used">{{ row.last_used_at or 'never' }}</td><td data-label="Last error">{{ row.last_error or '—' }}</td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty">{{ icon('shield', 'icon') }}<strong>No credentials to monitor</strong></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="card" aria-labelledby="ai-instance-health-title"><div class="card-head"><div><h2 id="ai-instance-health-title">Instance health</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Instance</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last checked</th></tr></thead><tbody>{% for item in instances %}<tr><td data-label="Instance">{{ item.name }}</td><td data-label="Type">{{ item.type }}</td><td data-label="Status"><span class="status-label status-{{ 'ok' if item.health_status == 'healthy' else 'warn' }}">{{ item.health_status }}</span></td><td data-label="Checked">{{ item.last_checked_at or 'never' }}</td></tr>{% else %}<tr><td colspan="4">No instances configured.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endif %}
+
+{# ── Error Logs ────────────────────────────────────────────────────────── #}
+{% if section == 'errors' %}
+<section class="card" aria-labelledby="ai-errors-title"><div class="card-head"><div><h2 id="ai-errors-title">Error logs</h2><p class="hint">Deduplicated operational failures with occurrence counts.</p></div></div>
+  <div class="table-wrap"><table class="data-table"><caption class="sr-only">AI error log</caption><thead><tr><th scope="col">When</th><th scope="col">Provider</th><th scope="col">Stage</th><th scope="col">Code</th><th scope="col">Message</th><th scope="col">HTTP</th><th scope="col">Count</th></tr></thead><tbody>
+    {% for row in errors %}<tr><td data-label="When"><span class="hint">{{ row.created_at }}</span></td><td data-label="Provider">{{ row.provider_key }}</td><td data-label="Stage">{{ row.stage }}</td><td data-label="Code"><span class="mono">{{ row.code }}</span></td><td data-label="Message">{{ row.message }}</td><td data-label="HTTP">{{ row.status_code or '—' }}</td><td data-label="Count">{{ row.occurrences }}</td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty">{{ icon('check', 'icon') }}<strong>No errors recorded</strong><p>Failures from model execution and validation appear here.</p></div></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+
+{# ── Settings ──────────────────────────────────────────────────────────── #}
+{% if section == 'settings' %}
+<section class="card" aria-labelledby="ai-settings-title"><div class="card-head"><div><h2 id="ai-settings-title">AI settings</h2><p class="hint">Provider endpoints are configured per provider; routing and retry behaviour is configured per MCP instance.</p></div><span class="tier-label">{{ icon('shield') }} Project-scoped</span></div>
+  <div class="card-body stack">
+    <div class="info-state">{{ icon('info') }} All data on this page belongs to the currently selected project. Switching projects in the top bar switches credentials, models, mappings and logs with it.</div>
+    <div class="grid-2">
+      <div class="item-card"><div class="item-card-head"><h3>Endpoint convention</h3>{{ icon('link') }}</div><p class="hint">Provider instance: <code>{{ mcp_base }}/AI/&lt;id&gt;/MCP</code></p><p class="hint">Universal instance: same route, with multiple providers and logical aliases.</p><p class="hint">No AgentMesh bearer token is required; enabled models define the tool list.</p></div>
+      <div class="item-card"><div class="item-card-head"><h3>Security defaults</h3>{{ icon('shield') }}</div><ul class="ai-steps"><li>Keys are Fernet-encrypted and never rendered after storage.</li><li>Provider instances cannot route to a different provider.</li><li>Unsupported capabilities are rejected, never silently emulated.</li><li>Website management requires session auth and CSRF; the admin API requires an admin-scoped token.</li></ul></div>
+    </div>
+    <a class="btn" href="/ai/instances">{{ icon('arrow-right') }} Review instance routing settings</a>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  // Provider/type toggle for the instance creation form.
+  var typeSelect = document.getElementById('ai-instance-type');
+  var providerOnly = document.querySelector('[data-ai-provider-only]');
+  var universalOnly = document.querySelector('[data-ai-universal-only]');
+  function syncType() {
+    if (!typeSelect) return;
+    var universal = typeSelect.value === 'universal';
+    if (providerOnly) providerOnly.hidden = universal;
+    if (universalOnly) universalOnly.hidden = !universal;
+  }
+  if (typeSelect) { typeSelect.addEventListener('change', syncType); syncType(); }
+
+  // Keep the add-key form action aligned with the selected provider.
+  var keyProvider = document.querySelector('[data-ai-credential-provider]');
+  var keyForm = document.getElementById('ai-credential-add-form');
+  if (keyProvider && keyForm) {
+    keyProvider.addEventListener('change', function () {
+      keyForm.action = '/ai/providers/' + encodeURIComponent(keyProvider.value) + '/credentials';
+    });
+  }
+
+  // Catalog filters: AND across filter kinds, OR within a kind.
+  var scope = document.querySelector('[data-ai-catalog-table]') ? document.querySelector('[data-ai-catalog-table]').closest('[data-search-scope]') : null;
+  if (!scope) return;
+  var search = scope.querySelector('[data-ai-catalog-search]');
+  var selects = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-select]'));
+  var flags = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-flag]'));
+  var rows = Array.prototype.slice.call(scope.querySelectorAll('[data-ai-catalog-row]'));
+  var empty = scope.querySelector('[data-ai-catalog-empty]');
+  function apply() {
+    var term = search ? search.value.trim().toLowerCase() : '';
+    var chosen = {};
+    selects.forEach(function (el) { if (el.value) chosen[el.dataset.aiCatalogSelect] = el.value; });
+    var requiredFlags = flags.filter(function (el) { return el.checked; }).map(function (el) { return el.dataset.aiCatalogFlag; });
+    var visible = 0;
+    rows.forEach(function (row) {
+      var ok = !term || (row.dataset.searchText || '').toLowerCase().indexOf(term) >= 0;
+      ok = ok && (!chosen.provider || row.dataset.provider === chosen.provider);
+      ok = ok && (!chosen.capability || (' ' + row.dataset.capabilities + ' ').indexOf(' ' + chosen.capability + ' ') >= 0);
+      ok = ok && (!chosen.enabled || row.dataset.enabled === chosen.enabled);
+      ok = ok && (!chosen.context || Number(row.dataset.context || 0) >= Number(chosen.context));
+      ok = ok && (!chosen.pricing || (chosen.pricing === 'free' ? Number(row.dataset.price || 0) === 0 : Number(row.dataset.price || 0) > 0));
+      requiredFlags.forEach(function (flag) {
+        var key = flag === 'tool_calling' ? 'tool' : flag;
+        ok = ok && row.dataset[key] === 'true';
+      });
+      row.hidden = !ok;
+      if (ok) visible += 1;
+    });
+    if (empty) empty.hidden = visible > 0;
+  }
+  if (search) search.addEventListener('input', apply);
+  selects.forEach(function (el) { el.addEventListener('change', apply); });
+  flags.forEach(function (el) { el.addEventListener('change', apply); });
+})();
+</script>
+{% endblock %}
