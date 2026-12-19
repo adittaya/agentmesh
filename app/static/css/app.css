@@ -4488,6 +4488,45 @@ html {
   gap: 4px;
 }
 
+.connections-page .connections-note {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong, var(--line));
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.connections-page .connections-note p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.connections-page .connections-note p + p {
+  margin-top: 6px;
+}
+
+.connections-page .connections-context {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.connections-page .connections-context-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.connections-page .connections-context p {
+  margin: 0;
+}
+
 .connections-page .status-line strong {
   color: var(--text);
   overflow-wrap: anywhere;

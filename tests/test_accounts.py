@@ -492,7 +492,10 @@ def test_connections_page_shows_full_credentials_and_clear_status(client: TestCl
     assert 'class="connections-page"' in page.text
     assert "Not configured" in page.text
     assert "Not connected" in page.text
-    assert "credential-value" in page.text
+    assert 'id="google-form"' in page.text
+    assert "One Google client per project" in page.text
+    assert "Editing: Default" in page.text
+    assert "Edit Google configuration" not in page.text
     assert "connections-nav-spacer" in page.text
     assert "topbar-actions" in page.text
     assert 'data-copy-source="#client_id"' in page.text
@@ -515,11 +518,70 @@ def test_connections_page_shows_full_credentials_and_clear_status(client: TestCl
 
     page = client.get("/connections").text
     assert "Credentials saved" in page
-    assert "client-1234567890.apps.googleusercontent.com" in page
-    assert 'data-copy="client-1234567890.apps.googleusercontent.com"' in page
+    assert '<textarea id="client_id" name="client_id" class="input mono" rows="2" spellcheck="false" autocomplete="off">client-1234567890.apps.googleusercontent.com</textarea>' in page
+    assert 'data-copy-source="#client_id"' in page
     assert "https://agentmesh-aoq.pages.dev/auth/google/callback" in page
     assert "super-secret-value" not in page
-    assert "••••••••••••" in page
+    assert "Saved" in page
+
+
+def test_connections_page_edits_credentials_per_project(client: TestClient) -> None:
+    """Each project gets its own client ID and redirect address, and the form edits the active one."""
+
+    token = _csrf(client, "/signup")
+    signed_up = client.post(
+        "/signup",
+        data={
+            "csrf_token": token,
+            "email": "per-project@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert signed_up.status_code == 303
+
+    for name in ("alpha", "beta"):
+        token = _csrf(client, "/projects")
+        created = client.post(
+            "/projects",
+            data={"csrf_token": token, "name": name, "project_id": name},
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+
+    for name in ("alpha", "beta"):
+        token = _csrf(client, "/projects")
+        selected = client.post(
+            f"/projects/{name}/select",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert selected.status_code == 303
+
+        client_id = f"{name}-client.apps.googleusercontent.com"
+        token = _csrf(client, "/connections")
+        saved = client.post(
+            "/dashboard/oauth/config",
+            data={
+                "csrf_token": token,
+                "client_id": client_id,
+                "client_secret": f"{name}-secret",
+                "redirect_uri": f"https://agentmesh-aoq.pages.dev/{name}/auth/google/callback",
+                "scopes": "openid email profile",
+            },
+            follow_redirects=False,
+        )
+        assert saved.status_code == 303
+
+        page = client.get("/connections").text
+        assert f"Editing: {name}" in page
+        assert f"Project ID: <code>{name}</code>" in page
+        assert client_id in page
+        assert f"https://agentmesh-aoq.pages.dev/{name}/auth/google/callback" in page
+        other = "beta" if name == "alpha" else "alpha"
+        assert f"{other}-client.apps.googleusercontent.com" not in page
+        assert f"{name}-secret" not in page
 
 
 def test_connections_page_reports_connected_account_identity(client: TestClient) -> None:
