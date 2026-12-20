@@ -61,6 +61,12 @@ class Candidate:
     input_cost: float = 0.0
     output_cost: float = 0.0
     model_health: str = "healthy"
+    # Model-profile preferences. When a candidate comes from a profile these
+    # pin the credential, the default variant and an optional base URL override.
+    profile_id: str | None = None
+    credential_id: str | None = None
+    variant: str = ""
+    base_url_override: str = ""
 
     @property
     def cost(self) -> float:
@@ -216,6 +222,42 @@ async def resolve_candidates(
                     ),
                 )
             )
+        # Model-profile links are the primary way an endpoint exposes models.
+        # Each link can pin a specific credential, a default variant and a base
+        # URL override, all carried through to execution.
+        for link in await catalog.list_instance_profiles(db, instance.id):
+            if not link["enabled"]:
+                continue
+            profile = link.get("profile") or {}
+            model = models.get(profile.get("model_id"))
+            if model is None or not _provider_allowed(instance, model.provider_key):
+                continue
+            link_alias = str(link.get("alias") or "").strip().lower()
+            if wanted and wanted not in {
+                model.provider_model_id.lower(),
+                model.display_name.lower(),
+                link_alias,
+                str(profile.get("slug", "")).lower(),
+                str(profile.get("name", "")).lower(),
+            }:
+                continue
+            link_priority = int(link.get("priority") or 0)
+            candidates.append(
+                Candidate(
+                    model_id=model.id,
+                    provider_key=model.provider_key,
+                    provider_model_id=model.provider_model_id,
+                    priority=link_priority if link_priority > 0 else int(profile.get("priority", 100)),
+                    alias=link_alias,
+                    assignment_id=None,
+                    implementation_id=None,
+                    required_capabilities=[],
+                    profile_id=profile.get("id"),
+                    credential_id=profile.get("credential_id"),
+                    variant=str(profile.get("variant") or ""),
+                    base_url_override=str(profile.get("base_url_override") or ""),
+                )
+            )
         # A universal MCP's physical implementations are also declared through
         # its logical aliases. Include those when no specific model was asked
         # for so tool discovery and default routing see the same pool that an
@@ -318,6 +360,18 @@ async def resolve_candidates(
         instance.round_robin_cursor = (instance.round_robin_cursor + 1) % 100000
         await db.commit()
     return eligible
+
+
+def _credential_available(credential: AIProviderCredential) -> bool:
+    """Whether a key can serve a request right now (used for profile pinning)."""
+
+    from app.models import as_utc, utcnow
+
+    if not credential.enabled or credential.status == "invalid":
+        return False
+    if credential.cooldown_until is not None and as_utc(credential.cooldown_until) > utcnow():
+        return False
+    return True
 
 
 async def select_credential(
@@ -597,31 +651,50 @@ async def execute(
         if spec is None:
             continue
         effective_payload = payload
-        if variant:
+        # A profile pins a default variant; an explicit request overrides it.
+        effective_variant = variant or candidate.variant
+        if effective_variant:
             model = await catalog.get_model(db, candidate.model_id)
             if model is not None:
-                params = catalog.variant_params(model, variant)
+                params = catalog.variant_params(model, effective_variant)
                 if params:
                     effective_payload = {
                         **payload,
                         "options": {**(payload.get("options") or {}), **params},
                     }
-        base_url, _ = await catalog.effective_urls(db, candidate.provider_key)
+        if candidate.base_url_override:
+            base_url = candidate.base_url_override.rstrip("/")
+        else:
+            base_url, _ = await catalog.effective_urls(db, candidate.provider_key)
 
         tried_keys: set[str] = set()
         account_wide = False
         for _key_round in range(max_keys):
             if time.monotonic() > deadline or account_wide:
                 break
-            try:
-                credential = await select_credential(
-                    db, candidate.provider_key, rotation, exclude=tried_keys
-                )
-            except RoutingError:
-                # This provider has no more eligible keys (all paused, invalid or
-                # already tried). That is a routing outcome, not a model attempt,
-                # so move to the next candidate without recording a call.
-                break
+            credential = None
+            # A profile may pin one specific credential. Honour it while it is
+            # still available; otherwise fall back to the provider's pool so a
+            # single throttled key does not sink the request.
+            if candidate.credential_id and candidate.credential_id not in tried_keys:
+                pinned = await catalog.get_credential(db, candidate.credential_id)
+                if pinned is not None and _credential_available(pinned):
+                    credential = pinned
+                    from app.models import utcnow as _utcnow
+
+                    credential.last_used_at = _utcnow()
+                    credential.request_count += 1
+                    await db.commit()
+            if credential is None:
+                try:
+                    credential = await select_credential(
+                        db, candidate.provider_key, rotation, exclude=tried_keys
+                    )
+                except RoutingError:
+                    # This provider has no more eligible keys (all paused, invalid
+                    # or already tried). That is a routing outcome, not a model
+                    # attempt, so move to the next candidate without recording.
+                    break
             tried_keys.add(credential.id)
 
             response: ProviderResponse | None = None

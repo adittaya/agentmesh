@@ -35,11 +35,13 @@ from app.ai.models import (  # noqa: E402
     AICustomProvider,
     AIErrorLog,
     AIModel,
+    AIModelProfile,
     AIProviderConfig,
     AIProviderCredential,
     AIUsageRecord,
     MCPInstance,
     MCPInstanceModel,
+    MCPInstanceProfile,
     UniversalAlias,
     UniversalAliasImplementation,
 )
@@ -149,11 +151,14 @@ class FakeBridge:
 
 async def _truncate() -> None:
     async with AsyncSessionLocal() as db:
-        # AI tables first: implementation/assignment children before parents.
+        # AI tables first: implementation/assignment/profile children before
+        # the parents they reference.
+        await db.execute(delete(MCPInstanceProfile))
         await db.execute(delete(UniversalAliasImplementation))
         await db.execute(delete(MCPInstanceModel))
         await db.execute(delete(UniversalAlias))
         await db.execute(delete(MCPInstance))
+        await db.execute(delete(AIModelProfile))
         await db.execute(delete(AIModel))
         await db.execute(delete(AIProviderCredential))
         await db.execute(delete(AIProviderConfig))

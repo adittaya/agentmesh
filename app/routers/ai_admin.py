@@ -80,6 +80,9 @@ async def _page(
     for instance in instances:
         assignments[instance.id] = await catalog.list_instance_models(db, instance.id)
     selected_instance = next((item for item in instances if item.id == instance_id), None)
+    instance_profiles = (
+        await catalog.list_instance_profiles(db, instance_id) if instance_id else []
+    )
     providers = await catalog.list_provider_configs(db)
     custom_provider_rows = await catalog.list_custom_providers(db)
     custom_providers = [catalog.public_custom_provider(row) for row in custom_provider_rows]
@@ -106,6 +109,7 @@ async def _page(
         entry[catalog.key_health_state(row)] += 1
     key_pool = [{"provider_key": key, **counts} for key, counts in sorted(pool.items())]
     aliases = await catalog.list_aliases(db)
+    profiles = await catalog.list_profiles(db)
 
     def _counts(key: str) -> tuple[int, int]:
         cred_count = sum(
@@ -142,6 +146,7 @@ async def _page(
         current_page="ai",
         mcp_base=get_base_url(request),
         section=section,
+        active_tab=_SECTION_TAB.get(section, section),
         sections=SECTIONS,
         model_capability_sections={
             item["id"]: capability_sections(item["capabilities"]) for item in models
@@ -149,6 +154,7 @@ async def _page(
         instances=[catalog.public_instance(item) for item in instances],
         instance=catalog.public_instance(selected_instance) if selected_instance else None,
         assignments=assignments,
+        instance_profiles=instance_profiles,
         providers=provider_models,
         custom_providers=custom_providers,
         credentials=credentials,
@@ -156,6 +162,7 @@ async def _page(
         key_pool=key_pool,
         models=models,
         aliases=aliases,
+        profiles=profiles,
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
         routing_policies=ROUTING_POLICIES,
@@ -169,42 +176,35 @@ async def _page(
     )
 
 
+# The seven primary navigation areas. Advanced configuration lives inside the
+# relevant detail pages or expandable panels rather than as top-level tabs.
 SECTIONS: list[dict[str, str]] = [
-    {"key": "overview", "label": "AI Overview", "path": "/ai", "hint": "Infrastructure at a glance"},
-    {"key": "instances", "label": "MCP Instances", "path": "/ai/instances", "hint": "All managed MCPs"},
-    {
-        "key": "provider-instances",
-        "label": "Provider-Based MCPs",
-        "path": "/ai/instances/provider",
-        "hint": "One provider per MCP",
-    },
-    {
-        "key": "universal-instances",
-        "label": "Universal MCPs",
-        "path": "/ai/instances/universal",
-        "hint": "Many providers, one logical model",
-    },
-    {"key": "providers", "label": "AI Providers", "path": "/ai/providers", "hint": "Endpoints and discovery"},
-    {"key": "credentials", "label": "API Credentials", "path": "/ai/credentials", "hint": "Encrypted keys and rotation"},
-    {"key": "catalog", "label": "Model Catalog", "path": "/ai/catalog", "hint": "Discovered and manual models"},
-    {
-        "key": "capabilities",
-        "label": "Model Capability Categories",
-        "path": "/ai/capabilities",
-        "hint": "Taxonomy and overrides",
-    },
-    {
-        "key": "mappings",
-        "label": "Universal Model Mapping",
-        "path": "/ai/mappings",
-        "hint": "Stable logical identifiers",
-    },
-    {"key": "routing", "label": "Routing and Failover", "path": "/ai/routing", "hint": "Policies and retries"},
-    {"key": "analytics", "label": "Usage Analytics", "path": "/ai/analytics", "hint": "Requests and latency"},
-    {"key": "health", "label": "Health Monitoring", "path": "/ai/health", "hint": "Key and provider status"},
-    {"key": "errors", "label": "Error Logs", "path": "/ai/errors", "hint": "Operational failures"},
-    {"key": "settings", "label": "Settings", "path": "/ai/settings", "hint": "Defaults and behavior"},
+    {"key": "overview", "label": "Overview", "path": "/ai", "hint": "Setup flow and health at a glance"},
+    {"key": "providers", "label": "Providers", "path": "/ai/providers", "hint": "Connections, keys and scanning"},
+    {"key": "catalog", "label": "Model Catalog", "path": "/ai/catalog", "hint": "Discovered models and categories"},
+    {"key": "profiles", "label": "Model Profiles", "path": "/ai/profiles", "hint": "Reusable model configurations"},
+    {"key": "endpoints", "label": "MCP Endpoints", "path": "/ai/endpoints", "hint": "Provider-based endpoints"},
+    {"key": "universal", "label": "Universal Models", "path": "/ai/universal", "hint": "Cross-provider endpoints"},
+    {"key": "settings", "label": "Settings", "path": "/ai/settings", "hint": "Routing, analytics and logs"},
 ]
+
+# Maps legacy section keys (still used by some detail views and old links) onto
+# the tab that should highlight, so deep links keep their context.
+_SECTION_TAB = {
+    "provider-detail": "providers",
+    "profile-detail": "profiles",
+    "endpoint-detail": "endpoints",
+    "instances": "endpoints",
+    "provider-instances": "endpoints",
+    "universal-instances": "universal",
+    "credentials": "providers",
+    "capabilities": "catalog",
+    "mappings": "universal",
+    "routing": "settings",
+    "analytics": "settings",
+    "health": "settings",
+    "errors": "settings",
+}
 
 
 # ── Pages ───────────────────────────────────────────────────────────────────
@@ -215,39 +215,18 @@ async def ai_overview(request: Request, db: DbDep):
     return await _page(request, db, "overview")
 
 
-@dashboard_router.get("/ai/instances")
-async def ai_instances(request: Request, db: DbDep):
-    return await _page(request, db, "instances")
-
-
-@dashboard_router.get("/ai/instances/provider")
-async def ai_provider_instances(request: Request, db: DbDep):
-    return await _page(request, db, "provider-instances")
-
-
-@dashboard_router.get("/ai/instances/universal")
-async def ai_universal_instances(request: Request, db: DbDep):
-    return await _page(request, db, "universal-instances")
-
-
-@dashboard_router.get("/ai/instances/detail/{instance_id}")
-async def ai_instance_detail(request: Request, instance_id: str, db: DbDep):
-    if await catalog.get_instance(db, instance_id) is None:
-        raise HTTPException(status_code=404, detail="MCP instance not found.")
-    test_result = request.session.pop("_ai_test_result", None)
-    return await _page(
-        request, db, "instance-detail", instance_id=instance_id, test_result=test_result
-    )
-
-
 @dashboard_router.get("/ai/providers")
 async def ai_providers(request: Request, db: DbDep):
     return await _page(request, db, "providers")
 
 
-@dashboard_router.get("/ai/credentials")
-async def ai_credentials(request: Request, db: DbDep):
-    return await _page(request, db, "credentials")
+@dashboard_router.get("/ai/providers/{provider_key}")
+async def ai_provider_detail(request: Request, provider_key: str, db: DbDep):
+    if await catalog.resolve_provider(db, provider_key) is None:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+    return await _page(
+        request, db, "provider-detail", provider_key=catalog.normalized_provider_key(provider_key)
+    )
 
 
 @dashboard_router.get("/ai/catalog")
@@ -255,39 +234,99 @@ async def ai_catalog_page(request: Request, db: DbDep):
     return await _page(request, db, "catalog")
 
 
-@dashboard_router.get("/ai/capabilities")
-async def ai_capabilities(request: Request, db: DbDep):
-    return await _page(request, db, "capabilities")
+@dashboard_router.get("/ai/profiles")
+async def ai_profiles(request: Request, db: DbDep):
+    return await _page(request, db, "profiles")
 
 
-@dashboard_router.get("/ai/mappings")
-async def ai_mappings(request: Request, db: DbDep):
-    return await _page(request, db, "mappings")
+@dashboard_router.get("/ai/profiles/detail/{profile_id}")
+async def ai_profile_detail(request: Request, profile_id: str, db: DbDep):
+    if await catalog.get_profile(db, profile_id) is None:
+        raise HTTPException(status_code=404, detail="Model profile not found.")
+    return await _page(request, db, "profile-detail", profile_id=profile_id)
 
 
-@dashboard_router.get("/ai/routing")
-async def ai_routing(request: Request, db: DbDep):
-    return await _page(request, db, "routing")
+@dashboard_router.get("/ai/endpoints")
+async def ai_endpoints(request: Request, db: DbDep):
+    return await _page(request, db, "endpoints")
 
 
-@dashboard_router.get("/ai/analytics")
-async def ai_analytics(request: Request, db: DbDep):
-    return await _page(request, db, "analytics")
+@dashboard_router.get("/ai/endpoints/detail/{instance_id}")
+async def ai_endpoint_detail(request: Request, instance_id: str, db: DbDep):
+    if await catalog.get_instance(db, instance_id) is None:
+        raise HTTPException(status_code=404, detail="MCP endpoint not found.")
+    test_result = request.session.pop("_ai_test_result", None)
+    return await _page(
+        request, db, "endpoint-detail", instance_id=instance_id, test_result=test_result
+    )
 
 
-@dashboard_router.get("/ai/health")
-async def ai_health(request: Request, db: DbDep):
-    return await _page(request, db, "health")
-
-
-@dashboard_router.get("/ai/errors")
-async def ai_errors(request: Request, db: DbDep):
-    return await _page(request, db, "errors")
+@dashboard_router.get("/ai/universal")
+async def ai_universal(request: Request, db: DbDep):
+    return await _page(request, db, "universal")
 
 
 @dashboard_router.get("/ai/settings")
 async def ai_settings(request: Request, db: DbDep):
     return await _page(request, db, "settings")
+
+
+# ── Legacy URLs keep working so old links and bookmarks do not break ────────
+
+
+@dashboard_router.get("/ai/instances")
+async def ai_legacy_instances(request: Request):
+    return RedirectResponse("/ai/endpoints", status_code=303)
+
+
+@dashboard_router.get("/ai/instances/provider")
+async def ai_legacy_provider_instances(request: Request):
+    return RedirectResponse("/ai/endpoints", status_code=303)
+
+
+@dashboard_router.get("/ai/instances/universal")
+async def ai_legacy_universal_instances(request: Request):
+    return RedirectResponse("/ai/universal", status_code=303)
+
+
+@dashboard_router.get("/ai/instances/detail/{instance_id}")
+async def ai_legacy_instance_detail(request: Request, instance_id: str):
+    return RedirectResponse(f"/ai/endpoints/detail/{instance_id}", status_code=303)
+
+
+@dashboard_router.get("/ai/credentials")
+async def ai_legacy_credentials(request: Request):
+    return RedirectResponse("/ai/providers", status_code=303)
+
+
+@dashboard_router.get("/ai/capabilities")
+async def ai_legacy_capabilities(request: Request):
+    return RedirectResponse("/ai/catalog", status_code=303)
+
+
+@dashboard_router.get("/ai/mappings")
+async def ai_legacy_mappings(request: Request):
+    return RedirectResponse("/ai/universal", status_code=303)
+
+
+@dashboard_router.get("/ai/routing")
+async def ai_legacy_routing(request: Request):
+    return RedirectResponse("/ai/settings", status_code=303)
+
+
+@dashboard_router.get("/ai/analytics")
+async def ai_legacy_analytics(request: Request):
+    return RedirectResponse("/ai/settings", status_code=303)
+
+
+@dashboard_router.get("/ai/health")
+async def ai_legacy_health(request: Request):
+    return RedirectResponse("/ai/settings", status_code=303)
+
+
+@dashboard_router.get("/ai/errors")
+async def ai_legacy_errors(request: Request):
+    return RedirectResponse("/ai/settings", status_code=303)
 
 
 # ── Providers, credentials and discovery ───────────────────────────────────
@@ -627,6 +666,203 @@ async def ai_save_variants(
         raise HTTPException(status_code=404, detail="Model not found.")
     flash(request, f"Saved {len(variants)} variety name(s) for this model.")
     return _redirect(request, "/ai/catalog")
+
+
+# ── Model profiles ──────────────────────────────────────────────────────────
+
+
+@dashboard_router.post("/ai/profiles")
+async def ai_create_profile(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()],
+    name: Annotated[str, Form()],
+    model_id: Annotated[str, Form()],
+    credential_id: Annotated[str, Form()] = "",
+    credential_rotation: Annotated[str, Form()] = "round_robin",
+    variant: Annotated[str, Form()] = "",
+    base_url_override: Annotated[str, Form()] = "",
+    priority: Annotated[str, Form()] = "100",
+):
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.create_profile(
+            db,
+            provider_key=provider_key,
+            name=name,
+            model_id=model_id,
+            credential_id=credential_id or None,
+            credential_rotation=(
+                credential_rotation if credential_rotation in CREDENTIAL_ROTATIONS else "round_robin"
+            ),
+            variant=variant,
+            base_url_override=base_url_override,
+            priority=int(priority or 100),
+        )
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+    else:
+        flash(request, f"Model profile '{record.name}' created.")
+    return _redirect(request, "/ai/profiles")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/update")
+async def ai_update_profile(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    name: Annotated[str, Form()] = "",
+    model_id: Annotated[str, Form()] = "",
+    credential_id: Annotated[str, Form()] = "",
+    credential_rotation: Annotated[str, Form()] = "round_robin",
+    variant: Annotated[str, Form()] = "",
+    base_url_override: Annotated[str, Form()] = "",
+    priority: Annotated[str, Form()] = "100",
+    enabled: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        await catalog.update_profile(
+            db,
+            profile_id,
+            name=name,
+            model_id=model_id,
+            credential_id=credential_id,
+            credential_rotation=(
+                credential_rotation if credential_rotation in CREDENTIAL_ROTATIONS else "round_robin"
+            ),
+            variant=variant,
+            base_url_override=base_url_override,
+            priority=int(priority or 100),
+            enabled=enabled in {"on", "true", "1"},
+        )
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+    else:
+        flash(request, "Model profile updated.")
+    return _redirect(request, f"/ai/profiles/detail/{profile_id}")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/toggle")
+async def ai_toggle_profile(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    enabled: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    record = await catalog.get_profile(db, profile_id)
+    if record is not None:
+        await catalog.update_profile(db, profile_id, enabled=enabled in {"on", "true", "1"})
+    return _redirect(request, "/ai/profiles")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/delete")
+async def ai_delete_profile(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    _guard(request, csrf_token)
+    removed = await catalog.delete_profile(db, profile_id)
+    flash(
+        request,
+        "Model profile removed." if removed else "Model profile not found.",
+        "success" if removed else "error",
+    )
+    return _redirect(request, "/ai/profiles")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/duplicate")
+async def ai_duplicate_profile(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    new_name: Annotated[str, Form()] = "",
+    new_slug: Annotated[str, Form()] = "",
+    model_id: Annotated[str, Form()] = "",
+    credential_id: Annotated[str, Form()] = "",
+    variant: Annotated[str, Form()] = "",
+    base_url_override: Annotated[str, Form()] = "",
+    priority: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.duplicate_profile(
+            db,
+            profile_id,
+            new_name=new_name,
+            new_slug=new_slug,
+            model_id=model_id,
+            credential_id=credential_id or None,
+            variant=variant or None,
+            base_url_override=base_url_override or None,
+            priority=int(priority) if priority.strip() else None,
+        )
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, "/ai/profiles")
+    flash(request, f"Duplicated as '{record.name}'. Adjust the model or credential, then save.")
+    return _redirect(request, f"/ai/profiles/detail/{record.id}")
+
+
+# ── Attach profiles to MCP endpoints ────────────────────────────────────────
+
+
+@dashboard_router.post("/ai/instances/{instance_id}/profiles")
+async def ai_attach_profile(
+    request: Request,
+    instance_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    profile_id: Annotated[str, Form()],
+    alias: Annotated[str, Form()] = "",
+    priority: Annotated[str, Form()] = "0",
+):
+    _guard(request, csrf_token)
+    try:
+        await catalog.attach_profile(
+            db, instance_id, profile_id, alias=alias, priority=int(priority or 0)
+        )
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+    else:
+        flash(request, "Profile attached to this MCP endpoint.")
+    return _redirect(request, f"/ai/endpoints/detail/{instance_id}")
+
+
+@dashboard_router.post("/ai/instance-profiles/{link_id}/toggle")
+async def ai_toggle_instance_profile(
+    request: Request,
+    instance_id: str,
+    link_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    enabled: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    await catalog.set_instance_profile_enabled(
+        db, link_id, enabled in {"on", "true", "1"}
+    )
+    return _redirect(request, f"/ai/endpoints/detail/{instance_id}")
+
+
+@dashboard_router.post("/ai/instance-profiles/{link_id}/delete")
+async def ai_detach_profile(
+    request: Request,
+    instance_id: str,
+    link_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    _guard(request, csrf_token)
+    await catalog.detach_profile(db, link_id)
+    return _redirect(request, f"/ai/endpoints/detail/{instance_id}")
 
 
 # ── MCP instances ───────────────────────────────────────────────────────────

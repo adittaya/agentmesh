@@ -1328,6 +1328,226 @@ def test_key_health_counts_for_dashboard(client: TestClient) -> None:
     assert counts["invalid"] == 1
 
 
+# ── Model profiles ──────────────────────────────────────────────────────────
+
+
+def test_profile_crud_and_duplicate(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "prof-key", "Production", 100))
+    model_a = client.portal.call(
+        lambda: _add_model("openrouter", "profile-a", ["text.chat"], name="Model A")
+    )
+    model_b = client.portal.call(
+        lambda: _add_model("openrouter", "profile-b", ["text.chat"], name="Model B")
+    )
+
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db,
+                provider_key="openrouter",
+                name="Main GPT",
+                model_id=model_a,
+                credential_rotation="round_robin",
+                priority=50,
+            )
+            return row.id
+
+    profile_id = client.portal.call(_create)
+
+    async def _duplicate() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.duplicate_profile(db, profile_id, new_name="Backup Model", model_id=model_b)
+            return {"id": row.id, "name": row.name, "slug": row.slug, "model_id": row.model_id}
+
+    dup = client.portal.call(_duplicate)
+    assert dup["name"] == "Backup Model"
+    assert dup["model_id"] == model_b
+    assert dup["slug"] != "" and dup["id"] != profile_id
+
+    # The duplicate references an existing credential, never copies a secret.
+    async def _dup_credential() -> str | None:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_profile(db, dup["id"])
+            assert row is not None
+            return row.credential_id
+
+    assert client.portal.call(_dup_credential) is None  # auto-select when not pinned
+
+
+def test_profile_pins_credential_and_variant(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key_a = client.portal.call(lambda: _add_key("openrouter", "pin-key-a", "A", 100))
+    client.portal.call(lambda: _add_key("openrouter", "pin-key-b", "B", 100))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "pin-model", ["text.chat", "text.reasoning"])
+    )
+
+    async def _set_variant_and_profile() -> str:
+        async with AsyncSessionLocal() as db:
+            model = await catalog.get_model(db, model_id)
+            assert model is not None
+            await catalog.set_model_variants(
+                db, model_id, [{"id": "high", "label": "High", "params": {"reasoning_effort": "high"}}]
+            )
+            row = await catalog.create_profile(
+                db,
+                provider_key="openrouter",
+                name="Pinned",
+                model_id=model_id,
+                credential_id=key_a,
+                variant="high",
+            )
+            return row.id
+
+    profile_id = client.portal.call(_set_variant_and_profile)
+    instance_id = client.portal.call(
+        lambda: _create_instance("Pin", "pin-inst", "provider", provider="openrouter")
+    )
+
+    async def _attach() -> None:
+        async with AsyncSessionLocal() as db:
+            await catalog.attach_profile(db, instance_id, profile_id)
+
+    client.portal.call(_attach)
+
+    captured: list[dict[str, Any]] = []
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        captured.append({"key": api_key, "payload": payload or {}})
+        return ProviderResponse(
+            provider_key=spec.key, model_id=model, operation=operation, text="ok"
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "ok"
+    # The profile pinned key A and its variant's option patch was applied.
+    assert captured[0]["key"] == "pin-key-a"
+    assert captured[0]["payload"]["options"] == {"reasoning_effort": "high"}
+
+
+def test_profile_provider_isolation_enforced(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "iso-key"))
+    client.portal.call(lambda: _add_key("openai", "iso-key-2"))
+    openai_model = client.portal.call(lambda: _add_model("openai", "iso-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Iso", "iso-inst", "provider", provider="openrouter")
+    )
+
+    async def _create_openai_profile() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db, provider_key="openai", name="OpenAI profile", model_id=openai_model
+            )
+            return row.id
+
+    profile_id = client.portal.call(_create_openai_profile)
+
+    async def _attach_wrong_provider() -> str:
+        try:
+            async with AsyncSessionLocal() as db:
+                await catalog.attach_profile(db, instance_id, profile_id)
+            return "attached"
+        except ValueError as exc:
+            return str(exc)
+
+    assert "own provider" in client.portal.call(_attach_wrong_provider)
+
+
+# ── Restructured navigation ────────────────────────────────────────────────
+
+
+def test_restructured_navigation_pages_render(client: TestClient) -> None:
+    _signin(client)
+    paths = [
+        "/ai",
+        "/ai/providers",
+        "/ai/catalog",
+        "/ai/profiles",
+        "/ai/endpoints",
+        "/ai/universal",
+        "/ai/settings",
+    ]
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 200, f"{path}: {response.text[:300]}"
+        assert 'class="ai-tabs"' in response.text
+
+
+def test_legacy_ai_urls_redirect(client: TestClient) -> None:
+    _signin(client)
+    expectations = [
+        ("/ai/instances", "/ai/endpoints"),
+        ("/ai/instances/provider", "/ai/endpoints"),
+        ("/ai/instances/universal", "/ai/universal"),
+        ("/ai/credentials", "/ai/providers"),
+        ("/ai/capabilities", "/ai/catalog"),
+        ("/ai/mappings", "/ai/universal"),
+        ("/ai/routing", "/ai/settings"),
+        ("/ai/analytics", "/ai/settings"),
+        ("/ai/health", "/ai/settings"),
+        ("/ai/errors", "/ai/settings"),
+    ]
+    for old, new in expectations:
+        response = client.get(old, follow_redirects=False)
+        assert response.status_code == 303, old
+        assert response.headers["location"] == new, old
+
+
+def test_attach_profile_to_endpoint_routes_through_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "attach-key"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "attach-model", ["text.chat"])
+    )
+
+    async def _create_profile() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db, provider_key="openrouter", name="Attached", model_id=model_id
+            )
+            return row.id
+
+    profile_id = client.portal.call(_create_profile)
+    instance_id = client.portal.call(
+        lambda: _create_instance("Attach", "attach-inst", "provider", provider="openrouter")
+    )
+
+    token = _csrf(client, f"/ai/endpoints/detail/{instance_id}")
+    attached = client.post(
+        f"/ai/instances/{instance_id}/profiles",
+        data={"csrf_token": token, "profile_id": profile_id},
+        follow_redirects=False,
+    )
+    assert attached.status_code == 303
+
+    captured: list[str] = []
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        captured.append(model)
+        return ProviderResponse(
+            provider_key=spec.key, model_id=model, operation=operation, text="via profile"
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "via profile"
+    assert captured == ["attach-model"]
+
+    # The endpoint detail page lists the attached profile.
+    detail = client.get(f"/ai/endpoints/detail/{instance_id}")
+    assert detail.status_code == 200
+    assert "Attached" in detail.text
+
+
 # ── Duplicate and test playground ──────────────────────────────────────────
 
 

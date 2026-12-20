@@ -236,6 +236,86 @@ class MCPInstanceModel(Base):
     )
 
 
+class AIModelProfile(Base):
+    """A reusable, named model configuration under one provider connection.
+
+    A profile is the unit the administrator actually thinks in: "Main GPT on the
+    Production account". It binds a discovered (or manually registered) model to
+    *how* it should be served — which credential (a specific key, or automatic
+    selection across the provider's pool), an optional model variant, an optional
+    base URL override, and a routing priority. Profiles are independent of any
+    single MCP endpoint, so one provider can host many profiles and endpoints can
+    reuse them. Secrets are never stored here; a profile only references an
+    existing credential by id.
+    """
+
+    __tablename__ = "ai_model_profiles"
+    __table_args__ = (
+        UniqueConstraint("project_id", "slug", name="uq_ai_profile_project_slug"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    model_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Null credential means "pick automatically" from the provider's pool.
+    credential_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("ai_provider_credentials.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    credential_rotation: Mapped[str] = mapped_column(String(30), nullable=False, default="round_robin")
+    variant: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    base_url_override: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class MCPInstanceProfile(Base):
+    """Links an MCP endpoint to a model profile it exposes.
+
+    Provider-based endpoints reference profiles from a single provider; universal
+    endpoints reference profiles across several. The link can override the
+    profile's priority or attach a local alias without touching the profile.
+    """
+
+    __tablename__ = "ai_instance_profiles"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "profile_id", name="uq_ai_instance_profile"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    instance_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_model_profiles.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    alias: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
 class UniversalAlias(Base):
     """A stable logical model id, independent of physical provider model ids."""
 

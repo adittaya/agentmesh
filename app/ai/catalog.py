@@ -20,11 +20,13 @@ from app.ai.models import (
     AICustomProvider,
     AIErrorLog,
     AIModel,
+    AIModelProfile,
     AIProviderConfig,
     AIProviderCredential,
     AIUsageRecord,
     MCPInstance,
     MCPInstanceModel,
+    MCPInstanceProfile,
     UniversalAlias,
     UniversalAliasImplementation,
 )
@@ -996,6 +998,350 @@ async def remove_instance_model(db: AsyncSession, assignment_id: str) -> bool:
         select(MCPInstanceModel).where(
             MCPInstanceModel.id == assignment_id,
             MCPInstanceModel.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    await db.delete(row)
+    await db.commit()
+    return True
+
+
+# ── Model profiles ──────────────────────────────────────────────────────────
+
+
+def normalize_profile_slug(value: str) -> str:
+    return normalize_slug(value)
+
+
+def public_profile(
+    record: AIModelProfile,
+    model: AIModel | None,
+    credential: AIProviderCredential | None,
+) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "provider_key": record.provider_key,
+        "slug": record.slug,
+        "name": record.name,
+        "model_id": record.model_id,
+        "model": public_model(model) if model else None,
+        "credential_id": record.credential_id,
+        "credential": public_credential(credential) if credential else None,
+        "credential_rotation": record.credential_rotation,
+        "variant": record.variant,
+        "base_url_override": record.base_url_override,
+        "priority": record.priority,
+        "enabled": bool(record.enabled),
+        "config": loads(record.config_json, {}),
+    }
+
+
+async def list_profiles(
+    db: AsyncSession, provider_key: str | None = None
+) -> list[dict[str, Any]]:
+    query = select(AIModelProfile).where(AIModelProfile.project_id == get_project_id(db))
+    if provider_key:
+        query = query.where(
+            AIModelProfile.provider_key == normalized_provider_key(provider_key)
+        )
+    records = list((await db.scalars(query.order_by(AIModelProfile.name))).all())
+    models = {row.id: row for row in await list_models(db)}
+    credentials = {row.id: row for row in await list_credentials(db)}
+    return [
+        public_profile(record, models.get(record.model_id), credentials.get(record.credential_id))
+        for record in records
+    ]
+
+
+async def get_profile(db: AsyncSession, profile_id: str) -> AIModelProfile | None:
+    return await db.scalar(
+        select(AIModelProfile).where(
+            AIModelProfile.id == profile_id,
+            AIModelProfile.project_id == get_project_id(db),
+        )
+    )
+
+
+async def get_profile_by_slug(db: AsyncSession, slug: str) -> AIModelProfile | None:
+    return await db.scalar(
+        select(AIModelProfile).where(
+            AIModelProfile.slug == normalize_profile_slug(slug),
+            AIModelProfile.project_id == get_project_id(db),
+        )
+    )
+
+
+async def _unique_profile_slug(db: AsyncSession, desired: str) -> str:
+    base = normalize_profile_slug(desired) or "profile"
+    if await get_profile_by_slug(db, base) is None:
+        return base
+    digest = hashlib.sha256(f"{base}{utcnow().isoformat()}{new_uuid()}".encode()).hexdigest()[:6]
+    hashed = f"{base}-{digest}"[:80]
+    if await get_profile_by_slug(db, hashed) is None:
+        return hashed
+    for counter in range(2, 200):
+        candidate = f"{base}-{counter}"[:80]
+        if await get_profile_by_slug(db, candidate) is None:
+            return candidate
+    raise ValueError("Could not generate a unique profile id.")
+
+
+async def create_profile(
+    db: AsyncSession,
+    *,
+    provider_key: str,
+    name: str,
+    model_id: str,
+    slug: str = "",
+    credential_id: str | None = None,
+    credential_rotation: str = "round_robin",
+    variant: str = "",
+    base_url_override: str = "",
+    priority: int = 100,
+    enabled: bool = True,
+) -> AIModelProfile:
+    key = normalized_provider_key(provider_key)
+    if get_provider(key) is None and await get_custom_provider(db, key) is None:
+        raise ValueError(f"Unknown provider: {provider_key}")
+    model = await get_model(db, model_id)
+    if model is None:
+        raise ValueError("Model not found. Scan or register the model first.")
+    if model.provider_key != key:
+        raise ValueError("That model belongs to a different provider.")
+    if credential_id:
+        credential = await get_credential(db, credential_id)
+        if credential is None or credential.provider_key != key:
+            raise ValueError("Credential not found for this provider.")
+    slug = await _unique_profile_slug(db, slug or name)
+    record = AIModelProfile(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        provider_key=key,
+        slug=slug,
+        name=(name or slug).strip()[:120],
+        model_id=model.id,
+        credential_id=credential_id or None,
+        credential_rotation=credential_rotation,
+        variant=(variant or "").strip()[:120],
+        base_url_override=(base_url_override or "").strip()[:500],
+        priority=int(priority),
+        enabled=bool(enabled),
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    db.add(record)
+    await db.commit()
+    return record
+
+
+async def update_profile(
+    db: AsyncSession,
+    profile_id: str,
+    *,
+    name: str | None = None,
+    model_id: str | None = None,
+    credential_id: str | None = None,
+    credential_rotation: str | None = None,
+    variant: str | None = None,
+    base_url_override: str | None = None,
+    priority: int | None = None,
+    enabled: bool | None = None,
+) -> AIModelProfile | None:
+    record = await get_profile(db, profile_id)
+    if record is None:
+        return None
+    if name is not None:
+        record.name = name.strip()[:120] or record.name
+    if model_id is not None and model_id != record.model_id:
+        model = await get_model(db, model_id)
+        if model is None:
+            raise ValueError("Model not found.")
+        if model.provider_key != record.provider_key:
+            raise ValueError("That model belongs to a different provider.")
+        record.model_id = model.id
+    if credential_id is not None:
+        if credential_id:
+            credential = await get_credential(db, credential_id)
+            if credential is None or credential.provider_key != record.provider_key:
+                raise ValueError("Credential not found for this provider.")
+            record.credential_id = credential.id
+        else:
+            record.credential_id = None
+    if credential_rotation is not None:
+        record.credential_rotation = credential_rotation
+    if variant is not None:
+        record.variant = variant.strip()[:120]
+    if base_url_override is not None:
+        record.base_url_override = base_url_override.strip()[:500]
+    if priority is not None:
+        record.priority = int(priority)
+    if enabled is not None:
+        record.enabled = bool(enabled)
+    record.updated_at = utcnow()
+    await db.commit()
+    return record
+
+
+async def delete_profile(db: AsyncSession, profile_id: str) -> bool:
+    record = await get_profile(db, profile_id)
+    if record is None:
+        return False
+    await db.execute(delete(MCPInstanceProfile).where(MCPInstanceProfile.profile_id == record.id))
+    await db.delete(record)
+    await db.commit()
+    return True
+
+
+async def duplicate_profile(
+    db: AsyncSession,
+    profile_id: str,
+    *,
+    new_name: str = "",
+    new_slug: str = "",
+    model_id: str = "",
+    credential_id: str | None = None,
+    variant: str | None = None,
+    base_url_override: str | None = None,
+    priority: int | None = None,
+) -> AIModelProfile:
+    """Copy a profile's configuration as an independent new profile.
+
+    Secrets are never copied: the duplicate references an existing credential by
+    id (defaulting to the source's, which the administrator can change) rather
+    than duplicating key material. The model, variant, base URL override and
+    priority can each be replaced for the new profile.
+    """
+
+    source = await get_profile(db, profile_id)
+    if source is None:
+        raise ValueError("Model profile not found.")
+    target_model = model_id or source.model_id
+    target_credential = credential_id if credential_id is not None else source.credential_id
+    return await create_profile(
+        db,
+        provider_key=source.provider_key,
+        name=new_name or f"{source.name} (copy)",
+        slug=new_slug,
+        model_id=target_model,
+        credential_id=target_credential,
+        credential_rotation=source.credential_rotation,
+        variant=source.variant if variant is None else variant,
+        base_url_override=source.base_url_override if base_url_override is None else base_url_override,
+        priority=source.priority if priority is None else priority,
+        enabled=source.enabled,
+    )
+
+
+# ── Instance ↔ profile links ────────────────────────────────────────────────
+
+
+async def list_instance_profiles(db: AsyncSession, instance_id: str) -> list[dict[str, Any]]:
+    rows = (
+        await db.scalars(
+            select(MCPInstanceProfile)
+            .where(
+                MCPInstanceProfile.project_id == get_project_id(db),
+                MCPInstanceProfile.instance_id == instance_id,
+            )
+            .order_by(MCPInstanceProfile.priority, MCPInstanceProfile.created_at)
+        )
+    ).all()
+    profiles = {row.id: row for row in await _all_profiles(db)}
+    models = {row.id: row for row in await list_models(db)}
+    credentials = {row.id: row for row in await list_credentials(db)}
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        profile = profiles.get(row.profile_id)
+        if profile is None:
+            continue
+        result.append(
+            {
+                "id": row.id,
+                "instance_id": row.instance_id,
+                "profile_id": row.profile_id,
+                "enabled": bool(row.enabled),
+                "alias": row.alias,
+                "priority": row.priority,
+                "profile": public_profile(
+                    profile, models.get(profile.model_id), credentials.get(profile.credential_id)
+                ),
+            }
+        )
+    return result
+
+
+async def _all_profiles(db: AsyncSession) -> list[AIModelProfile]:
+    return list(
+        (
+            await db.scalars(
+                select(AIModelProfile).where(AIModelProfile.project_id == get_project_id(db))
+            )
+        ).all()
+    )
+
+
+async def attach_profile(
+    db: AsyncSession,
+    instance_id: str,
+    profile_id: str,
+    *,
+    alias: str = "",
+    priority: int = 0,
+    enabled: bool = True,
+) -> MCPInstanceProfile:
+    instance = await get_instance(db, instance_id)
+    profile = await get_profile(db, profile_id)
+    if instance is None or profile is None:
+        raise ValueError("Instance or profile not found.")
+    if instance.instance_type == "provider" and profile.provider_key != instance.provider_key:
+        raise ValueError("A provider-based MCP can only use profiles from its own provider.")
+    if instance.instance_type == "universal" and profile.provider_key not in loads(
+        instance.provider_keys_json, []
+    ):
+        raise ValueError("Profile provider is not enabled for this universal MCP.")
+    existing = await db.scalar(
+        select(MCPInstanceProfile).where(
+            MCPInstanceProfile.instance_id == instance_id,
+            MCPInstanceProfile.profile_id == profile_id,
+        )
+    )
+    if existing is not None:
+        raise ValueError("This profile is already attached to the MCP.")
+    row = MCPInstanceProfile(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        instance_id=instance_id,
+        profile_id=profile_id,
+        enabled=bool(enabled),
+        alias=(alias or "").strip()[:120],
+        priority=int(priority),
+        created_at=utcnow(),
+    )
+    db.add(row)
+    await db.commit()
+    return row
+
+
+async def set_instance_profile_enabled(db: AsyncSession, link_id: str, enabled: bool) -> bool:
+    row = await db.scalar(
+        select(MCPInstanceProfile).where(
+            MCPInstanceProfile.id == link_id,
+            MCPInstanceProfile.project_id == get_project_id(db),
+        )
+    )
+    if row is None:
+        return False
+    row.enabled = bool(enabled)
+    await db.commit()
+    return True
+
+
+async def detach_profile(db: AsyncSession, link_id: str) -> bool:
+    row = await db.scalar(
+        select(MCPInstanceProfile).where(
+            MCPInstanceProfile.id == link_id,
+            MCPInstanceProfile.project_id == get_project_id(db),
         )
     )
     if row is None:
