@@ -209,7 +209,21 @@ patch into the request.
 Operator flow: store a key → validate it in Health Monitoring → Scan models in
 AI Providers → enable models and assign them to an instance (or create universal
 mappings) → copy the MCP URL from the instance page. Agents only need that URL;
-they never supply provider keys.
+they never supply provider keys. The AI Overview page shows this as a five-step
+setup flow that tracks real progress.
+
+Two workflow accelerators:
+
+- **Duplicate** — providers often meter quotas per model, so serving a sibling
+  model as its own endpoint would otherwise mean redoing the whole setup. The
+  Duplicate action on any MCP instance clones its provider binding, routing
+  policy, retry/rotation config and model assignments under a fresh id (hash-
+  suffixed automatically, or your own). Keys are shared through the provider,
+  never copied, and the copy starts disabled so it is reviewed before serving.
+- **Test** — the instance detail page has a live playground that runs one real
+  request through the routing engine (same keys, rotation and failover as a live
+  agent call) and reports which model/key served it, so the setup can be
+  verified before the URL is shared.
 
 ### Resilience: key rotation, quota handling and retries
 

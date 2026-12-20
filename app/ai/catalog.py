@@ -820,6 +820,86 @@ async def delete_instance(db: AsyncSession, instance_id: str) -> bool:
     return True
 
 
+async def _unique_instance_slug(db: AsyncSession, desired: str) -> str:
+    """Return a slug that is free in this project, hashing if needed.
+
+    A user-supplied id is honored when it is free. Otherwise a short hash of the
+    desired id plus a timestamp is appended so duplicates never collide, with a
+    numeric counter as a final fallback.
+    """
+
+    base = normalize_slug(desired) or "mcp"
+    if await get_instance_by_slug(db, base) is None:
+        return base
+    digest = hashlib.sha256(f"{base}{utcnow().isoformat()}{new_uuid()}".encode()).hexdigest()[:6]
+    hashed = f"{base}-{digest}"[:80]
+    if await get_instance_by_slug(db, hashed) is None:
+        return hashed
+    for counter in range(2, 200):
+        candidate = f"{base}-{counter}"[:80]
+        if await get_instance_by_slug(db, candidate) is None:
+            return candidate
+    raise ValueError("Could not generate a unique MCP id.")
+
+
+async def duplicate_instance(
+    db: AsyncSession,
+    source_id: str,
+    *,
+    new_slug: str = "",
+    new_name: str = "",
+) -> MCPInstance:
+    """Clone an MCP instance so a sibling model can be served quickly.
+
+    Providers often meter quotas per model, so running a second model from the
+    same provider as its own endpoint means repeating the whole setup. This
+    copies the instance's provider binding, routing policy, retry/rotation
+    configuration and model assignments, then hands back a new instance with a
+    fresh id. Keys are shared through the provider (never copied), and the
+    duplicate starts disabled so it is reviewed before it serves traffic.
+    """
+
+    source = await get_instance(db, source_id)
+    if source is None:
+        raise ValueError("MCP instance not found.")
+    slug = await _unique_instance_slug(db, new_slug or f"{source.slug}-copy")
+    record = MCPInstance(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        slug=slug,
+        name=(new_name.strip()[:120] if new_name.strip() else f"{source.name} (copy)"),
+        description=source.description,
+        instance_type=source.instance_type,
+        provider_key=source.provider_key,
+        provider_keys_json=source.provider_keys_json,
+        enabled=False,
+        routing_policy=source.routing_policy,
+        round_robin_cursor=0,
+        config_json=source.config_json,
+        health_status="unknown",
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    db.add(record)
+    await db.commit()
+    for assignment in await list_instance_models(db, source.id):
+        db.add(
+            MCPInstanceModel(
+                id=new_uuid(),
+                project_id=get_project_id(db),
+                instance_id=record.id,
+                model_id=assignment["model_id"],
+                enabled=bool(assignment["enabled"]),
+                priority=int(assignment["priority"]),
+                alias=assignment["alias"],
+                required_capabilities_json=dumps(assignment["required_capabilities"]),
+                created_at=utcnow(),
+            )
+        )
+    await db.commit()
+    return record
+
+
 # ── Instance model assignments ──────────────────────────────────────────────
 
 

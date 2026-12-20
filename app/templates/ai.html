@@ -37,6 +37,12 @@
 
 {# ── AI Overview ───────────────────────────────────────────────────────── #}
 {% if section == 'overview' %}
+{% set has_key = credentials|length > 0 %}
+{% set has_scanned = models|selectattr('source', 'equalto', 'discovered')|list|length > 0 %}
+{% set has_enabled_model = models|selectattr('enabled')|list|length > 0 %}
+{% set has_instance = instances|length > 0 %}
+{% set has_live = instances|selectattr('enabled')|list|length > 0 %}
+{% set flow_done = ([has_key, has_scanned, has_enabled_model, has_instance, has_live]|select) | list | length %}
 <section class="card" aria-labelledby="ai-overview-title">
   <div class="card-head"><div><h2 id="ai-overview-title">Infrastructure at a glance</h2><p class="hint">Everything below is read from this project's database.</p></div><span class="tier-label">Live</span></div>
   <div class="card-body">
@@ -46,32 +52,60 @@
       <div class="metric-card"><span class="metric-label">Healthy keys</span><strong class="metric-value">{{ credentials|selectattr('status', 'equalto', 'healthy')|list|length }}</strong><span class="hint">of {{ credentials|length }} stored</span></div>
       <div class="metric-card"><span class="metric-label">Enabled models</span><strong class="metric-value">{{ models|selectattr('enabled')|list|length }}</strong><span class="hint">of {{ models|length }} discovered/manual</span></div>
     </div>
-    <div class="grid-2 ai-overview-grid">
-      <div class="item-card">
-        <div class="item-card-head"><h3>Getting started</h3>{{ icon('rocket') }}</div>
-        <ol class="ai-steps">
-          <li>Store an encrypted key for a provider under <a href="/ai/credentials">API Credentials</a>.</li>
-          <li>Press <strong>Validate</strong> in <a href="/ai/health">Health Monitoring</a> to verify it against the real API.</li>
-          <li>Run <strong>Discover</strong> in <a href="/ai/providers">AI Providers</a> to populate the <a href="/ai/catalog">Model Catalog</a> from live metadata.</li>
-          <li>Create a <a href="/ai/instances">provider-based or universal MCP instance</a> and assign models to it.</li>
-          <li>Point your agent at <code>{{ mcp_base }}/AI/{slug}/MCP</code> — no AgentMesh bearer token required.</li>
-        </ol>
-      </div>
-      <div class="item-card">
-        <div class="item-card-head"><h3>MCP instances</h3>{{ icon('server') }}</div>
-        {% for item in instances %}
-        <div class="list-item ai-compact-row">
-          <div class="list-main--grow">
-            <strong>{{ item.name }}</strong>
-            <p class="hint mono">{{ item.path }}</p>
-          </div>
-          <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Provider' if item.type == 'provider' else 'Universal' }}</span>
-          <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Open</a>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-flow-title">
+  <div class="card-head"><div><h2 id="ai-flow-title">Your setup flow</h2><p class="hint">Five steps from zero to a live model endpoint. Completed steps are detected from your real data.</p></div><span class="tier-label">{{ flow_done }} / 5 done</span></div>
+  <div class="card-body">
+    <ol class="ai-flow">
+      <li class="ai-flow-step {{ 'is-done' if has_key }}">
+        <span class="ai-flow-dot">{{ icon('check') if has_key else '1' }}</span>
+        <div class="ai-flow-copy"><strong>Add a provider key</strong><span class="hint">Encrypted, multiple keys per provider for rotation.</span></div>
+        <a class="btn btn-sm {{ '' if has_key else 'btn-primary' }}" href="/ai/credentials">{{ 'Add another' if has_key else 'Add a key' }}</a>
+      </li>
+      <li class="ai-flow-step {{ 'is-done' if has_scanned }}">
+        <span class="ai-flow-dot">{{ icon('check') if has_scanned else '2' }}</span>
+        <div class="ai-flow-copy"><strong>Scan models</strong><span class="hint">One tap pulls the provider's live models and varieties.</span></div>
+        <a class="btn btn-sm {{ '' if has_scanned else 'btn-primary' }}" href="/ai/providers">{{ 'Scan again' if has_scanned else 'Scan models' }}</a>
+      </li>
+      <li class="ai-flow-step {{ 'is-done' if has_enabled_model }}">
+        <span class="ai-flow-dot">{{ icon('check') if has_enabled_model else '3' }}</span>
+        <div class="ai-flow-copy"><strong>Enable models</strong><span class="hint">Pick which scanned models may serve requests.</span></div>
+        <a class="btn btn-sm {{ '' if has_enabled_model else 'btn-primary' }}" href="/ai/catalog">{{ 'Review' if has_enabled_model else 'Open catalog' }}</a>
+      </li>
+      <li class="ai-flow-step {{ 'is-done' if has_instance }}">
+        <span class="ai-flow-dot">{{ icon('check') if has_instance else '4' }}</span>
+        <div class="ai-flow-copy"><strong>Create an MCP</strong><span class="hint">Bind models to a provider or universal endpoint.</span></div>
+        <a class="btn btn-sm {{ '' if has_instance else 'btn-primary' }}" href="/ai/instances">{{ 'Add another' if has_instance else 'Create MCP' }}</a>
+      </li>
+      <li class="ai-flow-step {{ 'is-done' if has_live }}">
+        <span class="ai-flow-dot">{{ icon('check') if has_live else '5' }}</span>
+        <div class="ai-flow-copy"><strong>Test &amp; share</strong><span class="hint">Verify with a live request, then copy the URL to your agent.</span></div>
+        {% if instances %}<a class="btn btn-sm {{ '' if has_live else 'btn-primary' }}" href="/ai/instances/detail/{{ instances[0].id }}">Open first MCP</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Locked</span>{% endif %}
+      </li>
+    </ol>
+    <p class="hint ai-flow-note">{{ icon('info') }} Need a second model from the same provider with its own quota? Open any MCP and use <strong>Duplicate</strong> — it clones the provider, keys, routing and models so you only swap the model.</p>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-overview-instances-title">
+  <div class="card-head"><div><h2 id="ai-overview-instances-title">MCP instances</h2><p class="hint">Your live model endpoints.</p></div><a class="btn btn-sm" href="/ai/instances">{{ icon('plus') }} New</a></div>
+  <div class="card-body">
+    <div class="list">
+      {% for item in instances %}
+      <div class="list-item ai-compact-row">
+        <div class="list-main--grow">
+          <strong>{{ item.name }}</strong>
+          <p class="hint mono">{{ item.path }}</p>
         </div>
-        {% else %}
-        <div class="empty">{{ icon('server', 'icon') }}<strong>No MCP instances yet</strong><p>Create one to expose models to agents.</p><a class="btn btn-sm btn-primary" href="/ai/instances">Create instance</a></div>
-        {% endfor %}
+        <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Provider' if item.type == 'provider' else 'Universal' }}</span>
+        <div class="copy-field ai-compact-copy"><code>{{ mcp_base }}{{ item.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ item.path }}" data-copy-label="Copied">{{ icon('copy') }}</button></div>
+        <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Open</a>
       </div>
+      {% else %}
+      <div class="empty">{{ icon('server', 'icon') }}<strong>No MCP instances yet</strong><p>Create one to expose models to agents.</p><a class="btn btn-sm btn-primary" href="/ai/instances">Create instance</a></div>
+      {% endfor %}
     </div>
   </div>
 </section>
@@ -126,6 +160,15 @@
       <div class="list-actions ai-list-actions">
         <div class="copy-field"><code>{{ mcp_base }}{{ item.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ item.path }}" data-copy-label="Copied">{{ icon('copy') }} Copy</button></div>
         <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">{{ icon('edit') }} Edit</a>
+        <details class="disclosure ai-duplicate">
+          <summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary>
+          <form method="post" action="/ai/instances/{{ item.id }}/duplicate" class="stack ai-duplicate-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ item.name }} (copy)"></label>
+            <label class="field"><span class="hint">New id — blank auto-generates a unique one</span><input class="input" name="new_slug" placeholder="{{ item.slug }}-copy"></label>
+            <button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Create duplicate</button>
+          </form>
+        </details>
       </div>
     </article>
     {% endif %}
@@ -137,7 +180,7 @@
 
 {% if section == 'instance-detail' and instance %}
 <section class="card" aria-labelledby="ai-instance-detail-title">
-  <div class="card-head"><div><h2 id="ai-instance-detail-title">{{ instance.name }}</h2><p class="hint mono">{{ instance.path }}</p></div><span class="badge badge-{{ 'active' if instance.enabled else 'expired' }}">{{ 'Enabled' if instance.enabled else 'Disabled' }}</span></div>
+  <div class="card-head"><div><h2 id="ai-instance-detail-title">{{ instance.name }}</h2><p class="hint mono">{{ instance.path }}</p></div><div class="ai-detail-head-actions"><span class="badge badge-{{ 'active' if instance.enabled else 'expired' }}">{{ 'Enabled' if instance.enabled else 'Disabled' }}</span><details class="disclosure ai-duplicate"><summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary><form method="post" action="/ai/instances/{{ instance.id }}/duplicate" class="stack ai-duplicate-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ instance.name }} (copy)"></label><label class="field"><span class="hint">New id — blank auto-generates a unique one</span><input class="input" name="new_slug" placeholder="{{ instance.slug }}-copy"></label><button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Create duplicate</button></form></details></div></div>
   <div class="card-body">
     <div class="copy-field ai-detail-copy"><code>{{ mcp_base }}{{ instance.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ instance.path }}" data-copy-label="Copied">{{ icon('copy') }} Copy MCP URL</button></div>
     <form method="post" action="/ai/instances/{{ instance.id }}/update" class="stack">
@@ -190,6 +233,37 @@
     {% else %}
     <p class="info-state">{{ icon('info') }} No enabled models yet. Discover models from a validated provider first.</p>
     {% endif %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-instance-test-title">
+  <div class="card-head"><div><h2 id="ai-instance-test-title">Test this endpoint</h2><p class="hint">Send one real request through the routing engine to confirm the instance works before sharing the URL. It uses the same keys, rotation and failover as a live agent call.</p></div><span class="tier-label">{{ icon('play') }} Live</span></div>
+  <div class="card-body stack">
+    {% if test_result %}
+    <div class="ai-test-result {{ 'ai-test-ok' if test_result.ok else 'ai-test-fail' }}" role="status">
+      {% if test_result.ok %}
+      <div class="ai-test-meta">
+        <span class="badge badge-active">Succeeded</span>
+        <span class="hint">Served by <strong>{{ test_result.provider }}</strong> · <span class="mono">{{ test_result.model }}</span>{% if test_result.alias %} · alias <span class="mono">{{ test_result.alias }}</span>{% endif %}</span>
+        <span class="hint">{{ test_result.attempts }} attempt{{ '' if test_result.attempts == 1 else 's' }}</span>
+      </div>
+      <pre class="ai-test-output">{{ test_result.text }}</pre>
+      {% else %}
+      <div class="ai-test-meta"><span class="badge badge-expired">Failed</span><span class="hint mono">{{ test_result.code }}</span></div>
+      <p class="field-error">{{ test_result.error }}</p>
+      {% endif %}
+    </div>
+    {% endif %}
+    <form method="post" action="/ai/instances/{{ instance.id }}/test" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-test-operation">Operation</label><select class="input" id="ai-test-operation" name="operation"><option value="chat">chat</option><option value="complete">complete</option><option value="embed">embed</option><option value="tool_call">tool_call</option></select></div>
+        <div class="field"><label for="ai-test-model">Model (optional)</label><select class="input" id="ai-test-model" name="model"><option value="">Auto — best available</option>{% for row in assignments.get(instance.id, []) %}{% if row.model and row.enabled %}<option value="{{ row.model.model_id }}">{{ row.model.provider_key }} · {{ row.model.name }}</option>{% endif %}{% endfor %}</select></div>
+        <div class="field full"><label for="ai-test-prompt">Prompt / input</label><textarea class="input" id="ai-test-prompt" name="prompt" rows="3" required placeholder="Say hello and check the response…"></textarea></div>
+        <div class="field full"><label for="ai-test-variant">Variant (optional)</label><input class="input" id="ai-test-variant" name="variant" placeholder="e.g. high or thinking — a variety captured for the model"></div>
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('play') }} Run test request</button>
+    </form>
   </div>
 </section>
 {% endif %}
@@ -280,14 +354,15 @@
 
 {# ── API Credentials ───────────────────────────────────────────────────── #}
 {% if section == 'credentials' %}
+{% set cred_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
 <section class="card" aria-labelledby="ai-credential-add-title">
-  <div class="card-head"><div><h2 id="ai-credential-add-title">Store an encrypted key</h2><p class="hint">Keys are Fernet-encrypted at rest. The plaintext value is never displayed again. Multiple keys per provider are supported.</p></div><span class="tier-label">{{ icon('shield') }} Encrypted</span></div>
+  <div class="card-head"><div><h2 id="ai-credential-add-title">Store an encrypted key</h2><p class="hint">Keys are Fernet-encrypted at rest and the plaintext is never shown again. <strong>Add as many keys as you like per provider</strong> — they form an automatic rotation pool, so one account hitting its limit simply fails over to the next.</p></div><span class="tier-label">{{ icon('shield') }} Encrypted</span></div>
   <div class="card-body">
     <form method="post" action="/ai/providers/{{ provider_options[0].key }}/credentials" class="stack" id="ai-credential-add-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
         <div class="field"><label for="ai-credential-provider">Provider</label><select class="input" id="ai-credential-provider" name="provider_key" data-ai-credential-provider>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-credential-label">Label</label><input class="input" id="ai-credential-label" name="label" placeholder="Production key" required></div>
+        <div class="field"><label for="ai-credential-label">Label</label><input class="input" id="ai-credential-label" name="label" placeholder="Account 1 / production key" required></div>
         <div class="field"><label for="ai-credential-key">API key</label><input class="input" id="ai-credential-key" name="api_key" type="password" autocomplete="off" required></div>
         <div class="field"><label for="ai-credential-priority">Priority (higher first)</label><input class="input" id="ai-credential-priority" name="priority" type="number" value="100"></div>
       </div>
@@ -296,8 +371,29 @@
   </div>
 </section>
 
+{% if key_pool %}
+<section class="card" aria-labelledby="ai-credential-pool-title">
+  <div class="card-head"><div><h2 id="ai-credential-pool-title">Rotation pools</h2><p class="hint">How deep your failover is per provider. Keys marked rate-limited or exhausted return automatically when their limit resets.</p></div></div>
+  <div class="card-body">
+    <div class="ai-pool-grid">
+      {% for row in key_pool %}
+      <div class="ai-pool-card">
+        <div class="ai-pool-head"><strong>{{ row.provider_key }}</strong><span class="badge badge-active">{{ row.active }} active</span></div>
+        <div class="ai-pool-bar" aria-hidden="true">
+          {% for state, tone in [('active', 'ok'), ('rate_limited', 'warn'), ('quota_exhausted', 'bad'), ('temporarily_unavailable', 'warn'), ('invalid', 'bad'), ('disabled', 'neutral')] %}
+          {% if row[state] %}<span class="ai-pool-seg seg-{{ tone }}" style="flex-grow: {{ row[state] }}" title="{{ state|replace('_', ' ') }}: {{ row[state] }}"></span>{% endif %}
+          {% endfor %}
+        </div>
+        <p class="hint">{{ row.total }} key{{ '' if row.total == 1 else 's' }}{% if row.rate_limited %} · {{ row.rate_limited }} rate-limited{% endif %}{% if row.quota_exhausted %} · {{ row.quota_exhausted }} exhausted{% endif %}{% if row.invalid %} · {{ row.invalid }} invalid{% endif %}{% if row.disabled %} · {{ row.disabled }} disabled{% endif %}</p>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
 <section class="card" data-search-scope aria-labelledby="ai-credential-list-title">
-  <div class="card-head"><div><h2 id="ai-credential-list-title">Stored credentials</h2><p class="hint">Validate keys from Health Monitoring. Failed keys are cooled down with exponential backoff and circuit breakers.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-credential-list-title">Stored credentials</h2><p class="hint">Validate keys from Health Monitoring. Throttled keys cool down with backoff and circuit breakers, then recover on their own.</p></div></div>
   <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search keys…"></label></div>
   <div class="list">
     {% for item in credentials %}
@@ -305,7 +401,14 @@
       <div class="list-main--grow">
         <strong>{{ item.label }}</strong>
         <p class="hint mono">{{ item.provider_key }} · {{ item.key_hint }}</p>
-        <div class="list-meta"><span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Enabled' if item.enabled else 'Disabled' }}</span><span class="status-label status-{{ 'ok' if item.status == 'healthy' else ('warn' if item.status != 'open' else 'bad') }}">{{ item.status }}</span><span class="badge">priority {{ item.priority }}</span><span class="badge">{{ item.success_count }} ok / {{ item.failure_count }} failed</span>{% if item.cooldown_until %}<span class="badge badge-expired">cooldown {{ item.cooldown_until }}</span>{% endif %}</div>
+        <div class="list-meta">
+          <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Enabled' if item.enabled else 'Disabled' }}</span>
+          <span class="status-label status-{{ cred_tone.get(item.health_state, 'neutral') }}">{{ item.health_state|replace('_', ' ') }}</span>
+          <span class="badge">{{ item.request_count }} request{{ '' if item.request_count == 1 else 's' }}</span>
+          <span class="badge">{{ item.success_count }} ok / {{ item.failure_count }} failed</span>
+          {% if item.unavailable_reason %}<span class="badge badge-expired">{{ item.unavailable_reason }}</span>{% endif %}
+          {% if item.quota_reset_at %}<span class="badge">resets {{ item.quota_reset_at }}</span>{% endif %}
+        </div>
         {% if item.last_error %}<p class="field-error">{{ item.last_error }}</p>{% endif %}
       </div>
       <div class="list-actions ai-list-actions">

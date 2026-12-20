@@ -87,6 +87,24 @@ async def _page(
     credential_rows = await catalog.list_credentials(db)
     credentials = [catalog.public_credential(item) for item in credential_rows]
     key_health = catalog.credential_health_counts(credential_rows)
+    # Per-provider rotation pool so the admin can see the failover depth.
+    pool: dict[str, dict[str, int]] = {}
+    for row in credential_rows:
+        entry = pool.setdefault(
+            row.provider_key,
+            {
+                "total": 0,
+                "active": 0,
+                "rate_limited": 0,
+                "quota_exhausted": 0,
+                "temporarily_unavailable": 0,
+                "invalid": 0,
+                "disabled": 0,
+            },
+        )
+        entry["total"] += 1
+        entry[catalog.key_health_state(row)] += 1
+    key_pool = [{"provider_key": key, **counts} for key, counts in sorted(pool.items())]
     aliases = await catalog.list_aliases(db)
 
     def _counts(key: str) -> tuple[int, int]:
@@ -135,6 +153,7 @@ async def _page(
         custom_providers=custom_providers,
         credentials=credentials,
         key_health=key_health,
+        key_pool=key_pool,
         models=models,
         aliases=aliases,
         capability_sections=capability_sections([]),
@@ -215,7 +234,10 @@ async def ai_universal_instances(request: Request, db: DbDep):
 async def ai_instance_detail(request: Request, instance_id: str, db: DbDep):
     if await catalog.get_instance(db, instance_id) is None:
         raise HTTPException(status_code=404, detail="MCP instance not found.")
-    return await _page(request, db, "instance-detail", instance_id=instance_id)
+    test_result = request.session.pop("_ai_test_result", None)
+    return await _page(
+        request, db, "instance-detail", instance_id=instance_id, test_result=test_result
+    )
 
 
 @dashboard_router.get("/ai/providers")
@@ -702,6 +724,85 @@ async def ai_delete_instance(
     await catalog.delete_instance(db, instance_id)
     flash(request, "MCP instance removed.")
     return _redirect(request, "/ai/instances")
+
+
+@dashboard_router.post("/ai/instances/{instance_id}/duplicate")
+async def ai_duplicate_instance(
+    request: Request,
+    instance_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    new_slug: Annotated[str, Form()] = "",
+    new_name: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.duplicate_instance(
+            db, instance_id, new_slug=new_slug, new_name=new_name
+        )
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, "/ai/instances")
+    flash(
+        request,
+        f"Duplicated as '{record.slug}'. Swap in the new model, then enable it.",
+    )
+    return _redirect(request, f"/ai/instances/detail/{record.id}")
+
+
+_TEST_OPERATIONS = ("chat", "complete", "embed", "tool_call")
+
+
+@dashboard_router.post("/ai/instances/{instance_id}/test")
+async def ai_test_instance(
+    request: Request,
+    instance_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    operation: Annotated[str, Form()] = "chat",
+    prompt: Annotated[str, Form()] = "",
+    model: Annotated[str, Form()] = "",
+    variant: Annotated[str, Form()] = "",
+):
+    """Run one real request against an instance so the setup can be verified."""
+
+    _guard(request, csrf_token)
+    instance = await catalog.get_instance(db, instance_id)
+    if instance is None:
+        raise HTTPException(status_code=404, detail="MCP instance not found.")
+    operation = operation if operation in _TEST_OPERATIONS else "chat"
+    payload: dict[str, Any]
+    if operation == "embed":
+        payload = {"input": prompt}
+    else:
+        payload = {"prompt": prompt, "messages": []}
+    try:
+        routed = await execute(
+            db,
+            instance,
+            operation,
+            payload,
+            requested_model=model,
+            variant=variant,
+        )
+        result: dict[str, Any] = {
+            "ok": True,
+            "operation": operation,
+            "provider": routed.provider_key,
+            "model": routed.model_id,
+            "alias": routed.alias,
+            "credential_id": routed.credential_id,
+            "text": (routed.response.text or "")[:4000],
+            "attempts": len(routed.attempts),
+            "usage": routed.response.usage,
+        }
+    except RoutingError as exc:
+        result = {"ok": False, "operation": operation, "error": exc.message, "code": exc.code}
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("AI instance test failed")
+        result = {"ok": False, "operation": operation, "error": str(exc), "code": "unexpected"}
+    request.session["_ai_test_result"] = result
+    return _redirect(request, f"/ai/instances/detail/{instance_id}")
 
 
 @dashboard_router.post("/ai/instances/{instance_id}/models")

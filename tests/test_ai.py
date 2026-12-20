@@ -1326,3 +1326,159 @@ def test_key_health_counts_for_dashboard(client: TestClient) -> None:
     assert counts["active"] == 0
     assert counts["rate_limited"] == 1
     assert counts["invalid"] == 1
+
+
+# ── Duplicate and test playground ──────────────────────────────────────────
+
+
+def test_duplicate_instance_clones_setup_and_starts_disabled(
+    client: TestClient,
+) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "dup-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "dup-model", ["text.chat"]))
+    source_id = client.portal.call(
+        lambda: _create_instance("Source", "dup-source", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(source_id, model_id, alias="primary"))
+
+    token = _csrf(client, "/ai/instances")
+    duplicated = client.post(
+        f"/ai/instances/{source_id}/duplicate",
+        data={"csrf_token": token, "new_slug": "", "new_name": "Source copy"},
+        follow_redirects=False,
+    )
+    assert duplicated.status_code == 303
+
+    async def _inspect() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            instances = await catalog.list_instances(db)
+            copy = next((item for item in instances if item.id != source_id), None)
+            assert copy is not None
+            assignments = await catalog.list_instance_models(db, copy.id)
+            return {
+                "slug": copy.slug,
+                "name": copy.name,
+                "enabled": copy.enabled,
+                "provider_key": copy.provider_key,
+                "routing_policy": copy.routing_policy,
+                "model_ids": [item["model_id"] for item in assignments],
+                "aliases": [item["alias"] for item in assignments],
+            }
+
+    info = client.portal.call(_inspect)
+    assert info["name"] == "Source copy"
+    assert info["provider_key"] == "openrouter"
+    assert info["routing_policy"] == "priority"
+    assert info["enabled"] is False  # held for review before serving
+    assert info["model_ids"] == [model_id]
+    assert info["aliases"] == ["primary"]
+    assert info["slug"] != "dup-source"
+
+
+def test_duplicate_repeated_makes_unique_slugs(client: TestClient) -> None:
+    _signin(client)
+    source_id = client.portal.call(
+        lambda: _create_instance("Gen", "dup-gen", "provider", provider="openai")
+    )
+    token = _csrf(client, "/ai/instances")
+    slugs: set[str] = set()
+    for _ in range(3):
+        response = client.post(
+            f"/ai/instances/{source_id}/duplicate",
+            data={"csrf_token": token, "new_slug": "", "new_name": ""},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        location = response.headers["location"]
+        assert location.startswith("/ai/instances/detail/")
+        slugs.add(location.rsplit("/", 1)[-1])
+
+    async def _all_slugs() -> list[str]:
+        async with AsyncSessionLocal() as db:
+            return [item.slug for item in await catalog.list_instances(db)]
+
+    stored = client.portal.call(_all_slugs)
+    assert len(stored) == 4  # source + three duplicates
+    assert len(set(stored)) == 4  # every id is unique
+    assert all(slug.startswith("dup-gen") for slug in stored if slug != "dup-gen")
+
+
+def test_duplicate_honors_user_supplied_slug(client: TestClient) -> None:
+    _signin(client)
+    source_id = client.portal.call(
+        lambda: _create_instance("Pick", "dup-pick", "provider", provider="openai")
+    )
+    token = _csrf(client, "/ai/instances")
+    client.post(
+        f"/ai/instances/{source_id}/duplicate",
+        data={"csrf_token": token, "new_slug": "My Chosen Id!", "new_name": "Chosen"},
+        follow_redirects=False,
+    )
+
+    async def _slug() -> str:
+        async with AsyncSessionLocal() as db:
+            instance = await catalog.get_instance_by_slug(db, "my-chosen-id")
+            assert instance is not None
+            return instance.name
+
+    assert client.portal.call(_slug) == "Chosen"
+
+
+def test_instance_playground_runs_a_real_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "play-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "play-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Play", "play-inst", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    async def _fake_call(spec, api_key, model, operation, payload=None, **kwargs):
+        return ProviderResponse(
+            provider_key=spec.key, model_id=model, operation=operation, text="hello from playground"
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _fake_call)
+    token = _csrf(client, f"/ai/instances/detail/{instance_id}")
+    page = client.post(
+        f"/ai/instances/{instance_id}/test",
+        data={"csrf_token": token, "operation": "chat", "prompt": "hi"},
+        follow_redirects=True,
+    )
+    assert page.status_code == 200
+    assert "hello from playground" in page.text
+    assert "Succeeded" in page.text
+    assert "openrouter" in page.text
+
+
+def test_instance_playground_surfaces_failures(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "fail-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "fail-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Fail", "fail-inst", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    async def _always_fail(spec, api_key, model, operation, payload=None, **kwargs):
+        raise ProviderCallError(
+            "bad request", code="invalid_request", status_code=400, retryable=False
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _always_fail)
+    token = _csrf(client, f"/ai/instances/detail/{instance_id}")
+    page = client.post(
+        f"/ai/instances/{instance_id}/test",
+        data={"csrf_token": token, "operation": "chat", "prompt": "hi"},
+        follow_redirects=True,
+    )
+    assert page.status_code == 200
+    assert "Failed" in page.text
+    assert "bad request" in page.text
