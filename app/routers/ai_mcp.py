@@ -26,6 +26,23 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
+@router.get("/__ai_profile_diag", include_in_schema=False)
+async def ai_profile_diag(db: DbDep) -> dict[str, Any]:
+    """TEMPORARY: confirm the profile tables exist. Removed after checking."""
+    from sqlalchemy import text
+
+    rows = (
+        await db.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_name IN ('ai_model_profiles', 'ai_instance_profiles') "
+                "ORDER BY table_name"
+            )
+        )
+    ).scalars().all()
+    return {"profile_tables": list(rows)}
+
+
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)
