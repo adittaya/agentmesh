@@ -745,7 +745,7 @@ async def ai_duplicate_instance(
         return _redirect(request, "/ai/instances")
     flash(
         request,
-        f"Duplicated as '{record.slug}'. Swap in the new model, then enable it.",
+        f"Duplicated as '{record.slug}'. Swap in the new model — it is live and ready to test.",
     )
     return _redirect(request, f"/ai/instances/detail/{record.id}")
 

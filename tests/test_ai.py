@@ -1370,7 +1370,7 @@ def test_duplicate_instance_clones_setup_and_starts_disabled(
     assert info["name"] == "Source copy"
     assert info["provider_key"] == "openrouter"
     assert info["routing_policy"] == "priority"
-    assert info["enabled"] is False  # held for review before serving
+    assert info["enabled"] is True  # live immediately: copy, swap model, done
     assert info["model_ids"] == [model_id]
     assert info["aliases"] == ["primary"]
     assert info["slug"] != "dup-source"

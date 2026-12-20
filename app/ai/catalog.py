@@ -855,8 +855,9 @@ async def duplicate_instance(
     same provider as its own endpoint means repeating the whole setup. This
     copies the instance's provider binding, routing policy, retry/rotation
     configuration and model assignments, then hands back a new instance with a
-    fresh id. Keys are shared through the provider (never copied), and the
-    duplicate starts disabled so it is reviewed before it serves traffic.
+    fresh id. Keys are shared through the provider (never copied). The duplicate
+    starts enabled so the "copy, swap the model, done" flow works immediately;
+    it can be disabled from its detail page at any time.
     """
 
     source = await get_instance(db, source_id)
@@ -872,7 +873,7 @@ async def duplicate_instance(
         instance_type=source.instance_type,
         provider_key=source.provider_key,
         provider_keys_json=source.provider_keys_json,
-        enabled=False,
+        enabled=True,
         routing_policy=source.routing_policy,
         round_robin_cursor=0,
         config_json=source.config_json,

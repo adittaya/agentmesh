@@ -219,7 +219,8 @@ Two workflow accelerators:
   Duplicate action on any MCP instance clones its provider binding, routing
   policy, retry/rotation config and model assignments under a fresh id (hash-
   suffixed automatically, or your own). Keys are shared through the provider,
-  never copied, and the copy starts disabled so it is reviewed before serving.
+  never copied. The copy is live immediately, so "copy, swap the model, done"
+  works in one pass; disable it from its detail page if you prefer.
 - **Test** — the instance detail page has a live playground that runs one real
   request through the routing engine (same keys, rotation and failover as a live
   agent call) and reports which model/key served it, so the setup can be
