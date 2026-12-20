@@ -26,34 +26,6 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
-@router.get("/__ai_engine_diag", include_in_schema=False)
-async def ai_engine_diag(db: DbDep) -> dict[str, Any]:
-    """TEMPORARY: confirm the capability-engine schema. Removed after checking."""
-    from sqlalchemy import text
-
-    tables = (
-        await db.execute(
-            text(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_name IN ('ai_discovery_runs', 'ai_capability_definitions') "
-                "ORDER BY table_name"
-            )
-        )
-    ).scalars().all()
-    columns = (
-        await db.execute(
-            text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = 'ai_models' AND column_name IN ("
-                "'capability_states_json', 'input_modalities_json', 'output_modalities_json', "
-                "'endpoints_json', 'reasoning_json', 'parameters_json', 'max_output_tokens', "
-                "'family', 'routing_suffix') ORDER BY column_name"
-            )
-        )
-    ).scalars().all()
-    return {"engine_tables": list(tables), "engine_columns": list(columns)}
-
-
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)
