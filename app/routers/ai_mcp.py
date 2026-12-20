@@ -26,6 +26,24 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
+@router.get("/__ai_profile_cols_diag", include_in_schema=False)
+async def ai_profile_cols_diag(db: DbDep) -> dict[str, Any]:
+    """TEMPORARY: confirm the use-case/context columns exist. Removed after checking."""
+    from sqlalchemy import text
+
+    rows = (
+        await db.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'ai_model_profiles' "
+                "AND column_name IN ('use_case', 'context_mode', 'context_window') "
+                "ORDER BY column_name"
+            )
+        )
+    ).scalars().all()
+    return {"profile_columns": list(rows)}
+
+
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)
