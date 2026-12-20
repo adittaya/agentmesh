@@ -20,6 +20,7 @@ from app.ai.capabilities import (
     CAPABILITIES,
     CAPABILITY_SECTIONS,
     OPERATION_CAPABILITIES,
+    USE_CASES,
     capability_sections,
 )
 from app.ai.discovery import discover_models, suggest_alias_groups
@@ -165,6 +166,7 @@ async def _page(
         profiles=profiles,
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
+        use_cases=USE_CASES,
         routing_policies=ROUTING_POLICIES,
         credential_rotations=CREDENTIAL_ROTATIONS,
         provider_options=provider_options,
@@ -369,6 +371,7 @@ async def ai_add_credential(
     label: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "100",
+    next: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
@@ -377,6 +380,9 @@ async def ai_add_credential(
         flash(request, str(exc), "error")
     else:
         flash(request, f"Encrypted {provider_key} key stored. Validate it from Health Monitoring.")
+    # Profile pages add keys from their own context; only bounce back inside /ai.
+    if next.startswith("/ai/"):
+        return _redirect(request, next)
     return _redirect(request, "/ai/credentials")
 
 
@@ -718,12 +724,21 @@ async def ai_update_profile(
     credential_id: Annotated[str, Form()] = "",
     credential_rotation: Annotated[str, Form()] = "round_robin",
     variant: Annotated[str, Form()] = "",
+    use_case: Annotated[str, Form()] = "",
+    context_mode: Annotated[str, Form()] = "flexible",
+    context_window: Annotated[str, Form()] = "",
     base_url_override: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "100",
     enabled: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
+        window: int | None = None
+        if context_window.strip():
+            try:
+                window = int(context_window)
+            except ValueError:
+                window = None
         await catalog.update_profile(
             db,
             profile_id,
@@ -734,6 +749,9 @@ async def ai_update_profile(
                 credential_rotation if credential_rotation in CREDENTIAL_ROTATIONS else "round_robin"
             ),
             variant=variant,
+            use_case=use_case or None,
+            context_mode=context_mode,
+            context_window=window,
             base_url_override=base_url_override,
             priority=int(priority or 100),
             enabled=enabled in {"on", "true", "1"},
@@ -808,6 +826,170 @@ async def ai_duplicate_profile(
         flash(request, str(exc), "error")
         return _redirect(request, "/ai/profiles")
     flash(request, f"Duplicated as '{record.name}'. Adjust the model or credential, then save.")
+    return _redirect(request, f"/ai/profiles/detail/{record.id}")
+
+
+# ── Guided profile creation wizard ──────────────────────────────────────────
+
+_WIZARD_SESSION_KEY = "_ai_profile_wizard"
+
+
+def _wizard_context(request: Request, *, step: str, **extra: Any) -> dict[str, Any]:
+    context: dict[str, Any] = {
+        "current_page": "ai",
+        "mcp_base": get_base_url(request),
+        "step": step,
+        "sections": SECTIONS,
+        "active_tab": "profiles",
+        "use_cases": USE_CASES,
+        "adapters": catalog.ADAPTERS,
+    }
+    context.update(extra)
+    return context
+
+
+async def _wizard_provider_options(db: AsyncSession) -> list[dict[str, str]]:
+    options = [{"key": spec.key, "name": spec.name} for spec in PROVIDERS.values()]
+    options += [
+        {"key": row.provider_key, "name": row.name}
+        for row in await catalog.list_custom_providers(db)
+    ]
+    return options
+
+
+@dashboard_router.get("/ai/profiles/new")
+async def ai_profile_wizard(request: Request, db: DbDep):
+    return render(
+        request,
+        "ai_profile_wizard.html",
+        **_wizard_context(
+            request, step="details", provider_options=await _wizard_provider_options(db)
+        ),
+    )
+
+
+@dashboard_router.post("/ai/profiles/new")
+async def ai_profile_wizard_start(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    name: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()],
+    key_label: Annotated[str, Form()] = "",
+    api_key: Annotated[str, Form()] = "",
+    custom_provider_key: Annotated[str, Form()] = "",
+    custom_provider_name: Annotated[str, Form()] = "",
+    custom_base_url: Annotated[str, Form()] = "",
+    custom_models_path: Annotated[str, Form()] = "/models",
+    custom_adapter: Annotated[str, Form()] = "openai_compatible",
+    custom_auth_header: Annotated[str, Form()] = "Authorization",
+    custom_auth_scheme: Annotated[str, Form()] = "Bearer",
+    custom_operations: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    try:
+        if provider_key == "__custom__":
+            record = await catalog.save_custom_provider(
+                db,
+                provider_key=custom_provider_key,
+                name=custom_provider_name or custom_provider_key,
+                adapter=custom_adapter,
+                base_url=custom_base_url,
+                models_path=custom_models_path,
+                auth_header=custom_auth_header,
+                auth_scheme=custom_auth_scheme,
+                operations=_split_list(custom_operations),
+            )
+            resolved_key = record.provider_key
+        else:
+            resolved_key = catalog.normalized_provider_key(provider_key)
+            if await catalog.resolve_provider(db, resolved_key) is None:
+                raise ValueError("Unknown provider.")
+        credential = await catalog.add_credential(db, resolved_key, key_label, api_key)
+        request.session[_WIZARD_SESSION_KEY] = {
+            "name": (name or "").strip()[:120],
+            "provider_key": resolved_key,
+            "credential_id": credential.id,
+        }
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, "/ai/profiles/new")
+    return _redirect(request, "/ai/profiles/new/select")
+
+
+@dashboard_router.get("/ai/profiles/new/select")
+async def ai_profile_wizard_select(request: Request, db: DbDep):
+    wizard = request.session.get(_WIZARD_SESSION_KEY)
+    if not wizard:
+        flash(request, "Let's start by creating a profile.", "error")
+        return _redirect(request, "/ai/profiles/new")
+    spec = await catalog.resolve_provider(db, wizard["provider_key"])
+    credential = await catalog.get_credential(db, wizard["credential_id"])
+    models: list[dict[str, Any]] = []
+    scan_error = ""
+    if spec is not None and credential is not None:
+        base_url, discovery_url = await catalog.effective_urls(db, wizard["provider_key"])
+        try:
+            discovered = await discover_models(
+                spec,
+                decrypt_secret(credential.secret_encrypted),
+                base_url=base_url,
+                discovery_url=discovery_url,
+            )
+            await catalog.upsert_discovered_models(db, wizard["provider_key"], discovered)
+            # public_model already carries the detected use case per model.
+            models = [
+                catalog.public_model(row)
+                for row in await catalog.list_models(db, wizard["provider_key"])
+            ]
+        except Exception as exc:  # surfaced to the admin, not swallowed
+            scan_error = str(exc)
+    return render(
+        request,
+        "ai_profile_wizard.html",
+        **_wizard_context(
+            request, step="select", wizard=wizard, models=models, scan_error=scan_error
+        ),
+    )
+
+
+@dashboard_router.post("/ai/profiles/new/confirm")
+async def ai_profile_wizard_confirm(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    model_id: Annotated[str, Form()],
+    use_case: Annotated[str, Form()] = "",
+    context_mode: Annotated[str, Form()] = "flexible",
+    context_window: Annotated[str, Form()] = "",
+    variant: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    wizard = request.session.pop(_WIZARD_SESSION_KEY, None)
+    if not wizard:
+        flash(request, "That session expired. Let's start again.", "error")
+        return _redirect(request, "/ai/profiles/new")
+    try:
+        window = (
+            int(context_window)
+            if context_window.strip() and context_mode == "custom"
+            else None
+        )
+        record = await catalog.create_profile(
+            db,
+            provider_key=wizard["provider_key"],
+            name=wizard["name"],
+            model_id=model_id,
+            credential_id=wizard["credential_id"],
+            use_case=use_case,
+            context_mode=context_mode,
+            context_window=window,
+            variant=variant,
+        )
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, "/ai/profiles/new/select")
+    flash(request, f"Profile '{record.name}' is ready.")
     return _redirect(request, f"/ai/profiles/detail/{record.id}")
 
 

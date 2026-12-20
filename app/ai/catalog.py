@@ -15,7 +15,13 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.capabilities import classify_capabilities, normalize_capabilities
+from app.ai.capabilities import (
+    classify_capabilities,
+    infer_use_case,
+    is_use_case,
+    normalize_capabilities,
+    use_case_label,
+)
 from app.ai.models import (
     AICustomProvider,
     AIErrorLog,
@@ -158,12 +164,16 @@ def credential_health_counts(
 
 
 def public_model(record: AIModel) -> dict[str, Any]:
+    capabilities = loads(record.capabilities_json, [])
     return {
         "id": record.id,
         "provider_key": record.provider_key,
         "model_id": record.provider_model_id,
         "name": record.display_name or record.provider_model_id,
-        "capabilities": loads(record.capabilities_json, []),
+        "capabilities": capabilities,
+        # The use case this model's capabilities imply, so every surface can
+        # show "video generation", "transcription", etc. without re-deriving.
+        "suggested_use_case": infer_use_case(capabilities),
         "overrides": loads(record.capability_overrides_json, {}),
         "variants": loads(record.variants_json, []),
         "context_window": record.context_window,
@@ -1030,6 +1040,10 @@ def public_profile(
         "credential": public_credential(credential) if credential else None,
         "credential_rotation": record.credential_rotation,
         "variant": record.variant,
+        "use_case": record.use_case or "general",
+        "use_case_label": use_case_label(record.use_case),
+        "context_mode": record.context_mode or "flexible",
+        "context_window": record.context_window,
         "base_url_override": record.base_url_override,
         "priority": record.priority,
         "enabled": bool(record.enabled),
@@ -1097,6 +1111,9 @@ async def create_profile(
     credential_id: str | None = None,
     credential_rotation: str = "round_robin",
     variant: str = "",
+    use_case: str = "",
+    context_mode: str = "flexible",
+    context_window: int | None = None,
     base_url_override: str = "",
     priority: int = 100,
     enabled: bool = True,
@@ -1113,6 +1130,12 @@ async def create_profile(
         credential = await get_credential(db, credential_id)
         if credential is None or credential.provider_key != key:
             raise ValueError("Credential not found for this provider.")
+    # When the administrator did not pick a use case, infer it from the model's
+    # real capabilities so a video model is tagged as video generation, etc.
+    resolved_use_case = (
+        use_case if is_use_case(use_case) else infer_use_case(loads(model.capabilities_json, []))
+    )
+    resolved_mode = context_mode if context_mode in {"flexible", "custom"} else "flexible"
     slug = await _unique_profile_slug(db, slug or name)
     record = AIModelProfile(
         id=new_uuid(),
@@ -1124,6 +1147,9 @@ async def create_profile(
         credential_id=credential_id or None,
         credential_rotation=credential_rotation,
         variant=(variant or "").strip()[:120],
+        use_case=resolved_use_case,
+        context_mode=resolved_mode,
+        context_window=context_window if resolved_mode == "custom" else None,
         base_url_override=(base_url_override or "").strip()[:500],
         priority=int(priority),
         enabled=bool(enabled),
@@ -1144,6 +1170,9 @@ async def update_profile(
     credential_id: str | None = None,
     credential_rotation: str | None = None,
     variant: str | None = None,
+    use_case: str | None = None,
+    context_mode: str | None = None,
+    context_window: int | None = None,
     base_url_override: str | None = None,
     priority: int | None = None,
     enabled: bool | None = None,
@@ -1160,6 +1189,9 @@ async def update_profile(
         if model.provider_key != record.provider_key:
             raise ValueError("That model belongs to a different provider.")
         record.model_id = model.id
+        # Keep the use case in sync with the new model unless told otherwise.
+        if use_case is None:
+            record.use_case = infer_use_case(loads(model.capabilities_json, []))
     if credential_id is not None:
         if credential_id:
             credential = await get_credential(db, credential_id)
@@ -1172,6 +1204,15 @@ async def update_profile(
         record.credential_rotation = credential_rotation
     if variant is not None:
         record.variant = variant.strip()[:120]
+    if use_case is not None and is_use_case(use_case):
+        record.use_case = use_case
+    if context_mode is not None:
+        record.context_mode = context_mode if context_mode in {"flexible", "custom"} else "flexible"
+    if context_window is not None and record.context_mode == "custom":
+        record.context_window = context_window
+    if record.context_mode == "flexible":
+        # Flexible profiles always adapt to the model; never keep a pinned size.
+        record.context_window = None
     if base_url_override is not None:
         record.base_url_override = base_url_override.strip()[:500]
     if priority is not None:
@@ -1227,6 +1268,10 @@ async def duplicate_profile(
         credential_id=target_credential,
         credential_rotation=source.credential_rotation,
         variant=source.variant if variant is None else variant,
+        # The use case is re-inferred from the target model; the context
+        # preference carries over so a duplicated profile keeps its behaviour.
+        context_mode=source.context_mode,
+        context_window=source.context_window,
         base_url_override=source.base_url_override if base_url_override is None else base_url_override,
         priority=source.priority if priority is None else priority,
         enabled=source.enabled,

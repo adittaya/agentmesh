@@ -261,3 +261,111 @@ def capability_sections(capabilities: Iterable[str]) -> list[dict[str, Any]]:
 
 def required_for_operation(operation: str) -> tuple[str, ...]:
     return OPERATION_CAPABILITIES.get(operation, ())
+
+
+# Use cases for the guided profile setup. Each maps to the capabilities a model
+# must have to fit that job, so the wizard can suggest the right models after a
+# scan. Labels and icons are presentation only; the capability list is what
+# actually filters the catalog.
+USE_CASES: dict[str, dict[str, Any]] = {
+    "general": {
+        "label": "General chat",
+        "hint": "Everyday conversation and text generation.",
+        "capabilities": ["text.chat", "text.generation"],
+        "icon": "sparkles",
+    },
+    "coding": {
+        "label": "Coding",
+        "hint": "Code generation, review and tool-driven workflows.",
+        "capabilities": ["text.chat", "text.reasoning", "tool_calling.function"],
+        "icon": "code",
+    },
+    "reasoning": {
+        "label": "Reasoning",
+        "hint": "Extended chain-of-thought and analysis.",
+        "capabilities": ["text.reasoning"],
+        "icon": "book",
+    },
+    "vision": {
+        "label": "Vision",
+        "hint": "Image understanding and visual question answering.",
+        "capabilities": ["vision.understanding", "vision.analysis"],
+        "icon": "eye",
+    },
+    "image_generation": {
+        "label": "Image generation",
+        "hint": "Text-to-image and image editing.",
+        "capabilities": ["image.generation"],
+        "icon": "eye",
+    },
+    "audio": {
+        "label": "Audio",
+        "hint": "Speech generation and audio understanding.",
+        "capabilities": ["audio.generation", "audio.understanding"],
+        "icon": "activity",
+    },
+    "transcription": {
+        "label": "Transcription",
+        "hint": "Speech-to-text transcription.",
+        "capabilities": ["audio.transcription"],
+        "icon": "file",
+    },
+    "video_generation": {
+        "label": "Video generation",
+        "hint": "Text-to-video generation.",
+        "capabilities": ["video.generation"],
+        "icon": "play",
+    },
+    "embeddings": {
+        "label": "Embeddings",
+        "hint": "Text and multimodal vector embeddings.",
+        "capabilities": ["embedding.text"],
+        "icon": "database",
+    },
+    "reranking": {
+        "label": "Reranking",
+        "hint": "Document reranking and search relevance.",
+        "capabilities": ["reranking.document"],
+        "icon": "sort",
+    },
+}
+
+
+def is_use_case(value: str) -> bool:
+    return str(value or "").strip() in USE_CASES
+
+
+def use_case_capabilities(use_case: str) -> tuple[str, ...]:
+    entry = USE_CASES.get(str(use_case or "").strip())
+    return tuple(entry["capabilities"]) if entry else ()
+
+
+def use_case_label(use_case: str) -> str:
+    entry = USE_CASES.get(str(use_case or "").strip())
+    return entry["label"] if entry else "General"
+
+
+# Ordered most-specific first. The first use case whose capabilities a model
+# advertises wins, so a video model is recognised as video generation straight
+# from the scan, without the administrator having to classify it by hand.
+_USE_CASE_INFERENCE: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("video_generation", ("video.generation",)),
+    ("image_generation", ("image.generation",)),
+    ("transcription", ("audio.transcription",)),
+    ("audio", ("audio.generation", "audio.understanding")),
+    ("vision", ("vision.understanding", "vision.analysis", "vision.vqa")),
+    ("embeddings", ("embedding.text", "embedding.multimodal")),
+    ("reranking", ("reranking.document", "reranking.search")),
+    ("coding", ("tool_calling.function", "tool_calling.structured")),
+    ("reasoning", ("text.reasoning",)),
+)
+
+
+def infer_use_case(capabilities: Iterable[str]) -> str:
+    """Automatically pick the use case a model's capabilities imply."""
+
+    found = set(capabilities or ())
+    for use_case, required in _USE_CASE_INFERENCE:
+        if found.intersection(required):
+            return use_case
+    return "general"

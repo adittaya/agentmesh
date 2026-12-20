@@ -1702,3 +1702,326 @@ def test_instance_playground_surfaces_failures(
     assert page.status_code == 200
     assert "Failed" in page.text
     assert "bad request" in page.text
+
+
+# ── Use-case inference and the guided profile wizard ────────────────────────
+
+
+def test_use_case_inference_orders_specific_first() -> None:
+    from app.ai.capabilities import infer_use_case
+
+    assert infer_use_case(["video.generation"]) == "video_generation"
+    assert infer_use_case(["image.generation"]) == "image_generation"
+    assert infer_use_case(["audio.transcription"]) == "transcription"
+    assert infer_use_case(["audio.generation", "text.chat"]) == "audio"
+    assert infer_use_case(["vision.understanding"]) == "vision"
+    assert infer_use_case(["embedding.text"]) == "embeddings"
+    assert infer_use_case(["reranking.document"]) == "reranking"
+    # Tool calling beats plain reasoning, reasoning beats chat.
+    assert infer_use_case(["tool_calling.function", "text.reasoning"]) == "coding"
+    assert infer_use_case(["text.reasoning"]) == "reasoning"
+    assert infer_use_case(["text.chat"]) == "general"
+    assert infer_use_case([]) == "general"
+
+
+def test_public_model_carries_suggested_use_case(client: TestClient) -> None:
+    _signin(client)
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "uc-model", ["video.generation"], context=8192)
+    )
+
+    async def _public() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_model(db, model_id)
+            assert row is not None
+            return catalog.public_model(row)
+
+    public = client.portal.call(_public)
+    assert public["suggested_use_case"] == "video_generation"
+    assert public["context_window"] == 8192
+
+
+def _fake_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub provider discovery so the wizard never hits the network."""
+
+    async def _discover(spec, api_key, *, base_url="", discovery_url=""):
+        return [
+            {
+                "provider_key": spec.key,
+                "provider_model_id": "veo-3-video",
+                "display_name": "Veo 3 Video",
+                "capabilities": ["video.generation"],
+                "variants": [],
+                "metadata": {},
+                "context_window": None,
+                "input_cost_per_million": None,
+                "output_cost_per_million": None,
+            },
+            {
+                "provider_key": spec.key,
+                "provider_model_id": "chat-fast",
+                "display_name": "Fast Chat",
+                "capabilities": ["text.chat", "tool_calling.function"],
+                "variants": [{"id": "high", "label": "High", "params": {}}],
+                "metadata": {},
+                "context_window": 128000,
+                "input_cost_per_million": 0.0,
+                "output_cost_per_million": 0.0,
+            },
+        ]
+
+    monkeypatch.setattr("app.routers.ai_admin.discover_models", _discover)
+
+
+def test_wizard_step_one_creates_provider_key_and_session(client: TestClient) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/profiles/new")
+    response = client.post(
+        "/ai/profiles/new",
+        data={
+            "csrf_token": token,
+            "name": "Main Veo",
+            "provider_key": "gemini",
+            "key_label": "Production account",
+            "api_key": "wizard-key-1",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/ai/profiles/new/select"
+
+    async def _state() -> tuple[int, str]:
+        async with AsyncSessionLocal() as db:
+            creds = await catalog.list_credentials(db, "gemini")
+            return len(creds), decrypt_secret(creds[0].secret_encrypted)
+
+    count, secret = client.portal.call(_state)
+    assert count == 1
+    assert secret == "wizard-key-1"
+
+
+def test_wizard_step_one_custom_provider_creates_connection(
+    client: TestClient,
+) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/profiles/new")
+    response = client.post(
+        "/ai/profiles/new",
+        data={
+            "csrf_token": token,
+            "name": "Gateway profile",
+            "provider_key": "__custom__",
+            "custom_provider_key": "my-gateway",
+            "custom_provider_name": "My gateway",
+            "custom_base_url": "https://gateway.example/v1",
+            "key_label": "Gateway key",
+            "api_key": "gw-key",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/ai/profiles/new/select"
+
+    async def _has_custom() -> bool:
+        async with AsyncSessionLocal() as db:
+            return await catalog.get_custom_provider(db, "my-gateway") is not None
+
+    assert client.portal.call(_has_custom) is True
+
+
+def test_wizard_select_scans_and_shows_detected_use_cases(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _fake_discovery(monkeypatch)
+    token = _csrf(client, "/ai/profiles/new")
+    client.post(
+        "/ai/profiles/new",
+        data={
+            "csrf_token": token,
+            "name": "Scan flow",
+            "provider_key": "gemini",
+            "key_label": "Key",
+            "api_key": "scan-key",
+        },
+        follow_redirects=False,
+    )
+    page = client.get("/ai/profiles/new/select")
+    assert page.status_code == 200
+    # Both scanned models are listed with their detected use case.
+    assert "Veo 3 Video" in page.text
+    assert "Fast Chat" in page.text
+    assert "Video generation" in page.text
+    assert "Coding" in page.text
+    # The native context window is surfaced for the adaptive default.
+    assert "128,000" in page.text or "128000" in page.text
+
+
+def test_wizard_confirm_creates_profile_with_detected_use_case(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _fake_discovery(monkeypatch)
+    token = _csrf(client, "/ai/profiles/new")
+    client.post(
+        "/ai/profiles/new",
+        data={
+            "csrf_token": token,
+            "name": "Veo profile",
+            "provider_key": "gemini",
+            "key_label": "Key",
+            "api_key": "confirm-key",
+        },
+        follow_redirects=False,
+    )
+    client.get("/ai/profiles/new/select")
+
+    async def _model_row_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_models(db, "gemini")
+            return next(row.id for row in rows if row.provider_model_id == "veo-3-video")
+
+    model_id = client.portal.call(_model_row_id)
+    response = client.post(
+        "/ai/profiles/new/confirm",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles"),
+            "model_id": model_id,
+            "use_case": "",  # let the system detect it
+            "context_mode": "flexible",
+            "context_window": "",
+            "variant": "",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/ai/profiles/detail/")
+
+    async def _profile_state() -> tuple[str, str, int | None, str | None]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_profile_by_slug(db, "veo-profile")
+            assert row is not None
+            return row.use_case, row.context_mode, row.context_window, row.credential_id
+
+    use_case, mode, window, credential_id = client.portal.call(_profile_state)
+    assert use_case == "video_generation"
+    assert mode == "flexible"
+    assert window is None
+    assert credential_id is not None  # pinned to the wizard's first key
+
+    # The profile page shows the detected use case and an Add API key form.
+    detail = client.get(response.headers["location"])
+    assert detail.status_code == 200
+    assert "Video generation" in detail.text
+    assert "Add an API key" in detail.text
+
+
+def test_profile_detail_add_key_returns_to_profile(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "detail-key", "Original"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "detail-model", ["text.chat"])
+    )
+
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db, provider_key="openrouter", name="Detail", model_id=model_id
+            )
+            return row.id
+
+    profile_id = client.portal.call(_create)
+    detail_path = f"/ai/profiles/detail/{profile_id}"
+    response = client.post(
+        "/ai/providers/openrouter/credentials",
+        data={
+            "csrf_token": _csrf(client, detail_path),
+            "label": "Backup account",
+            "api_key": "second-key",
+            "next": detail_path,
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == detail_path
+
+    async def _count() -> int:
+        async with AsyncSessionLocal() as db:
+            return len(await catalog.list_credentials(db, "openrouter"))
+
+    assert client.portal.call(_count) == 2
+
+
+def test_profile_context_mode_custom_and_back(client: TestClient) -> None:
+    _signin(client)
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "ctx-model", ["text.chat"], context=64000)
+    )
+
+    async def _flow() -> tuple[str, int | None, int | None]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db,
+                provider_key="openrouter",
+                name="Ctx",
+                model_id=model_id,
+                context_mode="custom",
+                context_window=32000,
+            )
+            custom_window = row.context_window
+            await catalog.update_profile(db, row.id, context_mode="flexible")
+            refreshed = await catalog.get_profile(db, row.id)
+            assert refreshed is not None
+            return refreshed.context_mode, refreshed.context_window, custom_window
+
+    mode, window, custom = client.portal.call(_flow)
+    assert custom == 32000
+    assert mode == "flexible"
+    assert window is None  # flexible always clears the pinned window
+
+
+def test_profile_pages_surface_use_case_and_cta(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "surface-key"))
+    client.portal.call(
+        lambda: _add_model(
+            "openrouter", "surface-video", ["video.generation"], context=100000
+        )
+    )
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "surface-chat", ["text.chat"], context=32000)
+    )
+
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db,
+                provider_key="openrouter",
+                name="Surface",
+                model_id=model_id,
+                context_mode="custom",
+                context_window=16000,
+            )
+            return row.id
+
+    profile_id = client.portal.call(_create)
+
+    # The profiles list leads with the Create-profile CTA and shows the
+    # detected use case plus the pinned context window.
+    listing = client.get("/ai/profiles")
+    assert listing.status_code == 200
+    assert 'href="/ai/profiles/new"' in listing.text
+    assert "Create profile" in listing.text
+    assert "16,000 ctx" in listing.text
+
+    # The catalog shows the detected use case for each model.
+    catalog_page = client.get("/ai/catalog")
+    assert catalog_page.status_code == 200
+    assert "Video generation" in catalog_page.text
+
+    # The detail page summarises use case, context and the add-key form.
+    detail = client.get(f"/ai/profiles/detail/{profile_id}")
+    assert detail.status_code == 200
+    assert "General" in detail.text  # text.chat-only model infers general
+    assert "16,000 tokens" in detail.text
+    assert "Add an API key" in detail.text

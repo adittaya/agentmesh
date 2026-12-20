@@ -273,6 +273,13 @@ class AIModelProfile(Base):
     )
     credential_rotation: Mapped[str] = mapped_column(String(30), nullable=False, default="round_robin")
     variant: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    # What this profile is for. Drives which models are suggested during the
+    # guided setup and how the catalog groups it. One of USE_CASES keys.
+    use_case: Mapped[str] = mapped_column(String(40), nullable=False, default="general")
+    # "flexible" lets the system adapt to the model's native context window;
+    # "custom" pins context_window below to an administrator-chosen limit.
+    context_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="flexible")
+    context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     base_url_override: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

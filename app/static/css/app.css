@@ -5098,3 +5098,140 @@ details.ai-duplicate > summary::marker {
 .ai-pool-seg.seg-warn { background: var(--warning); }
 .ai-pool-seg.seg-bad { background: var(--danger); }
 .ai-pool-seg.seg-neutral { background: var(--border-strong); }
+
+/* ── Guided profile creation wizard ─────────────────────────────────────── */
+.ai-wz-models {
+  gap: 8px;
+}
+
+.ai-wz-model {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-ui), background var(--dur-fast) var(--ease-ui);
+}
+
+.ai-wz-model:hover {
+  border-color: var(--accent-border);
+}
+
+.ai-wz-model.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.ai-wz-model-radio {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.ai-wz-model-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.ai-wz-model-body strong {
+  font-size: 0.95rem;
+}
+
+.ai-wz-context-modes {
+  gap: 8px 18px;
+}
+
+.label-hint {
+  display: block;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+@media (max-width: 759px) {
+  .ai-wz-model-body {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+/* ── Profile-centric management: CTA, summary and use-case badge ────────── */
+.ai-profile-cta-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ai-profile-cta-body h2 {
+  margin-bottom: 4px;
+}
+
+.ai-profile-cta-body .hint {
+  max-width: 60ch;
+}
+
+.btn-lg {
+  padding: 12px 22px;
+  font-size: 1rem;
+}
+
+.card-foot-details {
+  border-top: 1px solid var(--line);
+}
+
+.card-foot-details > summary {
+  padding: 12px 18px;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.card-foot-details > summary:hover {
+  color: var(--text);
+}
+
+.card-foot-details[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.ai-profile-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+}
+
+.ai-profile-summary-item {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  padding: 12px 14px;
+}
+
+.ai-profile-summary-item strong {
+  display: block;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+.ai-profile-summary-item .hint {
+  margin-top: 2px;
+}
+
+.badge-ai-usecase {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  font-weight: 600;
+}

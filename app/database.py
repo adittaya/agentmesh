@@ -160,6 +160,11 @@ def _ai_schema_statements(datetime_type: str) -> list[str]:
         "ALTER TABLE ai_provider_credentials ADD COLUMN unavailable_reason VARCHAR(40) NOT NULL DEFAULT ''",
         f"ALTER TABLE ai_provider_credentials ADD COLUMN quota_reset_at {datetime_type}",
         "ALTER TABLE ai_provider_credentials ADD COLUMN request_count INTEGER NOT NULL DEFAULT 0",
+        # Profile use case and context-window preference. ai_model_profiles may
+        # already exist from an earlier deploy without these columns.
+        "ALTER TABLE ai_model_profiles ADD COLUMN use_case VARCHAR(40) NOT NULL DEFAULT 'general'",
+        "ALTER TABLE ai_model_profiles ADD COLUMN context_mode VARCHAR(20) NOT NULL DEFAULT 'flexible'",
+        "ALTER TABLE ai_model_profiles ADD COLUMN context_window INTEGER",
     ]
 
 
