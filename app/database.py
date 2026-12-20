@@ -165,6 +165,20 @@ def _ai_schema_statements(datetime_type: str) -> list[str]:
         "ALTER TABLE ai_model_profiles ADD COLUMN use_case VARCHAR(40) NOT NULL DEFAULT 'general'",
         "ALTER TABLE ai_model_profiles ADD COLUMN context_mode VARCHAR(20) NOT NULL DEFAULT 'flexible'",
         "ALTER TABLE ai_model_profiles ADD COLUMN context_window INTEGER",
+        # Capability intelligence engine: four-state detection with evidence,
+        # separated input/output modalities, normalized endpoints, discovered
+        # reasoning configuration, provider parameters, output limits and
+        # family/routing-suffix grouping. ai_models ships from earlier deploys
+        # without these columns, and create_all never alters existing tables.
+        "ALTER TABLE ai_models ADD COLUMN capability_states_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE ai_models ADD COLUMN input_modalities_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE ai_models ADD COLUMN output_modalities_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE ai_models ADD COLUMN endpoints_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE ai_models ADD COLUMN reasoning_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE ai_models ADD COLUMN parameters_json TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE ai_models ADD COLUMN max_output_tokens INTEGER",
+        "ALTER TABLE ai_models ADD COLUMN family VARCHAR(255) NOT NULL DEFAULT ''",
+        "ALTER TABLE ai_models ADD COLUMN routing_suffix VARCHAR(80) NOT NULL DEFAULT ''",
     ]
 
 

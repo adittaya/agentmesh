@@ -16,14 +16,19 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.capabilities import (
-    classify_capabilities,
+    apply_overrides,
+    build_capability_states,
+    effective_capabilities,
     infer_use_case,
     is_use_case,
+    make_evidence,
     normalize_capabilities,
     use_case_label,
 )
 from app.ai.models import (
+    AICapabilityDefinition,
     AICustomProvider,
+    AIDiscoveryRun,
     AIErrorLog,
     AIModel,
     AIModelProfile,
@@ -37,6 +42,7 @@ from app.ai.models import (
     UniversalAliasImplementation,
 )
 from app.ai.registry import PROVIDERS, ProviderSpec, get_provider, normalized_provider_key
+from app.database import AsyncSessionLocal
 from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
 from app.security import encrypt_secret
@@ -62,12 +68,18 @@ def fingerprint(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
 
 
+VARIANT_KINDS = ("reasoning", "catalog", "routing", "quantization", "serving", "custom")
+
+
 def normalize_variants(values: Any) -> list[dict[str, Any]]:
-    """Sanitize a list of model varieties into ``{id, label, params}`` entries.
+    """Sanitize a list of model varieties into ``{id, label, kind, params}``.
 
     Variant ids and labels are stored exactly as given — the system never
-    renames, filters or pre-selects them. ``params`` is an arbitrary option
-    patch applied when the variant is used.
+    renames, filters or pre-selects them. ``kind`` classifies the variety
+    (reasoning, catalog, routing, quantization, serving, custom); entries
+    captured before kinds existed default to "custom". ``params`` is an
+    arbitrary option patch applied when the variant is used, and an optional
+    ``model_id`` references the catalog entry a catalog variant points at.
     """
 
     result: list[dict[str, Any]] = []
@@ -84,13 +96,19 @@ def normalize_variants(values: Any) -> list[dict[str, Any]]:
             continue
         seen.add(vid.lower())
         params = item.get("params")
-        result.append(
-            {
-                "id": vid[:120],
-                "label": str(item.get("label") or vid).strip()[:120] or vid[:120],
-                "params": params if isinstance(params, dict) else {},
-            }
-        )
+        kind = str(item.get("kind") or "custom").strip().lower()
+        if kind not in VARIANT_KINDS:
+            kind = "custom"
+        entry: dict[str, Any] = {
+            "id": vid[:120],
+            "label": str(item.get("label") or vid).strip()[:120] or vid[:120],
+            "kind": kind,
+            "params": params if isinstance(params, dict) else {},
+        }
+        model_ref = str(item.get("model_id") or "").strip()
+        if model_ref:
+            entry["model_id"] = model_ref[:36]
+        result.append(entry)
     return result
 
 
@@ -165,6 +183,7 @@ def credential_health_counts(
 
 def public_model(record: AIModel) -> dict[str, Any]:
     capabilities = loads(record.capabilities_json, [])
+    variants = normalize_variants(loads(record.variants_json, []))
     return {
         "id": record.id,
         "provider_key": record.provider_key,
@@ -175,14 +194,62 @@ def public_model(record: AIModel) -> dict[str, Any]:
         # show "video generation", "transcription", etc. without re-deriving.
         "suggested_use_case": infer_use_case(capabilities),
         "overrides": loads(record.capability_overrides_json, {}),
-        "variants": loads(record.variants_json, []),
+        # Four-state detection with evidence: {capability: {state, evidence[]}}.
+        "capability_states": loads(record.capability_states_json, {}),
+        "variants": variants,
+        # Modalities stay separated: input = understand, output = produce.
+        "input_modalities": loads(record.input_modalities_json, []),
+        "output_modalities": loads(record.output_modalities_json, []),
+        "endpoints": loads(record.endpoints_json, []),
+        "reasoning": loads(record.reasoning_json, {}),
+        "parameters": loads(record.parameters_json, []),
         "context_window": record.context_window,
+        "max_output_tokens": record.max_output_tokens,
+        "family": record.family or "",
+        "routing_suffix": record.routing_suffix or "",
         "input_cost_per_million": record.input_cost_per_million,
         "output_cost_per_million": record.output_cost_per_million,
         "enabled": bool(record.enabled),
         "source": record.source,
         "discovered_at": record.discovered_at.isoformat() if record.discovered_at else None,
     }
+
+
+def attach_catalog_variants(models: list[dict[str, Any]]) -> None:
+    """Group suffixed siblings under their family as catalog variants.
+
+    OpenRouter (verified live) lists routing/serving variants as separate
+    catalog entries with a ``:suffix`` id (``...:batch``, ``...:tee``). Those
+    suffixes are provider-listed variants — this attaches them to the family
+    base model for display. Nothing is invented: only entries the provider
+    actually returned are linked.
+    """
+
+    from app.ai.discovery import routing_suffix_kind
+
+    by_family: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for model in models:
+        family = model.get("family") or model.get("model_id", "")
+        by_family.setdefault((model.get("provider_key", ""), family), []).append(model)
+    for members in by_family.values():
+        base = next((m for m in members if not m.get("routing_suffix")), None)
+        siblings = [m for m in members if m.get("routing_suffix")]
+        if base is None or not siblings:
+            continue
+        existing = {variant["id"] for variant in base["variants"]}
+        for sibling in siblings:
+            suffix = sibling.get("routing_suffix") or ""
+            if sibling.get("model_id") in existing or suffix in existing:
+                continue
+            base["variants"].append(
+                {
+                    "id": suffix or sibling.get("model_id", ""),
+                    "label": sibling.get("name") or sibling.get("model_id", ""),
+                    "kind": routing_suffix_kind(suffix),
+                    "params": {},
+                    "model_id": sibling.get("id", ""),
+                }
+            )
 
 
 def public_instance(record: MCPInstance) -> dict[str, Any]:
@@ -564,46 +631,110 @@ async def get_model(db: AsyncSession, model_id: str) -> AIModel | None:
     )
 
 
+def public_models(records: list[AIModel]) -> list[dict[str, Any]]:
+    """Public dicts for *records*, with family catalog variants attached."""
+
+    models = [public_model(row) for row in records]
+    attach_catalog_variants(models)
+    return models
+
+
 async def upsert_discovered_models(
-    db: AsyncSession, provider_key: str, discovered: list[dict[str, Any]]
-) -> tuple[int, int]:
-    """Insert new models; refresh metadata on existing ones without disabling them."""
+    db: AsyncSession,
+    provider_key: str,
+    discovered: list[dict[str, Any]],
+    *,
+    mode: str = "full",
+) -> dict[str, int]:
+    """Stage 5 of the scanner: deduplicated, override-preserving sync.
+
+    Models are deduplicated by ``(project, provider, provider_model_id)``.
+    Administrator overrides (``capability_overrides_json``) are re-applied to
+    the discovered four-state map so they always win and a rescan can never
+    erase them; ``enabled`` is likewise never touched. In ``incremental`` /
+    ``refresh`` / ``scheduled`` modes, entries whose raw provider payload is
+    byte-identical to the stored metadata are left untouched and counted as
+    unchanged.
+    """
 
     key = normalized_provider_key(provider_key)
-    existing = {
-        row.provider_model_id: row
-        for row in await list_models(db, key)
-    }
+    existing = {row.provider_model_id: row for row in await list_models(db, key)}
+    now = utcnow()
     added = 0
     updated = 0
+    unchanged = 0
+    incremental = mode in {"incremental", "refresh", "scheduled"}
     for item in discovered:
         model_id = str(item.get("provider_model_id") or "").strip()
         if not model_id:
             continue
+        raw = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        # Canonical dump so incremental comparison is stable across runs.
+        raw_dump = dumps(raw)
         row = existing.get(model_id)
-        if row is None:
+        overrides = loads(row.capability_overrides_json, {}) if row is not None else {}
+        if row is not None:
+            if incremental and row.metadata_json == raw_dump:
+                unchanged += 1
+                continue
+            updated += 1
+        else:
             row = AIModel(
                 id=new_uuid(),
                 project_id=get_project_id(db),
                 provider_key=key,
                 provider_model_id=model_id,
-                created_at=utcnow(),
+                created_at=now,
             )
             db.add(row)
             added += 1
-        else:
-            updated += 1
+        # Verification stage: prefer the states the scanner computed (they may
+        # come from a richer payload than raw alone), then re-apply stored
+        # administrator overrides so a rescan never drops an admin decision.
+        states = item.get("capability_states")
+        if not isinstance(states, dict) or not states:
+            provided = item.get("capabilities")
+            if isinstance(provided, list) and provided:
+                # A discovery payload with an explicit capability list but no
+                # state map: treat each as provider-reported and supported.
+                states = {
+                    str(cap): {
+                        "state": "supported",
+                        "evidence": [
+                            make_evidence(
+                                "provider_api",
+                                "discovery_payload",
+                                "high",
+                                "Capability provided by the discovery pipeline",
+                            )
+                        ],
+                    }
+                    for cap in provided
+                }
+            else:
+                states = build_capability_states(key, raw, {})
+        states = {k: dict(v) for k, v in states.items() if isinstance(v, dict)}
+        apply_overrides(states, overrides)
         row.display_name = str(item.get("display_name") or model_id)[:255]
-        row.metadata_json = dumps(item.get("metadata") or {})
-        row.capabilities_json = dumps(normalize_capabilities(item.get("capabilities") or []))
+        row.metadata_json = raw_dump
+        row.capabilities_json = dumps(effective_capabilities(states))
+        row.capability_states_json = dumps(states)
+        row.input_modalities_json = dumps(item.get("input_modalities") or [])
+        row.output_modalities_json = dumps(item.get("output_modalities") or [])
+        row.endpoints_json = dumps(item.get("endpoints") or [])
+        row.reasoning_json = dumps(item.get("reasoning") or {})
+        row.parameters_json = dumps(item.get("parameters") or [])
         row.variants_json = dumps(normalize_variants(item.get("variants") or []))
         row.context_window = item.get("context_window")
+        row.max_output_tokens = item.get("max_output_tokens")
+        row.family = str(item.get("family") or model_id)[:255]
+        row.routing_suffix = str(item.get("routing_suffix") or "")[:80]
         row.input_cost_per_million = item.get("input_cost_per_million")
         row.output_cost_per_million = item.get("output_cost_per_million")
         row.source = "discovered"
-        row.discovered_at = utcnow()
+        row.discovered_at = now
     await db.commit()
-    return added, updated
+    return {"added": added, "updated": updated, "unchanged": unchanged}
 
 
 async def add_manual_model(
@@ -698,13 +829,15 @@ async def set_model_capabilities(
         return False
     clean = {key: bool(value) for key, value in overrides.items() if isinstance(value, bool)}
     row.capability_overrides_json = dumps(clean)
-    row.capabilities_json = dumps(
-        classify_capabilities(
-            row.provider_key,
-            loads(row.metadata_json, {}),
-            clean,
-        )
+    # Rebuild the four-state map *and* the effective list together so the
+    # evidence panel and routing always agree with the override decision.
+    states = build_capability_states(
+        row.provider_key,
+        loads(row.metadata_json, {}),
+        clean,
     )
+    row.capability_states_json = dumps(states)
+    row.capabilities_json = dumps(effective_capabilities(states))
     await db.commit()
     return True
 
@@ -1701,3 +1834,165 @@ async def usage_summary(db: AsyncSession) -> dict[str, Any]:
         "by_provider": providers,
         "by_operation": operations,
     }
+
+
+# ── Discovery runs (scanner history) ────────────────────────────────────────
+
+
+async def create_discovery_run(
+    db: AsyncSession, provider_key: str, mode: str, credential_label: str = ""
+) -> AIDiscoveryRun:
+    record = AIDiscoveryRun(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        provider_key=normalized_provider_key(provider_key),
+        mode=mode if mode in {"full", "incremental", "refresh", "scheduled"} else "full",
+        status="running",
+        credential_label=str(credential_label or "")[:120],
+        started_at=utcnow(),
+    )
+    db.add(record)
+    await db.commit()
+    return record
+
+
+async def finish_discovery_run(
+    db: AsyncSession,
+    run_id: str,
+    *,
+    status: str,
+    counts: dict[str, int] | None = None,
+    errors: list[str] | None = None,
+    stages: dict[str, Any] | None = None,
+) -> None:
+    record = await db.get(AIDiscoveryRun, run_id)
+    if record is None:
+        return
+    record.status = status if status in {"running", "success", "partial", "failed"} else "failed"
+    for field in ("models_found", "models_added", "models_updated", "models_unchanged"):
+        value = (counts or {}).get(field)
+        if isinstance(value, int):
+            setattr(record, field, value)
+    record.errors_json = dumps(list(errors or [])[:20])
+    record.stages_json = dumps(stages or {})
+    record.finished_at = utcnow()
+    await db.commit()
+
+
+def public_discovery_run(record: AIDiscoveryRun) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "provider_key": record.provider_key,
+        "mode": record.mode,
+        "status": record.status,
+        "credential_label": record.credential_label,
+        "models_found": record.models_found,
+        "models_added": record.models_added,
+        "models_updated": record.models_updated,
+        "models_unchanged": record.models_unchanged,
+        "errors": loads(record.errors_json, []),
+        "stages": loads(record.stages_json, {}),
+        "started_at": record.started_at.isoformat() if record.started_at else None,
+        "finished_at": record.finished_at.isoformat() if record.finished_at else None,
+    }
+
+
+async def list_discovery_runs(
+    db: AsyncSession, provider_key: str | None = None, *, limit: int = 20
+) -> list[dict[str, Any]]:
+    query = select(AIDiscoveryRun).where(AIDiscoveryRun.project_id == get_project_id(db))
+    if provider_key:
+        query = query.where(AIDiscoveryRun.provider_key == normalized_provider_key(provider_key))
+    records = (
+        await db.scalars(query.order_by(AIDiscoveryRun.started_at.desc()).limit(max(1, limit)))
+    ).all()
+    return [public_discovery_run(row) for row in records]
+
+
+# ── Custom capability definitions (dynamic registry persistence) ────────────
+
+
+async def register_capability_definition(
+    db: AsyncSession,
+    *,
+    capability_key: str,
+    category: str,
+    label: str = "",
+    description: str = "",
+    source_provider: str = "",
+) -> AICapabilityDefinition | None:
+    """Persist a custom capability and register it in the live registry.
+
+    This is how a newly introduced capability works everywhere — scanner,
+    catalog, filters — without any change to the model database schema.
+    """
+
+    from app.ai import capabilities as capability_registry
+
+    key = str(capability_key or "").strip().lower()
+    if not capability_registry.register_capability(category, key, label or key, description):
+        return None
+    existing = await db.scalar(
+        select(AICapabilityDefinition).where(
+            AICapabilityDefinition.project_id == get_project_id(db),
+            AICapabilityDefinition.capability_key == key,
+        )
+    )
+    if existing is not None:
+        existing.category = str(category)[:40]
+        existing.label = str(label or key)[:160]
+        existing.description = str(description or "")
+        if source_provider:
+            existing.source_provider = normalized_provider_key(source_provider)
+        record = existing
+    else:
+        record = AICapabilityDefinition(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            capability_key=key,
+            category=str(category)[:40],
+            label=str(label or key)[:160],
+            description=str(description or ""),
+            source_provider=normalized_provider_key(source_provider),
+            created_at=utcnow(),
+        )
+        db.add(record)
+    await db.commit()
+    return record
+
+
+async def list_capability_definitions(db: AsyncSession) -> list[dict[str, Any]]:
+    records = (
+        await db.scalars(
+            select(AICapabilityDefinition)
+            .where(AICapabilityDefinition.project_id == get_project_id(db))
+            .order_by(AICapabilityDefinition.capability_key)
+        )
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "capability_key": row.capability_key,
+            "category": row.category,
+            "label": row.label,
+            "description": row.description,
+            "source_provider": row.source_provider,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in records
+    ]
+
+
+async def load_capability_definitions() -> int:
+    """Re-register persisted custom capabilities at startup. Returns count."""
+
+    from app.ai import capabilities as capability_registry
+
+    count = 0
+    async with AsyncSessionLocal() as db:
+        for row in await list_capability_definitions(db):
+            if capability_registry.register_capability(
+                row["category"], row["capability_key"], row["label"], row["description"]
+            ):
+                count += 1
+    return count

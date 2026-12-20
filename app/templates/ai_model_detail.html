@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}{{ model.name }} · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a>{{ icon('chevron-right', 'icon icon-xs') }}<a href="/ai">AI</a>{{ icon('chevron-right', 'icon icon-xs') }}<a href="/ai/catalog">Model catalog</a>{{ icon('chevron-right', 'icon icon-xs') }}<span>{{ model.name }}</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">{{ model.provider_key }}</p>
+    <h1>{{ model.name }}</h1>
+    <p class="page-subtitle mono">{{ model.model_id }}{% if model.family and model.family != model.model_id %} · family {{ model.family }}{% endif %}</p>
+  </div>
+  <div class="action-row">
+    <span class="badge badge-{{ 'active' if model.enabled else 'expired' }}">{{ 'Enabled' if model.enabled else 'Disabled' }}</span>
+    {% if model.suggested_use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected from capabilities">{{ use_cases[model.suggested_use_case].label }}</span>{% endif %}
+    <form method="post" action="/ai/models/{{ model.id }}/refresh">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Refresh from provider</button>
+    </form>
+  </div>
+</header>
+
+<nav class="ai-detail-tabs" role="tablist" aria-label="Model sections">
+  {% for tab, label in [('overview','Overview'),('capabilities','Capabilities'),('variants','Variants'),('parameters','Parameters'),('endpoints','Endpoints'),('pricing','Pricing'),('metadata','Metadata'),('evidence','Evidence')] %}
+  <button type="button" role="tab" class="ai-detail-tab{% if loop.first %} is-active{% endif %}" data-ai-detail-tab="{{ tab }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ label }}</button>
+  {% endfor %}
+</nav>
+
+{# ── Overview ─────────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="overview" role="tabpanel">
+  <div class="card-body stack">
+    <div class="ai-profile-summary">
+      <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if model.context_window %}{{ '{:,}'.format(model.context_window) }} tokens{% else %}Not reported{% endif %}</strong><p class="hint">Input limit reported by the provider</p></div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Max output</span><strong>{% if model.max_output_tokens %}{{ '{:,}'.format(model.max_output_tokens) }} tokens{% else %}Not reported{% endif %}</strong></div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Source</span><strong>{{ model.source }}</strong><p class="hint">{{ model.discovered_at or 'manually added' }}</p></div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span>{% if model.reasoning.get('supported') %}<strong>{{ model.reasoning.get('mode', 'supported') }}</strong><p class="hint">{% if model.reasoning.get('efforts') %}Efforts: {{ model.reasoning.get('efforts')|join(', ') }}{% elif model.reasoning.get('thinking_types') %}Types: {{ model.reasoning.get('thinking_types')|join(', ') }}{% else %}Configured by the provider{% endif %}</p>{% else %}<strong>None detected</strong>{% endif %}</div>
+    </div>
+    <div class="form-grid two">
+      <div><span class="label-hint">Input modalities (understands)</span><div class="ai-cap-chips">{% for modality in model.input_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported</span>{% endfor %}</div></div>
+      <div><span class="label-hint">Output modalities (produces)</span><div class="ai-cap-chips">{% for modality in model.output_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported</span>{% endfor %}</div></div>
+    </div>
+    <div>
+      <span class="label-hint">Detected capabilities</span>
+      <div class="ai-cap-chips">{% for cap in model.capabilities %}<span class="badge badge-ai-usecase">{{ capability_labels.get(cap, cap) }}</span>{% else %}<span class="hint">None detected yet — scan the provider or set overrides.</span>{% endfor %}</div>
+    </div>
+    {% if model_family|length > 1 %}
+    <div>
+      <span class="label-hint">Family members (provider-listed variants)</span>
+      <div class="list">
+        {% for sibling in model_family %}
+        <a class="list-item ai-compact-row" href="/ai/models/{{ sibling.id }}">
+          <div class="list-main--grow"><strong>{{ sibling.name }}</strong><p class="hint mono">{{ sibling.model_id }}</p></div>
+          {% if sibling.routing_suffix %}<span class="badge badge-ai-variant">{{ sibling.routing_suffix }}</span>{% endif %}
+          <span class="badge badge-{{ 'active' if sibling.enabled else 'expired' }}">{{ 'Enabled' if sibling.enabled else 'Disabled' }}</span>
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+{# ── Capabilities (four-state + evidence + overrides) ─────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="capabilities" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Capability detection</h2><p class="hint">Four states per capability: supported, unsupported, conditional or unknown. Unknown means the provider said nothing — it is never treated as unsupported. Every detection carries its evidence.</p></div></div>
+  <div class="card-body stack">
+    {% for category_key, category in capability_categories.items() %}
+    <details class="panel" {% if loop.first %}open{% endif %}>
+      <summary><strong>{{ category.label }}</strong><span class="hint">{{ category.capabilities|length }} capabilities</span></summary>
+      <div class="details-body">
+        <table class="data-table">
+          <caption class="sr-only">{{ category.label }} capabilities and detection evidence</caption>
+          <thead><tr><th scope="col">Capability</th><th scope="col">State</th><th scope="col">Evidence</th></tr></thead>
+          <tbody>
+            {% for cap_key, cap_label in category.capabilities.items() %}
+            {% set state_entry = model.capability_states.get(cap_key) %}
+            {% set state = state_entry.state if state_entry else 'unknown' %}
+            <tr>
+              <td data-label="Capability"><strong>{{ cap_label }}</strong><p class="hint mono">{{ cap_key }}</p></td>
+              <td data-label="State"><span class="badge badge-cap-{{ state }}">{{ state }}</span></td>
+              <td data-label="Evidence">
+                {% if state_entry and state_entry.evidence %}
+                <details class="disclosure"><summary class="hint">{{ state_entry.evidence|length }} record{{ '' if state_entry.evidence|length == 1 else 's' }}</summary>
+                  <ul class="ai-evidence-list">
+                    {% for evidence in state_entry.evidence %}
+                    <li><span class="badge">{{ evidence.source }}</span> <span class="hint">{{ evidence.method }} · {{ evidence.confidence }} confidence · {{ evidence.observed_at[:10] if evidence.observed_at else '—' }}{% if evidence.notes %} · {{ evidence.notes }}{% endif %}</span></li>
+                    {% endfor %}
+                  </ul>
+                </details>
+                {% else %}<span class="hint">No evidence — the provider did not report this capability.</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endfor %}
+    <form method="post" action="/ai/models/{{ model.id }}/capabilities" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p class="info-state">{{ icon('info') }} Administrator overrides are authoritative: checked capabilities are forced supported, unchecked are forced unsupported, and they survive every future rescan.</p>
+      <div class="grid-3">
+        {% for category_key, category in capability_categories.items() %}
+        <fieldset class="ai-override-fieldset"><legend>{{ category.label }}</legend>
+          {% for cap_key, cap_label in category.capabilities.items() %}
+          <label class="check"><input type="checkbox" name="capabilities" value="{{ cap_key }}" {% if cap_key in model.capabilities %}checked{% endif %}> {{ cap_label }}</label>
+          {% endfor %}
+        </fieldset>
+        {% endfor %}
+      </div>
+      <button type="submit" class="btn btn-primary">{{ icon('check') }} Save overrides</button>
+    </form>
+  </div>
+</section>
+
+{# ── Variants ─────────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="variants" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Model variants</h2><p class="hint">Provider-listed varieties only — reasoning levels, catalog siblings and routing suffixes. Nothing is invented.</p></div></div>
+  <div class="card-body">
+    {% set variant_kinds = model.variants|map(attribute='kind')|unique|list %}
+    {% if variant_kinds %}
+    <div class="stack">
+      {% for kind in variant_kinds %}
+      {% set variants = model.variants|selectattr('kind', 'equalto', kind)|list %}
+      <div>
+        <span class="label-hint">{{ kind }} variants</span>
+        <div class="ai-cap-chips">
+          {% for variant in variants %}
+          <span class="badge badge-ai-variant" title="{{ variant.params|tojson if variant.params else 'no option patch' }}">{{ variant.label }}{% if variant.id != variant.label %} ({{ variant.id }}){% endif %}</span>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">{{ icon('package', 'icon') }}<strong>No variants captured</strong><p>This provider did not list any varieties for this model.</p></div>
+    {% endif %}
+  </div>
+</section>
+
+{# ── Parameters ───────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="parameters" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Supported parameters</h2><p class="hint">Provider-declared request parameters. Unknown and future parameters are preserved exactly as declared.</p></div></div>
+  <div class="card-body">
+    {% if model.parameters %}
+    <div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">Model request parameters</caption>
+      <thead><tr><th scope="col">Parameter</th><th scope="col">Source</th><th scope="col">Details</th></tr></thead>
+      <tbody>
+        {% for parameter in model.parameters %}
+        <tr>
+          <td data-label="Parameter"><span class="mono">{{ parameter.name }}</span></td>
+          <td data-label="Source"><span class="hint">{{ parameter.source }}</span></td>
+          <td data-label="Details">
+            {% if parameter.allowed or parameter.enum %}<span class="hint">allowed: {{ (parameter.allowed or parameter.enum)|join(', ') }}</span>{% endif %}
+            {% if parameter.default is not none %}<span class="hint">default: {{ parameter.default }}</span>{% endif %}
+            {% if parameter.description %}<span class="hint">{{ parameter.description }}</span>{% endif %}
+            {% if not parameter.allowed and not parameter.enum and parameter.default is none and not parameter.description %}<span class="hint">—</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">{{ icon('sliders', 'icon') }}<strong>No parameter metadata</strong><p>This provider does not expose a parameter list for this model.</p></div>
+    {% endif %}
+  </div>
+</section>
+
+{# ── Endpoints ────────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="endpoints" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>API operations</h2><p class="hint">Which operations this model actually serves. Model availability and endpoint availability are tracked separately.</p></div></div>
+  <div class="card-body">
+    {% if model.endpoints %}
+    <div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">Model API endpoints</caption>
+      <thead><tr><th scope="col">Type</th><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Streaming</th></tr></thead>
+      <tbody>
+        {% for endpoint in model.endpoints %}
+        <tr>
+          <td data-label="Type"><span class="badge">{{ endpoint.type }}</span></td>
+          <td data-label="Method"><span class="mono">{{ endpoint.method }}</span></td>
+          <td data-label="Path"><span class="hint mono">{{ endpoint.path }}</span></td>
+          <td data-label="Streaming">{{ 'yes' if endpoint.streaming else 'no' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">{{ icon('server', 'icon') }}<strong>No endpoint metadata</strong><p>This provider does not list per-model endpoints.</p></div>
+    {% endif %}
+  </div>
+</section>
+
+{# ── Pricing ──────────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="pricing" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Pricing</h2><p class="hint">Per-million-token rates where the provider reports them.</p></div></div>
+  <div class="card-body">
+    <div class="ai-profile-summary">
+      <div class="ai-profile-summary-item"><span class="label-hint">Input / 1M tokens</span><strong>{% if model.input_cost_per_million is not none %}${{ '%.2f'|format(model.input_cost_per_million) }}{% else %}Not reported{% endif %}</strong></div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Output / 1M tokens</span><strong>{% if model.output_cost_per_million is not none %}${{ '%.2f'|format(model.output_cost_per_million) }}{% else %}Not reported{% endif %}</strong></div>
+    </div>
+  </div>
+</section>
+
+{# ── Raw metadata ─────────────────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="metadata" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Raw provider metadata</h2><p class="hint">The provider's own response, retained verbatim so the catalog can be re-evaluated when providers add fields.</p></div></div>
+  <div class="card-body"><pre class="ai-raw-json mono">{{ raw_metadata|tojson(indent=2) }}</pre></div>
+</section>
+
+{# ── Discovery evidence & runs ────────────────────────────────────────── #}
+<section class="card ai-detail-panel" data-ai-detail-panel="evidence" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Discovery runs</h2><p class="hint">Every scan of {{ model.provider_key }}: mode, counts, stage report and errors.</p></div>
+  <form method="post" action="/ai/providers/{{ model.provider_key }}/discover" class="ai-inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="mode" value="incremental">
+    <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Incremental sync</button>
+  </form></div>
+  <div class="card-body">
+    {% if discovery_runs %}
+    <div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">Discovery run history</caption>
+      <thead><tr><th scope="col">When</th><th scope="col">Mode</th><th scope="col">Status</th><th scope="col">Found / added / refreshed / unchanged</th><th scope="col">Errors</th></tr></thead>
+      <tbody>
+        {% for run in discovery_runs %}
+        <tr>
+          <td data-label="When"><span class="hint">{{ run.started_at[:16].replace('T', ' ') if run.started_at else '—' }}</span></td>
+          <td data-label="Mode"><span class="badge">{{ run.mode }}</span></td>
+          <td data-label="Status"><span class="badge badge-{{ 'active' if run.status in ('success',) else ('expired' if run.status == 'failed' else '') }}">{{ run.status }}</span></td>
+          <td data-label="Counts">{{ run.models_found }} / {{ run.models_added }} / {{ run.models_updated }} / {{ run.models_unchanged }}</td>
+          <td data-label="Errors">{% if run.errors %}<span class="field-error">{{ run.errors[0] }}</span>{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">{{ icon('activity', 'icon') }}<strong>No scans yet</strong><p>Run a scan from the provider page to populate this history.</p></div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  // Tab switching for the model detail page.
+  var tabs = document.querySelectorAll('[data-ai-detail-tab]');
+  var panels = document.querySelectorAll('[data-ai-detail-panel]');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      var target = tab.dataset.aiDetailTab;
+      tabs.forEach(function (other) {
+        var active = other === tab;
+        other.classList.toggle('is-active', active);
+        other.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      panels.forEach(function (panel) {
+        panel.hidden = panel.dataset.aiDetailPanel !== target;
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

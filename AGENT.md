@@ -183,14 +183,14 @@ Two instance types:
   Agents request a stable logical alias (e.g. `universal-chat`) and routing
   picks a physical implementation by policy.
 
-Built-in providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek and
-xAI Grok. Each has its own base/discovery URL overrides, operations and adapter.
-**Custom providers** can also be added under AI → Providers: you supply the id,
-base URL, model-list path, protocol adapter (OpenAI-compatible / Gemini /
-Anthropic), auth header and scheme, and the operations it supports. Nothing about
-a custom provider is hardcoded. Provider keys are Fernet-encrypted, never
-rendered after storage, and may be stored multiple times per provider with
-rotation, cooldown and circuit breakers.
+Built-in providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek,
+xAI Grok, Mistral, Together AI and Fireworks. Each has its own base/discovery
+URL overrides, operations and adapter. **Custom providers** can also be added
+under AI → Providers: you supply the id, base URL, model-list path, protocol
+adapter (OpenAI-compatible / Gemini / Anthropic), auth header and scheme, and
+the operations it supports. Nothing about a custom provider is hardcoded.
+Provider keys are Fernet-encrypted, never rendered after storage, and may be
+stored multiple times per provider with rotation, cooldown and circuit breakers.
 
 Routing policies: `priority` (higher number first), `round_robin`,
 `lowest_cost`, `lowest_latency`, `health_based`, `automatic_failover`. Model
@@ -198,13 +198,44 @@ capabilities come from live provider metadata plus administrator overrides —
 never from model names. Tools are advertised only when an enabled model has the
 capability; unsupported operations are rejected, never emulated.
 
-One-tap scanning: the **Scan models** button on a provider calls its real
-`/models` endpoint with a stored key and imports every model it returns, along
-with each model's **varieties** (named configurations such as reasoning-effort
-tiers `low/medium/high` or a `thinking` mode). Variety names are captured
-verbatim from provider metadata or entered by the admin — never pre-selected or
-renamed. Selecting a variety when calling a model merges its captured option
-patch into the request.
+**Capability intelligence engine** (`app/ai/discovery.py` + `app/ai/scanner.py`
++ `app/ai/capabilities.py`). Discovery runs a five-stage pipeline: discovery →
+enrichment → capability normalization → verification → synchronization. Each
+provider has a **discovery adapter** implementing a common interface (catalog
+retrieval, pagination, raw-response retention): OpenRouter/Gemini/Anthropic/
+xAI have dedicated adapters; OpenAI-shaped providers share one; unknown and
+custom providers fall back to a generic adapter that probes every known
+envelope (`data`/`models`/`result`) and follows whichever pagination token a
+response carries. Raw payloads are always preserved verbatim so the catalog can
+be re-evaluated when providers add fields.
+
+Capabilities live in a **dynamic registry** (8 categories, 60+ keys) — data, not
+schema. New capabilities register at runtime (Catalog → *Register a new
+capability*) or persist in `ai_capability_definitions` and reload at startup;
+the model schema never changes. Every detection is **four-state** — supported /
+unsupported / conditional / unknown — with evidence records (source, method,
+confidence, observation time). A capability a provider never mentioned stays
+*unknown*; it is never marked unsupported. Provider-reported and
+administrator-override signals are kept distinct, and overrides are re-applied
+on every rescan so they can never be erased. Input and output modalities are
+stored separately (image *input* is understanding; image *output* is
+generation), and reasoning configuration (effort tiers, token budgets, adaptive
+modes), supported parameters and per-model API endpoints are discovered and
+preserved. Scans run in `full`, `incremental` (only changed payloads),
+single-model `refresh` and opt-in `scheduled` modes; every run is recorded in
+`ai_discovery_runs` with per-stage counts and errors.
+
+One-tap scanning: the **Scan models** / **Incremental sync** buttons on a
+provider call its real `/models` endpoint with a stored key and import every
+model it returns, along with each model's **varieties** (named configurations
+such as reasoning-effort tiers `low/medium/high`, a `thinking` mode, or
+provider-listed routing/serving suffixes like `:batch`). Variety names are
+captured verbatim from provider metadata or entered by the admin — never
+pre-selected or renamed. Selecting a variety when calling a model merges its
+captured option patch into the request. Every model has a detail page
+(`/ai/models/{id}`) with tabs for overview, four-state capabilities with
+evidence, variants, parameters, endpoints, pricing, raw metadata and discovery
+runs.
 
 Navigation is seven areas: **Overview, Providers, Model Catalog, Model Profiles,
 MCP Endpoints, Universal Models, Settings**. Advanced configuration (routing,

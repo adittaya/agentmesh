@@ -15,9 +15,10 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog
+from app.ai import catalog, scanner
 from app.ai.capabilities import (
     CAPABILITIES,
+    CAPABILITY_CATEGORIES,
     CAPABILITY_SECTIONS,
     OPERATION_CAPABILITIES,
     USE_CASES,
@@ -87,7 +88,7 @@ async def _page(
     providers = await catalog.list_provider_configs(db)
     custom_provider_rows = await catalog.list_custom_providers(db)
     custom_providers = [catalog.public_custom_provider(row) for row in custom_provider_rows]
-    models = [catalog.public_model(item) for item in await catalog.list_models(db)]
+    models = catalog.public_models(await catalog.list_models(db))
     credential_rows = await catalog.list_credentials(db)
     credentials = [catalog.public_credential(item) for item in credential_rows]
     key_health = catalog.credential_health_counts(credential_rows)
@@ -166,7 +167,9 @@ async def _page(
         profiles=profiles,
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
+        capability_categories=CAPABILITY_CATEGORIES,
         use_cases=USE_CASES,
+        discovery_runs=await catalog.list_discovery_runs(db, limit=8),
         routing_policies=ROUTING_POLICIES,
         credential_rotations=CREDENTIAL_ROTATIONS,
         provider_options=provider_options,
@@ -392,34 +395,34 @@ async def ai_discover(
     provider_key: str,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
+    mode: Annotated[str, Form()] = "full",
 ):
+    """Run the five-stage discovery pipeline for one provider.
+
+    ``mode`` selects a full rescan, an incremental sync (only entries whose
+    raw payload changed) or a single-model refresh. Every run is recorded.
+    """
     _guard(request, csrf_token)
     spec = await catalog.resolve_provider(db, provider_key)
     if spec is None:
         raise HTTPException(status_code=404, detail="Unknown provider.")
-    base_url, discovery_url = await catalog.effective_urls(db, provider_key)
-    total_added = total_updated = 0
-    failures: list[str] = []
-    for credential in await catalog.list_credentials(db, provider_key):
-        if not credential.enabled:
-            continue
-        try:
-            models = await discover_models(
-                spec,
-                decrypt_secret(credential.secret_encrypted),
-                base_url=base_url,
-                discovery_url=discovery_url,
-            )
-        except Exception as exc:
-            failures.append(str(exc))
-            continue
-        added, updated = await catalog.upsert_discovered_models(db, provider_key, models)
-        total_added += added
-        total_updated += updated
-    message = f"{spec.name}: {total_added} models added, {total_updated} refreshed."
-    if failures:
-        message += f" {failures[0]}"
-    flash(request, message, "success" if not failures else "warning")
+    if mode not in scanner.SCAN_MODES or mode == "scheduled":
+        mode = "full"
+    try:
+        report = await scanner.scan_provider(db, provider_key, mode=mode)
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, f"/ai/providers/{provider_key}")
+    if report["status"] == "failed":
+        detail = report["errors"][0] if report["errors"] else "unknown error"
+        flash(request, f"Scan failed: {detail}", "error")
+    else:
+        flash(
+            request,
+            f"{spec.name}: {report['models_found']} found, {report['models_added']} added, "
+            f"{report['models_updated']} refreshed, {report['models_unchanged']} unchanged.",
+            "success" if report["status"] == "success" else "warning",
+        )
     return _redirect(request, "/ai/catalog")
 
 
@@ -630,8 +633,8 @@ async def ai_save_capabilities(
     overrides = {key: key in selected for key in CAPABILITIES}
     if not await catalog.set_model_capabilities(db, model_id, overrides):
         raise HTTPException(status_code=404, detail="Model not found.")
-    flash(request, "Capability overrides saved.")
-    return _redirect(request, "/ai/capabilities")
+    flash(request, "Capability overrides saved. They win over every future rescan.")
+    return _redirect(request, f"/ai/models/{model_id}")
 
 
 @dashboard_router.post("/ai/models/{model_id}/variants")
@@ -671,6 +674,110 @@ async def ai_save_variants(
     if not await catalog.set_model_variants(db, model_id, variants):
         raise HTTPException(status_code=404, detail="Model not found.")
     flash(request, f"Saved {len(variants)} variety name(s) for this model.")
+    return _redirect(request, "/ai/catalog")
+
+
+@dashboard_router.get("/ai/models/{model_id}")
+async def ai_model_detail(request: Request, model_id: str, db: DbDep):
+    """Per-model page: overview, capabilities, variants, parameters,
+    endpoints, pricing, technical metadata and discovery evidence."""
+
+    record = await catalog.get_model(db, model_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Model not found.")
+    models = catalog.public_models(await catalog.list_models(db))
+    model = next((item for item in models if item["id"] == model_id), None)
+    siblings = [
+        item
+        for item in models
+        if item["provider_key"] == record.provider_key
+        and item.get("family")
+        and item["family"] == (record.family or record.provider_model_id)
+    ]
+    runs = await catalog.list_discovery_runs(db, record.provider_key, limit=10)
+    return render(
+        request,
+        "ai_model_detail.html",
+        current_page="ai",
+        mcp_base=get_base_url(request),
+        section="model-detail",
+        active_tab="catalog",
+        sections=SECTIONS,
+        model=model,
+        # Raw provider payload is only loaded for the single-model page.
+        raw_metadata=catalog.loads(record.metadata_json, {}),
+        model_family=siblings,
+        discovery_runs=runs,
+        capability_categories=CAPABILITY_CATEGORIES,
+        capability_labels=CAPABILITIES,
+        use_cases=USE_CASES,
+        provider_options=[
+            {"key": spec.key, "name": spec.name} for spec in PROVIDERS.values()
+        ]
+        + [
+            {"key": row.provider_key, "name": row.name}
+            for row in await catalog.list_custom_providers(db)
+        ],
+    )
+
+
+@dashboard_router.post("/ai/models/{model_id}/refresh")
+async def ai_refresh_model(
+    request: Request,
+    model_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    """Single-model refresh: re-fetch just this entry from its provider."""
+
+    _guard(request, csrf_token)
+    record = await catalog.get_model(db, model_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Model not found.")
+    try:
+        report = await scanner.scan_provider(
+            db, record.provider_key, mode="refresh", only_model=record.provider_model_id
+        )
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, f"/ai/models/{model_id}")
+    if report["status"] == "failed":
+        flash(request, f"Refresh failed: {report['errors'][0] if report['errors'] else 'unknown error'}", "error")
+    elif report["models_updated"] or report["models_added"]:
+        flash(request, f"Refreshed {record.provider_model_id} from {record.provider_key}.")
+    else:
+        flash(request, f"{record.provider_model_id} is already up to date.")
+    return _redirect(request, f"/ai/models/{model_id}")
+
+
+@dashboard_router.post("/ai/capabilities")
+async def ai_register_capability(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    capability_key: Annotated[str, Form()],
+    category: Annotated[str, Form()] = "advanced",
+    label: Annotated[str, Form()] = "",
+    description: Annotated[str, Form()] = "",
+):
+    """Register a new capability at runtime — no schema change required."""
+
+    _guard(request, csrf_token)
+    record = await catalog.register_capability_definition(
+        db,
+        capability_key=capability_key,
+        category=category,
+        label=label,
+        description=description,
+    )
+    if record is None:
+        flash(
+            request,
+            "Capability key must look like 'category.name' and not already exist.",
+            "error",
+        )
+    else:
+        flash(request, f"Capability '{record.capability_key}' registered. It is now available everywhere.")
     return _redirect(request, "/ai/catalog")
 
 

@@ -60,11 +60,43 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def _scheduled_ai_scan_worker(interval_seconds: int = 900) -> None:
+    """Periodically run opt-in scheduled AI model scans.
+
+    Providers only participate when their configuration sets
+    ``scan_interval_hours``; otherwise this worker is a cheap no-op. It never
+    makes inference calls — discovery only reads provider model lists.
+    """
+
+    from app.ai.scanner import run_due_scheduled_scans
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            reports = await run_due_scheduled_scans()
+            for report in reports:
+                logger.info(
+                    "Scheduled AI scan for %s finished: %s",
+                    report.get("provider_key"),
+                    report.get("status"),
+                )
+        except Exception:
+            logger.exception("Scheduled AI scan worker error; continuing.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.ensure_directories()
     settings.log_security_warnings()
     await init_db()
+    try:
+        from app.ai.catalog import load_capability_definitions
+
+        registered = await load_capability_definitions()
+        if registered:
+            logger.info("Re-registered %s custom capability definition(s).", registered)
+    except Exception:
+        logger.exception("Failed to load custom capability definitions; continuing startup.")
     if settings.supabase_storage_enabled:
         try:
             await ensure_supabase_bucket()
@@ -98,6 +130,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings.file_ttl_days,
             settings.cleanup_interval_seconds,
         )
+    scan_task = asyncio.create_task(
+        _scheduled_ai_scan_worker(), name="ai-scheduled-scans"
+    )
     try:
         yield
     finally:
@@ -105,6 +140,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             cleanup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await cleanup_task
+        scan_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await scan_task
         await app.state.bridge.close()
         await engine.dispose()
 

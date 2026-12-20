@@ -388,7 +388,10 @@
             <button type="submit" class="btn btn-sm">{{ icon('check') }} Save config</button>
           </form>
           {% endif %}
-          <form method="post" action="/ai/providers/{{ item.key }}/discover" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-primary" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('refresh') }} Scan models</button></form>
+          <div class="ai-list-actions">
+            <form method="post" action="/ai/providers/{{ item.key }}/discover" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="mode" value="full"><button type="submit" class="btn btn-sm btn-primary" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('refresh') }} Scan models</button></form>
+            <form method="post" action="/ai/providers/{{ item.key }}/discover" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="mode" value="incremental"><button type="submit" class="btn btn-sm" {% if not item.credential_count %}disabled title="Store a key first"{% endif %}>{{ icon('activity') }} Incremental</button></form>
+          </div>
           {% if item.custom %}
           <form method="post" action="/ai/providers/custom/{{ item.id }}/delete" class="ai-inline-form" data-confirm="Delete this custom provider, its keys and its models?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger">{{ icon('trash') }} Delete provider</button></form>
           {% endif %}
@@ -418,11 +421,19 @@
     </div>
   </div>
   <div class="card-body">
-    <form method="post" action="/ai/providers/{{ provider.key }}/discover" class="ai-inline-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn btn-primary" {% if not provider.credential_count %}disabled title="Add a key first"{% endif %}>{{ icon('refresh') }} Scan All Models</button>
+    <div class="ai-list-actions">
+      <form method="post" action="/ai/providers/{{ provider.key }}/discover" class="ai-inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="mode" value="full">
+        <button type="submit" class="btn btn-primary" {% if not provider.credential_count %}disabled title="Add a key first"{% endif %}>{{ icon('refresh') }} Scan All Models</button>
+      </form>
+      <form method="post" action="/ai/providers/{{ provider.key }}/discover" class="ai-inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="mode" value="incremental">
+        <button type="submit" class="btn" {% if not provider.credential_count %}disabled title="Add a key first"{% endif %}>{{ icon('activity') }} Incremental sync</button>
+      </form>
       <span class="hint">{{ provider.credential_count }} key{{ '' if provider.credential_count == 1 else 's' }} · {{ provider.model_count }} model{{ '' if provider.model_count == 1 else 's' }} discovered</span>
-    </form>
+    </div>
   </div>
 </section>
 
@@ -583,8 +594,11 @@
     <label class="field ai-filter-field"><span class="hint">Availability</span><select class="input" data-ai-catalog-select="enabled"><option value="">All</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
     <label class="field ai-filter-field"><span class="hint">Context window</span><select class="input" data-ai-catalog-select="context"><option value="">Any</option><option value="32000">≥ 32k</option><option value="128000">≥ 128k</option><option value="1000000">≥ 1M</option></select></label>
     <label class="field ai-filter-field"><span class="hint">Pricing</span><select class="input" data-ai-catalog-select="pricing"><option value="">Any</option><option value="free">Free</option><option value="paid">Paid</option></select></label>
+    <label class="field ai-filter-field"><span class="hint">Input modality</span><select class="input" data-ai-catalog-select="input_modality"><option value="">Any</option><option value="text">Text</option><option value="image">Image</option><option value="audio">Audio</option><option value="video">Video</option><option value="file">File</option></select></label>
+    <label class="field ai-filter-field"><span class="hint">Output modality</span><select class="input" data-ai-catalog-select="output_modality"><option value="">Any</option><option value="text">Text</option><option value="image">Image</option><option value="audio">Audio</option><option value="video">Video</option></select></label>
     <label class="check"><input type="checkbox" data-ai-catalog-flag="tool_calling"> Tool calling</label>
     <label class="check"><input type="checkbox" data-ai-catalog-flag="vision"> Vision</label>
+    <label class="check"><input type="checkbox" data-ai-catalog-flag="reasoning"> Reasoning</label>
     <label class="check"><input type="checkbox" data-ai-catalog-flag="streaming"> Streaming</label>
   </div>
   <div class="table-wrap">
@@ -594,8 +608,8 @@
       <tbody>
         {% for model in models %}
         {% set caps = model.capabilities %}
-        <tr data-ai-catalog-row data-search-text="{{ model.name }} {{ model.model_id }} {{ model.provider_key }} {{ model.suggested_use_case }}" data-provider="{{ model.provider_key }}" data-capabilities="{{ caps|join(' ') }}" data-enabled="{{ 'true' if model.enabled else 'false' }}" data-context="{{ model.context_window or 0 }}" data-price="{{ model.input_cost_per_million or 0 }}" data-tool="{{ 'true' if caps|select('match', '^tool_calling')|list else 'false' }}" data-vision="{{ 'true' if caps|select('match', '^vision')|list else 'false' }}" data-streaming="{{ 'true' if ('text.chat' in caps or 'text.generation' in caps) else 'false' }}">
-          <td data-label="Model"><strong>{{ model.name }}</strong><p class="hint mono">{{ model.model_id }}</p><p class="hint">{{ model.source }} · {{ model.discovered_at or 'manual' }}</p></td>
+        <tr data-ai-catalog-row data-search-text="{{ model.name }} {{ model.model_id }} {{ model.provider_key }} {{ model.suggested_use_case }}" data-provider="{{ model.provider_key }}" data-capabilities="{{ caps|join(' ') }}" data-enabled="{{ 'true' if model.enabled else 'false' }}" data-context="{{ model.context_window or 0 }}" data-price="{{ model.input_cost_per_million or 0 }}" data-tool="{{ 'true' if caps|select('match', '^tool_calling')|list else 'false' }}" data-vision="{{ 'true' if caps|select('match', '^vision')|list else 'false' }}" data-reasoning="{{ 'true' if model.reasoning.get('supported') else 'false' }}" data-input-modalities="{{ model.input_modalities|join(' ') }}" data-output-modalities="{{ model.output_modalities|join(' ') }}" data-streaming="{{ 'true' if ('text.chat' in caps or 'text.generation' in caps) else 'false' }}">
+          <td data-label="Model"><a href="/ai/models/{{ model.id }}"><strong>{{ model.name }}</strong></a><p class="hint mono">{{ model.model_id }}</p><p class="hint">{{ model.source }} · {{ model.discovered_at or 'manual' }}</p></td>
           <td data-label="Provider"><span class="badge">{{ model.provider_key }}</span></td>
           <td data-label="Use case">{% if model.suggested_use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected from capabilities">{{ use_cases[model.suggested_use_case].label }}</span>{% else %}<span class="badge badge-ai-usecase">General</span>{% endif %}</td>
           <td data-label="Capabilities"><div class="ai-cap-chips">{% for cap in caps %}<span class="badge">{{ cap }}</span>{% endfor %}</div></td>
@@ -671,13 +685,54 @@
 {# ── Capability Categories (shown under the Model Catalog tab) ───────────── #}
 {% if section == 'catalog' %}
 <section class="card" aria-labelledby="ai-cap-taxonomy-title">
-  <div class="card-head"><div><h2 id="ai-cap-taxonomy-title">Capability taxonomy</h2><p class="hint">Operational capabilities map to concrete model operations. A tool is advertised only when an enabled model satisfies its capability.</p></div></div>
-  <div class="card-body">
+  <div class="card-head"><div><h2 id="ai-cap-taxonomy-title">Capability taxonomy</h2><p class="hint">The dynamic registry: {{ capability_labels|length }} capabilities across {{ capability_categories|length }} categories. New capabilities can be registered below without any schema change — they work everywhere immediately.</p></div></div>
+  <div class="card-body stack">
     <div class="grid-3">
       {% for group in capability_sections %}
       <div class="item-card"><div class="item-card-head"><h3>{{ group.label }}</h3>{{ icon('list') }}</div><p class="hint">{{ group.description }}</p><div class="ai-cap-chips">{% for item in group['items'] %}<span class="badge" title="{{ item.label }}">{{ item.key }}</span>{% endfor %}</div></div>
       {% endfor %}
     </div>
+    <details class="disclosure">
+      <summary>{{ icon('plus') }} Register a new capability</summary>
+      <div class="disclosure-body">
+        <form method="post" action="/ai/capabilities" class="stack ai-inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="form-grid two">
+            <div class="field"><label for="ai-cap-key">Capability key</label><input class="input mono" id="ai-cap-key" name="capability_key" required placeholder="video.slow_motion" pattern="[a-z0-9_]+\.[a-z0-9_]+"><span class="hint">category.name, lowercase.</span></div>
+            <div class="field"><label for="ai-cap-category">Category</label><select class="input" id="ai-cap-category" name="category">{% for key, category in capability_categories.items() %}<option value="{{ key }}">{{ category.label }}</option>{% endfor %}</select></div>
+            <div class="field"><label for="ai-cap-label">Label</label><input class="input" id="ai-cap-label" name="label" placeholder="Slow motion generation"></div>
+            <div class="field"><label for="ai-cap-desc">Description</label><input class="input" id="ai-cap-desc" name="description" placeholder="What this capability means"></div>
+          </div>
+          <button type="submit" class="btn btn-primary">{{ icon('plus') }} Register capability</button>
+        </form>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-discovery-runs-title">
+  <div class="card-head"><div><h2 id="ai-discovery-runs-title">Discovery runs</h2><p class="hint">Every scan records its mode, counts, per-stage report and errors. Incremental syncs only touch models whose provider payload changed.</p></div></div>
+  <div class="card-body">
+    {% if discovery_runs %}
+    <div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">Recent discovery runs</caption>
+      <thead><tr><th scope="col">When</th><th scope="col">Provider</th><th scope="col">Mode</th><th scope="col">Status</th><th scope="col">Found / added / refreshed / unchanged</th><th scope="col">Errors</th></tr></thead>
+      <tbody>
+        {% for run in discovery_runs %}
+        <tr>
+          <td data-label="When"><span class="hint">{{ run.started_at[:16].replace('T', ' ') if run.started_at else '—' }}</span></td>
+          <td data-label="Provider"><span class="badge">{{ run.provider_key }}</span></td>
+          <td data-label="Mode"><span class="badge">{{ run.mode }}</span></td>
+          <td data-label="Status"><span class="badge badge-{{ 'active' if run.status == 'success' else ('expired' if run.status == 'failed' else '') }}">{{ run.status }}</span></td>
+          <td data-label="Counts">{{ run.models_found }} / {{ run.models_added }} / {{ run.models_updated }} / {{ run.models_unchanged }}</td>
+          <td data-label="Errors">{% if run.errors %}<span class="field-error">{{ run.errors[0] }}</span>{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <div class="empty">{{ icon('activity', 'icon') }}<strong>No scans yet</strong><p>Run a scan from a provider page; every run is recorded here.</p></div>
+    {% endif %}
   </div>
 </section>
 
@@ -1077,6 +1132,8 @@
         ok = ok && (!chosen.enabled || row.dataset.enabled === chosen.enabled);
         ok = ok && (!chosen.context || Number(row.dataset.context || 0) >= Number(chosen.context));
         ok = ok && (!chosen.pricing || (chosen.pricing === 'free' ? Number(row.dataset.price || 0) === 0 : Number(row.dataset.price || 0) > 0));
+        ok = ok && (!chosen.input_modality || (' ' + (row.dataset.inputModalities || '') + ' ').indexOf(' ' + chosen.input_modality + ' ') >= 0);
+        ok = ok && (!chosen.output_modality || (' ' + (row.dataset.outputModalities || '') + ' ').indexOf(' ' + chosen.output_modality + ' ') >= 0);
         requiredFlags.forEach(function (flag) {
           var key = flag === 'tool_calling' ? 'tool' : flag;
           ok = ok && row.dataset[key] === 'true';

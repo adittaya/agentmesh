@@ -163,9 +163,32 @@ class AIModel(Base):
     display_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     capabilities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     capability_overrides_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # Four-state detection with evidence: {capability_key: {state, evidence[]}}.
+    # Only non-unknown capabilities appear; absence means unknown, never
+    # unsupported. Evidence records carry source/method/confidence/observed_at.
+    capability_states_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     variants_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # Input and output modalities are stored separately on purpose: image
+    # input (understanding) must never imply image editing or generation.
+    input_modalities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    output_modalities_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # Normalized per-model API operations: [{type, method, path, streaming}].
+    endpoints_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # Discovered reasoning configuration: {supported, mode, efforts, types,
+    # default_effort, mandatory, budget_min, budget_max, budget_default,
+    # param_names}. Built from provider metadata only — never invented.
+    reasoning_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # Provider-declared request parameters, preserving unknown/future fields:
+    # [{name, type, allowed, required, default, description}].
+    parameters_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Family grouping for catalog/routing variants: the model id without any
+    # provider suffix (e.g. "google/gemini-helium" for "...:batch"). Suffixed
+    # siblings are provider-listed catalog/routing/serving variants.
+    family: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
+    routing_suffix: Mapped[str] = mapped_column(String(80), nullable=False, default="")
     input_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)
     output_cost_per_million: Mapped[float | None] = mapped_column(Float, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -176,6 +199,74 @@ class AIModel(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIDiscoveryRun(Base):
+    """One scanner run against one provider: status, counts, stage report.
+
+    Runs are recorded for every full scan, incremental sync, single-model
+    refresh and manual rescan so administrators can see what happened, when,
+    and why something failed — without the scanner ever writing model data
+    outside the sync stage.
+    """
+
+    __tablename__ = "ai_discovery_runs"
+    __table_args__ = (
+        Index("ix_ai_discovery_run_provider", "project_id", "provider_key", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # full | incremental | refresh | scheduled
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="full")
+    # running | success | partial | failed
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running", index=True)
+    credential_label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    models_found: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    models_added: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    models_updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    models_unchanged: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    errors_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # Per-stage report: discovery / enrichment / normalization / verification /
+    # synchronization, each with counts and notes.
+    stages_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AICapabilityDefinition(Base):
+    """A custom capability definition registered by an administrator or a
+    custom provider.
+
+    Definitions are merged into the in-memory registry at startup, so a newly
+    introduced capability works everywhere (classification, catalog, filters)
+    without any change to the model database schema.
+    """
+
+    __tablename__ = "ai_capability_definitions"
+    __table_args__ = (
+        UniqueConstraint("project_id", "capability_key", name="uq_ai_capability_project_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    capability_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False, default="advanced")
+    label: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Empty for administrator registrations; set when a custom provider
+    # contributed the definition.
+    source_provider: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
 
 

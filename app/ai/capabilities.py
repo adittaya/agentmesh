@@ -1,115 +1,291 @@
-"""Structured capability catalog and metadata-driven classification.
+"""Dynamic capability registry and four-state, evidence-backed classification.
 
-Capabilities are a fixed taxonomy. Classification never inspects a model's
+The registry is *data*, not schema: capabilities live in ``CAPABILITY_CATEGORIES``
+and new definitions can be registered at runtime (``register_capability``) or
+restored from the ``ai_capability_definitions`` table at startup, without ever
+touching the model database schema. Classification never inspects a model's
 name or id: it uses only (a) provider protocol metadata from the registry,
 (b) structured fields returned by the provider's model discovery endpoint,
-and (c) explicit administrator overrides, which are authoritative.
+(c) explicit administrator overrides, which are authoritative, and (d) any
+custom capability metadata a provider contributed.
+
+Every detection result is a four-state value — supported, unsupported, unknown
+or conditional — backed by evidence records (source, method, confidence,
+observation time). A capability the provider simply did not mention stays
+*unknown*; it is never silently marked unsupported, and an inferred signal is
+never promoted to provider-reported or runtime-verified.
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from app.ai.registry import get_provider
 
-CAPABILITY_SECTIONS: dict[str, dict[str, Any]] = {
-    "text": {
-        "label": "Text Models",
-        "description": "Chat, free-form generation, reasoning and completion.",
+# ── Four-state detection vocabulary ─────────────────────────────────────────
+
+CAPABILITY_STATES: tuple[str, ...] = ("supported", "unsupported", "unknown", "conditional")
+# Evidence hierarchy, strongest first. Provider API metadata outranks
+# documentation and model cards; runtime tests verify; administrator overrides
+# are authoritative; inference is the weakest and can never self-promote.
+EVIDENCE_SOURCES: tuple[str, ...] = (
+    "provider_api",
+    "provider_docs",
+    "model_card",
+    "runtime_test",
+    "admin_override",
+    "inferred",
+)
+EVIDENCE_CONFIDENCE: tuple[str, ...] = ("high", "medium", "low")
+_CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
+
+# ── The dynamic category registry ───────────────────────────────────────────
+
+CAPABILITY_CATEGORIES: dict[str, dict[str, Any]] = {
+    "language": {
+        "label": "Language",
+        "description": "Text generation, chat, reasoning, thinking and structured output.",
         "capabilities": {
-            "text.chat": "Conversational chat completion",
             "text.generation": "Open-ended text generation",
-            "text.reasoning": "Extended chain-of-thought reasoning",
+            "text.chat": "Conversational chat completion",
             "text.completion": "Prompt completion",
+            "text.reasoning": "Extended chain-of-thought reasoning",
+            "language.adaptive_thinking": "Model-decided (adaptive) thinking",
+            "language.code_generation": "Code generation and review",
+            "language.structured_output": "Structured output / JSON mode / strict schemas",
         },
     },
     "vision": {
-        "label": "Vision Models",
-        "description": "Image understanding, analysis and visual question answering.",
+        "label": "Vision",
+        "description": "Image understanding, OCR and image generation workflows.",
         "capabilities": {
             "vision.understanding": "Image understanding",
-            "vision.analysis": "Image analysis",
+            "vision.analysis": "Visual analysis",
             "vision.vqa": "Visual question answering",
-        },
-    },
-    "audio_generation": {
-        "label": "Audio Generation Models",
-        "description": "Text-to-speech and audio synthesis.",
-        "capabilities": {
-            "audio.generation": "Audio / speech generation",
-            "audio.tts": "Text-to-speech",
-        },
-    },
-    "audio_transcription": {
-        "label": "Audio Transcription Models",
-        "description": "Speech-to-text and multilingual transcription.",
-        "capabilities": {
-            "audio.transcription": "Speech-to-text",
-            "audio.multilingual_transcription": "Multilingual transcription",
-        },
-    },
-    "audio_understanding": {
-        "label": "Audio Understanding Models",
-        "description": "Audio input, speech understanding and analysis.",
-        "capabilities": {
-            "audio.understanding": "Audio input and understanding",
-            "audio.speech_understanding": "Speech understanding",
-        },
-    },
-    "image_generation": {
-        "label": "Image Generation Models",
-        "description": "Text-to-image and image editing.",
-        "capabilities": {
+            "vision.ocr": "Optical character recognition",
             "image.generation": "Text-to-image generation",
             "image.editing": "Image editing",
+            "image.inpainting": "Inpainting",
+            "image.outpainting": "Outpainting",
+            "image.reference_generation": "Reference-image generation",
+            "image.upsampling": "Image upscaling",
+            "image.background_removal": "Background removal",
         },
     },
     "video": {
-        "label": "Video Models",
-        "description": "Video understanding and generation.",
+        "label": "Video",
+        "description": "Video understanding and generation in every direction.",
         "capabilities": {
             "video.understanding": "Video understanding",
             "video.generation": "Video generation",
+            "video.summarization": "Video summarization",
+            "video.image_to_video": "Image-to-video",
+            "video.video_to_video": "Video-to-video",
+            "video.editing": "Video editing",
+            "video.extension": "Video extension",
+            "video.frame_interpolation": "Frame interpolation",
         },
     },
-    "embedding": {
-        "label": "Embedding Models",
-        "description": "Text and multimodal vector embeddings.",
+    "audio": {
+        "label": "Audio",
+        "description": "Speech, music, sound effects and real-time audio.",
+        "capabilities": {
+            "audio.understanding": "Audio input and understanding",
+            "audio.speech_understanding": "Speech understanding",
+            "audio.transcription": "Speech-to-text transcription",
+            "audio.multilingual_transcription": "Multilingual transcription",
+            "audio.translation": "Speech translation",
+            "audio.speaker_diarization": "Speaker diarization",
+            "audio.generation": "Audio / speech generation",
+            "audio.tts": "Text-to-speech",
+            "audio.voice_cloning": "Voice cloning",
+            "audio.voice_design": "Voice design",
+            "audio.speech_to_speech": "Speech-to-speech",
+            "audio.music_generation": "Music generation",
+            "audio.sound_effects": "Sound-effect generation",
+            "audio.realtime": "Real-time (streaming) audio",
+        },
+    },
+    "documents": {
+        "label": "Documents",
+        "description": "PDF and document understanding, extraction and QA.",
+        "capabilities": {
+            "documents.pdf_understanding": "PDF understanding",
+            "documents.extraction": "Document data extraction",
+            "documents.qa": "Document question answering",
+        },
+    },
+    "retrieval": {
+        "label": "Retrieval",
+        "description": "Embeddings, reranking, classification, search and moderation.",
         "capabilities": {
             "embedding.text": "Text embeddings",
             "embedding.multimodal": "Multimodal embeddings",
-        },
-    },
-    "reranking": {
-        "label": "Reranking Models",
-        "description": "Document reranking and search relevance.",
-        "capabilities": {
             "reranking.document": "Document reranking",
             "reranking.search": "Search relevance",
+            "retrieval.classification": "Text classification",
+            "retrieval.semantic_search": "Semantic search",
+            "retrieval.moderation": "Content moderation",
         },
     },
-    "tool_calling": {
-        "label": "Tool Calling Models",
-        "description": "Function calling, structured execution and MCP compatibility.",
+    "agent": {
+        "label": "Agent",
+        "description": "Tool calling, server tools and agent-style interactions.",
         "capabilities": {
             "tool_calling.function": "Function calling",
             "tool_calling.structured": "Structured tool execution",
             "tool_calling.mcp": "MCP tool compatibility",
+            "agent.web_search": "Web search tool",
+            "agent.code_execution": "Code execution tool",
+            "agent.computer_use": "Computer use",
+            "agent.browser_interaction": "Browser interaction",
+            "agent.file_search": "File search",
+        },
+    },
+    "advanced": {
+        "label": "Advanced",
+        "description": "Spatial reasoning, 3D, motion and robotics output.",
+        "capabilities": {
+            "advanced.spatial_reasoning": "Spatial reasoning",
+            "advanced.three_d_generation": "3D generation",
+            "advanced.motion_generation": "Motion generation",
+            "advanced.robotics_output": "Robotics / action output",
         },
     },
 }
 
-CAPABILITIES: dict[str, str] = {
-    key: description
-    for section in CAPABILITY_SECTIONS.values()
-    for key, description in section["capabilities"].items()
-}
-CAPABILITY_KEYS: tuple[str, ...] = tuple(CAPABILITIES)
-SECTION_BY_CAPABILITY: dict[str, str] = {
-    key: section_key
-    for section_key, section in CAPABILITY_SECTIONS.items()
-    for key in section["capabilities"]
-}
+# Backwards-compatible alias: older code and templates iterate "sections".
+CAPABILITY_SECTIONS = CAPABILITY_CATEGORIES
+
+_CAPABILITY_KEY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+
+
+def register_capability(
+    category: str, key: str, label: str, description: str = ""
+) -> bool:
+    """Register a new capability at runtime — no schema change required.
+
+    Returns False when the key or its category is malformed or the key already
+    exists in another category (a capability belongs to exactly one category).
+    """
+
+    category_key = str(category or "").strip().lower()
+    capability_key = str(key or "").strip().lower()
+    if not category_key or not _CAPABILITY_KEY_RE.match(capability_key):
+        return False
+    if any(capability_key in entry["capabilities"] for entry in CAPABILITY_CATEGORIES.values()):
+        return False
+    entry = CAPABILITY_CATEGORIES.setdefault(
+        category_key,
+        {"label": category_key.replace("_", " ").title(), "description": "", "capabilities": {}},
+    )
+    entry["capabilities"][capability_key] = str(label or capability_key).strip()
+    if description:
+        # Custom definitions carry their own description alongside the label.
+        entry.setdefault("capability_descriptions", {})[capability_key] = description
+    _invalidate_capability_index()
+    return True
+
+
+def register_category(key: str, label: str, description: str = "") -> bool:
+    """Register a brand-new capability category (future model families)."""
+
+    category_key = str(key or "").strip().lower()
+    if not category_key or category_key in CAPABILITY_CATEGORIES:
+        return False
+    CAPABILITY_CATEGORIES[category_key] = {
+        "label": str(label or category_key).strip(),
+        "description": description,
+        "capabilities": {},
+    }
+    _invalidate_capability_index()
+    return True
+
+
+def is_registered_capability(key: Any) -> bool:
+    """True for any key in the live registry, including custom registrations."""
+
+    return str(key or "").strip() in _capability_index()
+
+
+_capability_index_cache: dict[str, str] | None = None
+
+
+def _capability_index() -> dict[str, str]:
+    """Flat {capability_key: category_key} map, rebuilt when the registry changes."""
+
+    global _capability_index_cache
+    if _capability_index_cache is None:
+        _capability_index_cache = {
+            key: category
+            for category, entry in CAPABILITY_CATEGORIES.items()
+            for key in entry["capabilities"]
+        }
+    return _capability_index_cache
+
+
+def _invalidate_capability_index() -> None:
+    global _capability_index_cache
+    _capability_index_cache = None
+    _rebuild_derived()
+
+
+# ── Derived lookup maps (rebuilt whenever the registry changes) ─────────────
+
+CAPABILITIES: dict[str, str] = {}
+CAPABILITY_KEYS: tuple[str, ...] = ()
+SECTION_BY_CAPABILITY: dict[str, str] = {}
+# Alias kept for code that thinks in "sections"; categories are the concept.
+CATEGORY_BY_CAPABILITY = SECTION_BY_CAPABILITY
+
+
+def _rebuild_derived() -> None:
+    global CAPABILITIES, CAPABILITY_KEYS, SECTION_BY_CAPABILITY
+    CAPABILITIES = {
+        key: label
+        for entry in CAPABILITY_CATEGORIES.values()
+        for key, label in entry["capabilities"].items()
+    }
+    CAPABILITY_KEYS = tuple(CAPABILITIES)
+    SECTION_BY_CAPABILITY = {
+        key: category
+        for category, entry in CAPABILITY_CATEGORIES.items()
+        for key in entry["capabilities"]
+    }
+
+
+def capability_label(key: Any) -> str:
+    """Human label for a capability key, live from the registry."""
+
+    return CAPABILITIES.get(str(key or "").strip(), str(key or "").strip())
+
+
+_rebuild_derived()
+
+
+def make_evidence(
+    source: str,
+    method: str,
+    confidence: str,
+    notes: str = "",
+    observed_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Build one evidence record. ``observed_at`` defaults to now (UTC)."""
+
+    if source not in EVIDENCE_SOURCES:
+        source = "inferred"
+    if confidence not in EVIDENCE_CONFIDENCE:
+        confidence = "low"
+    stamp = observed_at or datetime.now(timezone.utc)
+    return {
+        "source": source,
+        "method": method,
+        "confidence": confidence,
+        "observed_at": stamp.isoformat(),
+        "notes": notes,
+    }
 
 # Operations are adapter-level actions. Each one declares the capabilities it
 # requires; a tool is only advertised when an enabled implementation satisfies
@@ -176,24 +352,76 @@ def _capability_supported(value: Any) -> bool:
     return bool(value)
 
 
-def classify_capabilities(
+# Maps the keys of provider "capabilities" objects (Anthropic's
+# {"supported": bool} entries and Mistral's plain booleans) onto registry
+# capability keys. Unknown keys are preserved in raw metadata and ignored here.
+_CAPABILITIES_OBJECT_MAP: dict[str, tuple[str, ...]] = {
+    # Anthropic /v1/models capabilities object (verified against docs).
+    "image_input": ("vision.understanding", "vision.analysis", "vision.vqa"),
+    "pdf_input": ("documents.pdf_understanding",),
+    "effort": ("text.reasoning",),
+    "thinking": ("text.reasoning",),
+    "structured_outputs": ("language.structured_output", "tool_calling.structured"),
+    # Mistral model.capabilities object (verified against docs).
+    "chat": ("text.chat",),
+    "completion": ("text.completion",),
+    "function_calling": ("tool_calling.function",),
+    "vision": ("vision.understanding", "vision.analysis"),
+    "audio": ("audio.understanding",),
+    "reasoning": ("text.reasoning",),
+    "classification": ("retrieval.classification",),
+}
+
+
+def build_capability_states(
     provider_key: str,
     metadata: dict[str, Any] | None,
     overrides: dict[str, bool] | None = None,
-) -> list[str]:
-    """Derive capability keys from structured provider metadata.
+) -> dict[str, dict[str, Any]]:
+    """Return ``{capability_key: {"state": ..., "evidence": [...]}}`` for a model.
+
+    Only capabilities with a non-unknown state appear in the result: a
+    capability the provider never mentioned is simply absent (unknown), and is
+    never reported as unsupported. Every state carries evidence records
+    (source, method, confidence, observation time) so the catalog can always
+    explain *why* something was detected.
 
     ``overrides`` maps a capability key to ``True`` (force on) or ``False``
-    (force off) and always wins over inference and provider defaults.
+    (force off); administrator overrides are applied last and always win.
     """
 
     meta = metadata if isinstance(metadata, dict) else {}
-    spec = get_provider(provider_key)
-    found: set[str] = set(spec.default_capabilities) if spec else set()
+    found: dict[str, dict[str, Any]] = {}
 
-    # Gemini's real field is ``supportedGenerationMethods`` (PascalCase verbs
-    # such as generateContent / embedContent, per the Models API reference);
-    # the other keys cover OpenRouter's ``endpoints`` and custom providers.
+    def mark(
+        key: str,
+        state: str,
+        source: str,
+        method: str,
+        confidence: str,
+        notes: str = "",
+        specificity: int = 0,
+    ) -> None:
+        if not is_capability(key):
+            return
+        entry = found.setdefault(key, {"state": "unknown", "_rank": (0, 0), "evidence": []})
+        entry["evidence"].append(make_evidence(source, method, confidence, notes))
+        # Precedence is (confidence, specificity): a structured provider object
+        # (specificity 2) beats a generic parameter list (1) at equal confidence,
+        # and any high-confidence statement beats a weaker one.
+        precedence = (_CONFIDENCE_RANK[confidence], specificity)
+        if precedence > entry["_rank"]:
+            entry["_rank"] = precedence
+            entry["state"] = state
+
+    # 1. Provider protocol defaults from the registry — the weakest signal.
+    spec = get_provider(provider_key)
+    for key in spec.default_capabilities if spec else ():
+        mark(key, "supported", "provider_api", "provider_default", "medium", f"{provider_key} protocol default")
+
+    # 2. Declared endpoints / generation methods. Gemini's real field is
+    # ``supportedGenerationMethods`` (PascalCase verbs such as generateContent /
+    # embedContent); OpenRouter lists API paths under ``endpoints``.
     endpoints = _as_set(meta.get("supported_endpoints")) | _as_set(
         meta.get("supported_actions")
     ) | _as_set(meta.get("endpoints")) | _as_set(meta.get("supported_tasks")) | _as_set(
@@ -202,22 +430,26 @@ def classify_capabilities(
     normalized_endpoints = {item.replace("_", "/") for item in endpoints}
 
     if any("embed" in item for item in normalized_endpoints):
-        found.add("embedding.text")
+        mark("embedding.text", "supported", "provider_api", "endpoint_mapping", "high", "embed endpoint/method declared", specificity=1)
     if any("/images" in item or item == "image" for item in normalized_endpoints):
-        found.add("image.generation")
+        mark("image.generation", "supported", "provider_api", "endpoint_mapping", "high", "image endpoint declared", specificity=1)
     # OpenRouter lists video-generation models under a /api/v1/videos endpoint
     # (verified live: google/gemini-omni-*), alongside an image/video output.
     if any("/videos" in item for item in normalized_endpoints):
-        found.add("video.generation")
+        mark("video.generation", "supported", "provider_api", "endpoint_mapping", "high", "video endpoint declared", specificity=1)
     if any("speech" in item or "tts" in item for item in normalized_endpoints):
-        found.add("audio.generation")
-        found.add("audio.tts")
+        mark("audio.generation", "supported", "provider_api", "endpoint_mapping", "high", specificity=1)
+        mark("audio.tts", "supported", "provider_api", "endpoint_mapping", "high", specificity=1)
     if any("transcri" in item or "stt" in item for item in normalized_endpoints):
-        found.add("audio.transcription")
+        mark("audio.transcription", "supported", "provider_api", "endpoint_mapping", "high", specificity=1)
     if any("rerank" in item for item in normalized_endpoints):
-        found.add("reranking.document")
-        found.add("reranking.search")
+        mark("reranking.document", "supported", "provider_api", "endpoint_mapping", "high", specificity=1)
+        mark("reranking.search", "supported", "provider_api", "endpoint_mapping", "high", specificity=1)
 
+    # 3. Modalities — input means *understand*, output means *produce*. Image
+    # input does not imply image editing; audio output does not imply
+    # transcription. Verified against OpenRouter's live feed (tokens: text,
+    # image, audio, video, file).
     input_modalities = _as_set(meta.get("input_modalities")) | _as_set(
         _nested(meta, "architecture", "input_modalities")
     ) | _as_set(meta.get("inputModalities")) | _as_set(meta.get("modalities"))
@@ -225,59 +457,161 @@ def classify_capabilities(
         _nested(meta, "architecture", "output_modalities")
     ) | _as_set(meta.get("outputModalities"))
 
-    # Input modalities are what a model can *understand*; output modalities are
-    # what it can *produce*. Verified against OpenRouter's live /models feed,
-    # where architecture.input_modalities / output_modalities use the tokens
-    # text, image, audio, video and file. An image OUTPUT is image generation,
-    # not vision — conflating the two mislabels image models.
     if "image" in input_modalities:
-        found.update({"vision.understanding", "vision.analysis", "vision.vqa"})
+        for key in ("vision.understanding", "vision.analysis", "vision.vqa"):
+            mark(key, "supported", "provider_api", "modality_mapping", "medium", "image input modality", specificity=1)
     if "image" in output_modalities:
-        found.add("image.generation")
+        mark("image.generation", "supported", "provider_api", "modality_mapping", "medium", "image output modality", specificity=1)
     if "audio" in input_modalities:
-        found.update({"audio.understanding", "audio.speech_understanding"})
+        mark("audio.understanding", "supported", "provider_api", "modality_mapping", "medium", "audio input modality", specificity=1)
+        mark("audio.speech_understanding", "supported", "provider_api", "modality_mapping", "medium", "audio input modality", specificity=1)
     if "audio" in output_modalities:
-        found.update({"audio.generation", "audio.tts"})
+        mark("audio.generation", "supported", "provider_api", "modality_mapping", "medium", "audio output modality", specificity=1)
+        mark("audio.tts", "supported", "provider_api", "modality_mapping", "medium", "audio output modality", specificity=1)
     if "video" in input_modalities:
-        found.add("video.understanding")
+        mark("video.understanding", "supported", "provider_api", "modality_mapping", "medium", "video input modality", specificity=1)
     if "video" in output_modalities:
-        found.add("video.generation")
+        mark("video.generation", "supported", "provider_api", "modality_mapping", "medium", "video output modality", specificity=1)
     if "text" in input_modalities and "text" in output_modalities:
-        found.update({"text.chat", "text.generation", "text.completion"})
+        for key in ("text.chat", "text.generation", "text.completion"):
+            mark(key, "supported", "provider_api", "modality_mapping", "medium", "text in/out modalities", specificity=1)
 
+    # 4. Supported parameters / features (OpenRouter's supported_parameters is
+    # the richest verified source; custom providers may use either key).
     params = _as_set(meta.get("supported_parameters")) | _as_set(meta.get("supported_features"))
     if params & {"tools", "tool_choice", "tool_calling", "function_calling", "functions"}:
-        found.update({"tool_calling.function", "tool_calling.structured", "tool_calling.mcp"})
+        for key in ("tool_calling.function", "tool_calling.structured", "tool_calling.mcp"):
+            mark(key, "supported", "provider_api", "supported_parameters", "high", "tool parameter declared", specificity=1)
     if params & {"reasoning", "reasoning_effort", "extended_thinking"} or any(
         meta.get(key) is True for key in ("reasoning", "is_reasoning_model", "supports_reasoning")
     ):
-        found.add("text.reasoning")
-    if meta.get("multimodal") is True:
-        found.add("embedding.multimodal")
+        mark("text.reasoning", "supported", "provider_api", "supported_parameters", "high", "reasoning parameter declared", specificity=1)
+    if params & {"structured_outputs", "json_mode", "strict_tool_schemas", "response_format"}:
+        mark("language.structured_output", "supported", "provider_api", "supported_parameters", "medium", "structured-output parameter declared", specificity=1)
+    if params & {"web_search", "web_search_options"}:
+        mark("agent.web_search", "supported", "provider_api", "supported_parameters", "high", "web search parameter declared", specificity=1)
+    if params & {"code_execution", "code_interpreter"}:
+        mark("agent.code_execution", "supported", "provider_api", "supported_parameters", "high", "code execution parameter declared", specificity=1)
 
-    # Anthropic's /v1/models returns a structured `capabilities` object whose
-    # entries are {"supported": bool} (verified against the Models API
-    # reference): image_input, effort, thinking, structured_outputs, and more.
-    anthropic_caps = meta.get("capabilities")
-    if isinstance(anthropic_caps, dict):
-        if _capability_supported(anthropic_caps.get("image_input")):
-            found.update({"vision.understanding", "vision.analysis", "vision.vqa"})
-        if _capability_supported(anthropic_caps.get("effort")) or _capability_supported(
-            anthropic_caps.get("thinking")
-        ):
-            found.add("text.reasoning")
-        if _capability_supported(anthropic_caps.get("structured_outputs")):
-            found.add("tool_calling.structured")
+    # 5. OpenRouter's reasoning object: effort tiers, mandatory flag and
+    # adaptive options. A non-mandatory reasoner is *conditional* — whether it
+    # reasons depends on the request — which is exactly what the four-state
+    # model exists to express.
+    reasoning = meta.get("reasoning")
+    if isinstance(reasoning, dict):
+        efforts = reasoning.get("supported_efforts")
+        effort_list = [str(item) for item in efforts if isinstance(efforts, list)] if isinstance(efforts, list) else []
+        if effort_list or reasoning.get("mandatory") or reasoning.get("default_enabled"):
+            mandatory = bool(reasoning.get("mandatory"))
+            mark(
+                "text.reasoning",
+                "supported" if mandatory else "conditional",
+                "provider_api",
+                "reasoning_object",
+                "high",
+                f"efforts={effort_list or 'n/a'} mandatory={mandatory}",
+                specificity=2,
+            )
+        if any(item.lower() in {"adaptive", "auto"} for item in effort_list) or reasoning.get("adaptive"):
+            mark("language.adaptive_thinking", "supported", "provider_api", "reasoning_object", "high", "adaptive effort declared", specificity=2)
+
+    # 6. Provider capabilities objects: Anthropic's {"supported": bool} entries
+    # (keys are always present, so an explicit false is a real *unsupported*
+    # signal) and Mistral's plain booleans. Unknown keys stay in raw metadata.
+    caps_object = meta.get("capabilities")
+    if isinstance(caps_object, dict):
+        for cap_key, capabilities in _CAPABILITIES_OBJECT_MAP.items():
+            if cap_key not in caps_object:
+                continue
+            supported = _capability_supported(caps_object.get(cap_key))
+            for key in capabilities:
+                mark(
+                    key,
+                    "supported" if supported else "unsupported",
+                    "provider_api",
+                    "capabilities_object",
+                    "high",
+                    f"provider capabilities.{cap_key}={'true' if supported else 'false'}",
+                    specificity=2,
+                )
+        # Anthropic nests thinking *types* and server tools; handle those.
+        thinking = caps_object.get("thinking")
+        if isinstance(thinking, dict):
+            types = thinking.get("types")
+            if isinstance(types, dict) and _capability_supported(types.get("adaptive")):
+                mark("language.adaptive_thinking", "supported", "provider_api", "capabilities_object", "high", "thinking.types.adaptive supported", specificity=2)
+        server_tools = caps_object.get("server_tools")
+        if isinstance(server_tools, dict):
+            if _capability_supported(server_tools.get("web_search")):
+                mark("agent.web_search", "supported", "provider_api", "capabilities_object", "high", specificity=2)
+            if _capability_supported(server_tools.get("code_execution")):
+                mark("agent.code_execution", "supported", "provider_api", "capabilities_object", "high", specificity=2)
+
+    # 7. Model "type" discriminators (Mistral uses base/embedder/classifier/
+    # moderator-style types; the raw value is preserved either way).
+    model_type = str(meta.get("type") or "").strip().lower()
+    if model_type == "embedder":
+        mark("embedding.text", "supported", "provider_api", "model_type", "high", f"type={model_type}", specificity=2)
+    elif model_type == "classifier":
+        mark("retrieval.classification", "supported", "provider_api", "model_type", "high", f"type={model_type}", specificity=2)
+    elif model_type == "moderator":
+        mark("retrieval.moderation", "supported", "provider_api", "model_type", "high", f"type={model_type}", specificity=2)
+
+    # 8. Explicit multimodal flag.
+    if meta.get("multimodal") is True:
+        mark("embedding.multimodal", "supported", "provider_api", "multimodal_flag", "medium")
+
+    # 9. Administrator overrides — applied last, always authoritative.
+    apply_overrides(found, overrides)
+    for entry in found.values():
+        entry.pop("_rank", None)
+    return found
+
+
+def apply_overrides(
+    states: dict[str, dict[str, Any]], overrides: dict[str, bool] | None
+) -> dict[str, dict[str, Any]]:
+    """Apply administrator overrides to a four-state map, in place.
+
+    Overrides are authoritative: they replace whatever the provider metadata
+    said, and the rescan re-applies them every time so an administrator
+    decision can never be erased. Entries without an internal ``_rank`` (states
+    loaded from storage) are handled transparently.
+    """
 
     for key, enabled in (overrides or {}).items():
-        if key not in CAPABILITIES:
+        if not is_capability(key):
             continue
-        if enabled:
-            found.add(key)
-        else:
-            found.discard(key)
+        entry = states.setdefault(key, {"state": "unknown", "evidence": []})
+        entry.setdefault("evidence", []).append(
+            make_evidence("admin_override", "administrator", "high", "Forced by administrator")
+        )
+        entry["state"] = "supported" if enabled else "unsupported"
+    return states
 
-    return sorted(found)
+
+def effective_capabilities(states: dict[str, dict[str, Any]]) -> list[str]:
+    """Capability keys usable for routing: those supported or conditional."""
+
+    return sorted(
+        key
+        for key, entry in states.items()
+        if isinstance(entry, dict) and entry.get("state") in {"supported", "conditional"}
+    )
+
+
+def classify_capabilities(
+    provider_key: str,
+    metadata: dict[str, Any] | None,
+    overrides: dict[str, bool] | None = None,
+) -> list[str]:
+    """Effective capability list — the four-state engine's supported subset.
+
+    Kept as the stable public API for routing and older callers; use
+    :func:`build_capability_states` when you need states and evidence.
+    """
+
+    return effective_capabilities(build_capability_states(provider_key, metadata, overrides))
 
 
 def capability_sections(capabilities: Iterable[str]) -> list[dict[str, Any]]:

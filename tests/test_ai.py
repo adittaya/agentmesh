@@ -8,10 +8,16 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai import catalog, quota
+from app.ai import catalog, quota, scanner
 from app.ai.adapters import ProviderCallError, ProviderResponse
 from app.ai.capabilities import CAPABILITIES, classify_capabilities
-from app.ai.discovery import discover_models, extract_variants, suggest_alias_groups
+from app.ai.discovery import (
+    DiscoveryError,
+    discover_models,
+    extract_variants,
+    normalize_discovered_model,
+    suggest_alias_groups,
+)
 from app.ai.models import AIProviderCredential
 from app.ai.quota import classify_error
 from app.ai.registry import PROVIDERS
@@ -168,7 +174,12 @@ class _FakeDiscoveryClient:
     async def __aexit__(self, *args: Any) -> None:
         return None
 
-    async def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResponse:
+    async def get(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> _FakeResponse:
         return _FakeResponse(type(self).payload)
 
 
@@ -299,7 +310,7 @@ def test_ai_api_auth_and_project_prefix(client: TestClient, monkeypatch: pytest.
     assert client.get("/api/v1/ai/providers", headers=headers).status_code == 200
     assert client.get("/api/v1/ai/capabilities", headers=headers).status_code == 200
     assert client.get("/default/api/v1/ai/instances", headers=headers).status_code == 200
-    assert len(client.get("/api/v1/ai/providers", headers=headers).json()["providers"]) == 7
+    assert len(client.get("/api/v1/ai/providers", headers=headers).json()["providers"]) == 10
 
 
 # ── Registry, credentials and capabilities ────────────────────────────────
@@ -356,12 +367,19 @@ def test_provider_registry_is_explicit_and_isolated() -> None:
         "anthropic",
         "deepseek",
         "xai",
+        "mistral",
+        "together",
+        "fireworks",
     }
     assert PROVIDERS["gemini"].auth_header == "x-goog-api-key"
     assert PROVIDERS["anthropic"].extra_headers["anthropic-version"] == "2023-06-01"
     assert "transcribe" in PROVIDERS["groq"].operations
     assert "image" in PROVIDERS["openai"].operations
     assert all(spec.models_path == "/models" for spec in PROVIDERS.values())
+    # The three added providers are OpenAI-compatible with verified base URLs.
+    assert PROVIDERS["mistral"].base_url == "https://api.mistral.ai/v1"
+    assert PROVIDERS["together"].base_url == "https://api.together.xyz/v1"
+    assert PROVIDERS["fireworks"].base_url == "https://api.fireworks.ai/inference/v1"
 
 
 def test_credentials_are_encrypted_grouped_and_rotated(client: TestClient) -> None:
@@ -876,7 +894,12 @@ def test_custom_provider_discovery_captures_variants(
         async def __aexit__(self, *args: Any) -> None:
             return None
 
-        async def get(self, url: str, headers: dict[str, str] | None = None) -> _FakeResponse:
+        async def get(
+            self,
+            url: str,
+            headers: dict[str, str] | None = None,
+            params: dict[str, Any] | None = None,
+        ) -> _FakeResponse:
             return _FakeResponse(
                 {
                     "data": [
@@ -917,22 +940,25 @@ def test_custom_provider_discovery_captures_variants(
 def test_variant_extraction_is_flexible_and_not_name_based() -> None:
     # Explicit variant arrays are captured verbatim, including odd names.
     assert extract_variants({"variants": ["thinking", "fast", "precise"]}) == [
-        {"id": "thinking", "label": "thinking", "params": {}},
-        {"id": "fast", "label": "fast", "params": {}},
-        {"id": "precise", "label": "precise", "params": {}},
+        {"id": "thinking", "label": "thinking", "kind": "custom", "params": {}},
+        {"id": "fast", "label": "fast", "kind": "custom", "params": {}},
+        {"id": "precise", "label": "precise", "kind": "custom", "params": {}},
     ]
     # Object variants keep their own params patch.
     assert extract_variants(
         {"variants": [{"id": "high", "label": "High", "params": {"reasoning_effort": "high"}}]}
-    ) == [{"id": "high", "label": "High", "params": {"reasoning_effort": "high"}}]
-    # Reasoning-effort lists map to the neutral effort parameter.
-    assert extract_variants({"reasoning_efforts": ["low", "high"]}) == [
-        {"id": "low", "label": "low", "params": {"reasoning_effort": "low"}},
-        {"id": "high", "label": "high", "params": {"reasoning_effort": "high"}},
+    ) == [
+        {"id": "high", "label": "High", "kind": "custom", "params": {"reasoning_effort": "high"}}
     ]
-    # A thinking flag becomes a named variety.
+    # Reasoning-effort lists map to the neutral effort parameter and are
+    # classified as reasoning variants.
+    assert extract_variants({"reasoning_efforts": ["low", "high"]}) == [
+        {"id": "low", "label": "low", "kind": "reasoning", "params": {"reasoning_effort": "low"}},
+        {"id": "high", "label": "high", "kind": "reasoning", "params": {"reasoning_effort": "high"}},
+    ]
+    # A thinking flag becomes a named reasoning variety.
     assert extract_variants({"thinking": True}) == [
-        {"id": "thinking", "label": "Thinking", "params": {"thinking": True}}
+        {"id": "thinking", "label": "Thinking", "kind": "reasoning", "params": {"thinking": True}}
     ]
     # Nothing in the metadata means nothing is invented.
     assert extract_variants({"id": "some-model"}) == []
@@ -2218,3 +2244,433 @@ def test_profile_pages_surface_use_case_and_cta(client: TestClient) -> None:
     assert "General" in detail.text  # text.chat-only model infers general
     assert "16,000 tokens" in detail.text
     assert "Add an API key" in detail.text
+
+
+# ── Capability intelligence engine: adapters, pagination, four-state ───────
+
+
+class _PagedFakeClient:
+    """Returns one recorded payload per call and captures the params used."""
+
+    def __init__(self, pages: list[dict[str, Any]]) -> None:
+        self.pages = list(pages)
+        self.calls: list[dict[str, Any] | None] = []
+
+    async def __aenter__(self) -> "_PagedFakeClient":
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    async def get(
+        self, url: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None
+    ) -> _FakeResponse:
+        self.calls.append(params)
+        return _FakeResponse(self.pages.pop(0) if self.pages else {"data": []})
+
+
+def _factory(pages: list[dict[str, Any]]) -> tuple[Any, _PagedFakeClient]:
+    client = _PagedFakeClient(pages)
+    return (lambda *args, **kwargs: client), client
+
+
+def test_openai_adapter_minimal_catalog() -> None:
+    """OpenAI's real list is ids only; capabilities come from registry defaults."""
+    import asyncio
+
+    from app.ai.discovery import adapter_for
+    from app.ai.registry import PROVIDERS
+
+    factory, _ = _factory(
+        [{"object": "list", "data": [{"id": "gpt-4o", "object": "model", "created": 1, "owned_by": "openai"}]}]
+    )
+
+    async def _run() -> list[dict[str, Any]]:
+        adapter = adapter_for("openai")
+        raw = await adapter.fetch_raw_models(
+            PROVIDERS["openai"], "k", client_factory=factory
+        )
+        return [normalize_discovered_model("openai", r, adapter=adapter.key) for r in raw if r]
+
+    result = asyncio.run(_run())
+    assert len(result) == 1
+    assert result[0]["provider_model_id"] == "gpt-4o"
+    # No context/capability metadata exists in the real response; defaults apply.
+    assert result[0]["context_window"] is None
+    assert "text.chat" in result[0]["capabilities"]
+    assert result[0]["discovery_source"] == "openai_compatible"
+
+
+def test_gemini_adapter_paginates_with_page_token() -> None:
+    import asyncio
+
+    from app.ai.discovery import adapter_for
+    from app.ai.registry import PROVIDERS
+
+    factory, client = _factory(
+        [
+            {"models": [{"name": "models/a", "inputTokenLimit": 100}], "nextPageToken": "tok-2"},
+            {"models": [{"name": "models/b", "inputTokenLimit": 200}]},
+        ]
+    )
+
+    async def _run() -> list[dict[str, Any]]:
+        return await adapter_for("gemini").fetch_raw_models(
+            PROVIDERS["gemini"], "k", client_factory=factory
+        )
+
+    raw = asyncio.run(_run())
+    assert [item["name"] for item in raw] == ["models/a", "models/b"]
+    # The second call carried the page token from the first response.
+    assert client.calls[1] == {"pageSize": 1000, "pageToken": "tok-2"}
+
+
+def test_anthropic_adapter_capabilities_and_pagination() -> None:
+    import asyncio
+
+    from app.ai.discovery import adapter_for, normalize_discovered_model
+    from app.ai.registry import PROVIDERS
+
+    factory, client = _factory(
+        [
+            {
+                "data": [
+                    {
+                        "id": "claude-x",
+                        "display_name": "Claude X",
+                        "max_input_tokens": 200000,
+                        "capabilities": {
+                            "image_input": {"supported": True},
+                            "effort": {"supported": True, "high": {"supported": True}},
+                            "batch": {"supported": False},
+                        },
+                    }
+                ],
+                "has_more": True,
+                "last_id": "claude-x",
+            },
+            {"data": [{"id": "claude-y", "max_input_tokens": 0}], "has_more": False},
+        ]
+    )
+
+    async def _run() -> list[dict[str, Any]]:
+        raw = await adapter_for("anthropic").fetch_raw_models(
+            PROVIDERS["anthropic"], "k", client_factory=factory
+        )
+        return [normalize_discovered_model("anthropic", r) for r in raw if r]
+
+    models = asyncio.run(_run())
+    assert [m["provider_model_id"] for m in models] == ["claude-x", "claude-y"]
+    assert client.calls[1] == {"limit": 1000, "after_id": "claude-x"}
+    first = models[0]
+    assert first["context_window"] == 200000
+    assert "vision.understanding" in first["capabilities"]  # image_input.supported
+    assert "text.reasoning" in first["capabilities"]  # effort.supported
+    # max_input_tokens 0 means unknown, not a zero window.
+    assert models[1]["context_window"] is None
+
+
+def test_xai_and_openai_compatible_adapters() -> None:
+    import asyncio
+
+    from app.ai.discovery import adapter_for
+    from app.ai.registry import PROVIDERS
+
+    # xAI uses a "result" envelope (verified live).
+    factory, _ = _factory([{"result": [{"id": "grok-4", "max_context_length": 131072}]}])
+    raw = asyncio.run(
+        adapter_for("xai").fetch_raw_models(PROVIDERS["xai"], "k", client_factory=factory)
+    )
+    assert raw[0]["id"] == "grok-4"
+
+    # Groq, DeepSeek, Mistral, Together and Fireworks share the OpenAI shape.
+    for provider in ("groq", "deepseek", "mistral", "together", "fireworks"):
+        factory, _ = _factory([{"data": [{"id": f"{provider}-model"}]}])
+        raw = asyncio.run(
+            adapter_for(provider).fetch_raw_models(PROVIDERS[provider], "k", client_factory=factory)
+        )
+        assert raw[0]["id"] == f"{provider}-model", provider
+
+
+def test_custom_provider_generic_adapter_envelopes() -> None:
+    import asyncio
+
+    from app.ai.discovery import GENERIC_ADAPTER, adapter_for
+    from app.ai.registry import ProviderSpec
+
+    spec = ProviderSpec(
+        key="scanme", name="ScanMe", adapter="openai_compatible",
+        base_url="https://scanme.example/v1", models_path="/models",
+        operations=("chat",), default_capabilities=(),
+    )
+    # Unknown providers fall back to the generic adapter.
+    assert adapter_for("scanme") is GENERIC_ADAPTER
+    for envelope in ("data", "models", "result"):
+        factory, _ = _factory([{envelope: [{"id": "m"}]}])
+        raw = asyncio.run(GENERIC_ADAPTER.fetch_raw_models(spec, "k", client_factory=factory))
+        assert raw[0]["id"] == "m", envelope
+
+
+def test_four_state_unknown_is_never_unsupported() -> None:
+    from app.ai.capabilities import build_capability_states
+
+    # A model with no metadata at all: only registry defaults appear, and a
+    # capability the provider never mentioned is absent (unknown), not
+    # unsupported.
+    states = build_capability_states("openrouter", {"id": "bare-model"})
+    assert "text.chat" in states  # provider default
+    assert states["text.chat"]["state"] == "supported"
+    assert "audio.generation" not in states  # unknown, never unsupported
+    assert "video.generation" not in states
+
+
+def test_anthropic_explicit_false_is_unsupported_with_evidence() -> None:
+    from app.ai.capabilities import build_capability_states
+
+    states = build_capability_states(
+        "anthropic",
+        {"id": "claude-z", "capabilities": {"image_input": {"supported": False}}},
+    )
+    assert states["vision.understanding"]["state"] == "unsupported"
+    evidence = states["vision.understanding"]["evidence"][0]
+    assert evidence["source"] == "provider_api"
+    assert evidence["confidence"] == "high"
+    assert "image_input" in evidence["notes"]
+
+
+def test_conditional_reasoning_and_adaptive_thinking() -> None:
+    from app.ai.capabilities import build_capability_states
+
+    # OpenRouter marks non-mandatory reasoners; that is "conditional".
+    states = build_capability_states(
+        "openrouter",
+        {"id": "m", "reasoning": {"mandatory": False, "supported_efforts": ["high", "adaptive"]}},
+    )
+    assert states["text.reasoning"]["state"] == "conditional"
+    assert states["language.adaptive_thinking"]["state"] == "supported"
+
+    mandatory = build_capability_states(
+        "openrouter", {"id": "m2", "reasoning": {"mandatory": True, "supported_efforts": ["high"]}}
+    )
+    assert mandatory["text.reasoning"]["state"] == "supported"
+
+
+def test_unknown_future_fields_are_preserved() -> None:
+    from app.ai.discovery import normalize_discovered_model
+
+    raw = {
+        "id": "future-model",
+        "context_length": 1000,
+        "supported_parameters": ["tools", "a_parameter_that_does_not_exist_yet"],
+        "a_brand_new_provider_field": {"nested": [1, 2, 3]},
+    }
+    model = normalize_discovered_model("openrouter", raw)
+    assert model is not None
+    # Raw metadata keeps the unknown field verbatim.
+    assert model["metadata"]["a_brand_new_provider_field"] == {"nested": [1, 2, 3]}
+    # Unknown parameters are preserved, not filtered.
+    param_names = {p["name"] for p in model["parameters"]}
+    assert "a_parameter_that_does_not_exist_yet" in param_names
+
+
+def test_reasoning_and_endpoint_extraction() -> None:
+    from app.ai.discovery import extract_endpoints, extract_reasoning
+
+    reasoning = extract_reasoning(
+        {"reasoning": {"mandatory": False, "supported_efforts": ["high", "low"], "default_effort": "low"}}
+    )
+    assert reasoning["mode"] == "effort"
+    assert reasoning["efforts"] == ["high", "low"]
+    assert reasoning["default_effort"] == "low"
+    assert reasoning["param_names"]["effort"] == "reasoning_effort"
+
+    # Anthropic thinking types map to budget/adaptive modes.
+    anthropic = extract_reasoning(
+        {"capabilities": {"thinking": {"supported": True, "types": {"enabled": {"supported": True}, "adaptive": {"supported": True}}}}}
+    )
+    assert anthropic["mode"] == "budget"
+    assert anthropic["adaptive"] is True
+    assert anthropic["thinking_types"] == ["enabled", "adaptive"]
+
+    # Gemini's boolean thinking flag is a budget mode.
+    gemini = extract_reasoning({"thinking": True})
+    assert gemini["mode"] == "budget"
+
+    endpoints = extract_endpoints(
+        {"endpoints": ["/api/v1/chat/completions", "/api/v1/images", "/api/v1/unknown-thing"]}
+    )
+    types = {e["type"] for e in endpoints}
+    assert {"chat_completion", "image_generation", "custom"} == types
+    chat = next(e for e in endpoints if e["type"] == "chat_completion")
+    assert chat["streaming"] is True
+
+
+def test_family_and_routing_suffix_variants() -> None:
+    from app.ai.catalog import attach_catalog_variants
+    from app.ai.discovery import extract_family, routing_suffix_kind
+
+    assert extract_family({"id": "google/gemini-helium:batch"}) == ("google/gemini-helium", ":batch")
+    assert extract_family({"id": "plain-model"}) == ("plain-model", "")
+    assert routing_suffix_kind(":batch") == "serving"
+    assert routing_suffix_kind(":free") == "routing"
+    assert routing_suffix_kind(":whatever") == "custom"
+
+    base = normalize_discovered_model("openrouter", {"id": "vendor/model"})
+    sibling = normalize_discovered_model("openrouter", {"id": "vendor/model:batch"})
+    assert base is not None and sibling is not None
+    attach_catalog_variants([base, sibling])
+    kinds = {v["id"]: v["kind"] for v in base["variants"]}
+    assert kinds.get(":batch") == "serving"
+
+
+def test_overrides_survive_rescan(client: TestClient) -> None:
+    _signin(client)
+    raw = {
+        "id": "override-model",
+        "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]},
+    }
+
+    async def _first_scan_and_override() -> str:
+        async with AsyncSessionLocal() as db:
+            item = normalize_discovered_model("openrouter", raw)
+            await catalog.upsert_discovered_models(db, "openrouter", [item])
+            row = next(m for m in await catalog.list_models(db, "openrouter") if m.provider_model_id == "override-model")
+            await catalog.set_model_capabilities(db, row.id, {"vision.understanding": False})
+            return row.id
+
+    model_id = client.portal.call(_first_scan_and_override)
+
+    async def _after_rescan() -> tuple[list[str], dict[str, str]]:
+        async with AsyncSessionLocal() as db:
+            item = normalize_discovered_model("openrouter", raw)
+            await catalog.upsert_discovered_models(db, "openrouter", [item], mode="incremental")
+            row = next(m for m in await catalog.list_models(db, "openrouter") if m.id == model_id)
+            states = catalog.loads(row.capability_states_json, {})
+            return catalog.loads(row.capabilities_json, []), {k: v["state"] for k, v in states.items()}
+
+    capabilities, states = client.portal.call(_after_rescan)
+    # The administrator override still wins after a rescan...
+    assert states["vision.understanding"] == "unsupported"
+    assert "vision.understanding" not in capabilities
+    # ...but other detected capabilities are untouched.
+    assert "vision.analysis" in capabilities
+
+
+def test_incremental_sync_skips_unchanged_models(client: TestClient) -> None:
+    _signin(client)
+    raw = {"id": "incremental-model", "context_length": 4096}
+
+    async def _scan_twice() -> tuple[dict[str, int], dict[str, int]]:
+        async with AsyncSessionLocal() as db:
+            item = normalize_discovered_model("openrouter", raw)
+            first = await catalog.upsert_discovered_models(db, "openrouter", [item])
+            second = await catalog.upsert_discovered_models(
+                db, "openrouter", [item], mode="incremental"
+            )
+            return first, second
+
+    first, second = client.portal.call(_scan_twice)
+    assert first["added"] == 1
+    # Identical raw payload: nothing updated, one unchanged.
+    assert second == {"added": 0, "updated": 0, "unchanged": 1}
+
+
+def test_scanner_pipeline_records_stages_and_run(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "pipeline-key"))
+
+    class _FakeAdapter:
+        key = "fake"
+
+        async def fetch_raw_models(self, spec, api_key, *, base_url="", discovery_url="", client_factory=None):
+            return [
+                {
+                    "id": "pipeline-model",
+                    "context_length": 8192,
+                    "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+                }
+            ]
+
+    monkeypatch.setattr("app.ai.scanner.adapter_for", lambda key: _FakeAdapter())
+
+    async def _scan() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            return await scanner.scan_provider(db, "openrouter", mode="full")
+
+    report = client.portal.call(_scan)
+    assert report["status"] == "success"
+    assert report["models_found"] == 1
+    assert report["models_added"] == 1
+    # All five stages are reported.
+    assert {"discovery", "enrichment", "normalization", "verification", "synchronization"} <= set(report["stages"])
+
+    async def _runs() -> list[dict[str, Any]]:
+        async with AsyncSessionLocal() as db:
+            return await catalog.list_discovery_runs(db, "openrouter")
+
+    runs = client.portal.call(_runs)
+    assert len(runs) == 1
+    assert runs[0]["status"] == "success"
+    assert runs[0]["mode"] == "full"
+
+
+def test_scanner_failure_is_captured_not_raised(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "failing-key"))
+
+    class _BrokenAdapter:
+        key = "broken"
+
+        async def fetch_raw_models(self, spec, api_key, *, base_url="", discovery_url="", client_factory=None):
+            raise DiscoveryError("provider exploded")
+
+    monkeypatch.setattr("app.ai.scanner.adapter_for", lambda key: _BrokenAdapter())
+
+    async def _scan() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            return await scanner.scan_provider(db, "openrouter")
+
+    report = client.portal.call(_scan)
+    assert report["status"] == "failed"
+    assert "provider exploded" in report["errors"][0]
+
+
+def test_custom_capability_registration_without_schema_change(client: TestClient) -> None:
+    from app.ai.capabilities import is_capability, register_capability
+
+    _signin(client)
+
+    async def _register() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            record = await catalog.register_capability_definition(
+                db,
+                capability_key="advanced.haptic_feedback",
+                category="advanced",
+                label="Haptic feedback",
+                description="Outputs haptic patterns",
+            )
+            assert record is not None
+            return {"key": record.capability_key, "category": record.category}
+
+    registered = client.portal.call(_register)
+    assert registered["key"] == "advanced.haptic_feedback"
+    # The key is live in the registry with no change to the model schema.
+    assert is_capability("advanced.haptic_feedback")
+
+    # Invalid or duplicate keys are rejected.
+    assert register_capability("advanced", "not-a-valid-key", "X") is False
+    assert register_capability("advanced", "advanced.haptic_feedback", "Dup") is False
+
+
+def test_model_detail_page_renders(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "detail-page-key"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "detail-page-model", ["text.chat", "vision.understanding"], context=32000)
+    )
+    page = client.get(f"/ai/models/{model_id}")
+    assert page.status_code == 200
+    assert "detail-page-model" in page.text
+    # The four-state capability panel and evidence are present.
+    assert "Capability detection" in page.text
+    assert "Raw provider metadata" in page.text

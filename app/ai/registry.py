@@ -100,6 +100,36 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
     ),
+    "mistral": ProviderSpec(
+        key="mistral",
+        name="Mistral AI",
+        adapter="openai_compatible",
+        base_url="https://api.mistral.ai/v1",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="OpenAI-compatible; model entries carry capabilities and type fields.",
+    ),
+    "together": ProviderSpec(
+        key="together",
+        name="Together AI",
+        adapter="openai_compatible",
+        base_url="https://api.together.xyz/v1",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="OpenAI-compatible inference and embedding endpoints.",
+    ),
+    "fireworks": ProviderSpec(
+        key="fireworks",
+        name="Fireworks AI",
+        adapter="openai_compatible",
+        base_url="https://api.fireworks.ai/inference/v1",
+        models_path="/models",
+        operations=("chat", "complete", "embed", "tool_call"),
+        default_capabilities=("text.chat", "text.completion", "text.generation"),
+        notes="OpenAI-compatible; serverless and on-demand deployments.",
+    ),
 }
 
 
