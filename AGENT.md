@@ -206,25 +206,36 @@ verbatim from provider metadata or entered by the admin — never pre-selected o
 renamed. Selecting a variety when calling a model merges its captured option
 patch into the request.
 
-Operator flow: store a key → validate it in Health Monitoring → Scan models in
-AI Providers → enable models and assign them to an instance (or create universal
-mappings) → copy the MCP URL from the instance page. Agents only need that URL;
-they never supply provider keys. The AI Overview page shows this as a five-step
-setup flow that tracks real progress.
+Navigation is seven areas: **Overview, Providers, Model Catalog, Model Profiles,
+MCP Endpoints, Universal Models, Settings**. Advanced configuration (routing,
+analytics, health, error logs) lives under Settings; capability taxonomy lives
+under Model Catalog. Legacy `/ai/*` URLs redirect to the new routes.
 
-Two workflow accelerators:
+Operator flow: **Add provider → add API key → Scan All Models → activate models
+→ create Model Profiles → create an MCP endpoint → copy its URL.** Agents only
+need that URL; they never supply provider keys. The AI Overview page shows this
+as a setup flow that tracks real progress.
 
-- **Duplicate** — providers often meter quotas per model, so serving a sibling
-  model as its own endpoint would otherwise mean redoing the whole setup. The
-  Duplicate action on any MCP instance clones its provider binding, routing
-  policy, retry/rotation config and model assignments under a fresh id (hash-
-  suffixed automatically, or your own). Keys are shared through the provider,
-  never copied. The copy is live immediately, so "copy, swap the model, done"
-  works in one pass; disable it from its detail page if you prefer.
-- **Test** — the instance detail page has a live playground that runs one real
+Central concept — **Model Profiles**: a reusable, named configuration under a
+provider that binds a model to *how* it is served — a specific credential (or
+automatic rotation across the provider's keys), an optional model variant, an
+optional base URL override, and a routing priority. One provider hosts many
+profiles; MCP endpoints (provider-based or universal) attach profiles rather than
+raw models. This is what makes "another configuration from the same provider"
+cheap.
+
+Workflow accelerators:
+
+- **Add API key** — open the provider and click *Add API key*; keys rotate and
+  fail over automatically. No new provider connection is created.
+- **Duplicate** — providers often meter quotas per model. Duplicate an MCP
+  endpoint *or* a Model Profile to clone its configuration under a fresh id
+  (hash-suffixed automatically, or your own). Secrets are never copied — a
+  duplicated profile references an existing credential you choose, then you swap
+  the model or variant. Copies are live immediately.
+- **Test** — an endpoint's detail page has a live playground that runs one real
   request through the routing engine (same keys, rotation and failover as a live
-  agent call) and reports which model/key served it, so the setup can be
-  verified before the URL is shared.
+  agent call) and reports which model/key served it.
 
 ### Resilience: key rotation, quota handling and retries
 
