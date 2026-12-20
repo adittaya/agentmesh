@@ -50,7 +50,9 @@ def auth_headers(spec: ProviderSpec, api_key: str) -> dict[str, str]:
 def _model_list(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         return []
-    for key in ("data", "models"):
+    # OpenAI/Anthropic/OpenRouter/Groq/DeepSeek use "data", Gemini uses
+    # "models", and xAI's ListModelsResponse uses "result".
+    for key in ("data", "models", "result"):
         items = payload.get(key)
         if isinstance(items, list):
             return [item for item in items if isinstance(item, dict)]
@@ -58,9 +60,19 @@ def _model_list(payload: Any) -> list[dict[str, Any]]:
 
 
 def _context_window(raw: dict[str, Any]) -> int | None:
-    for key in ("context_length", "inputTokenLimit", "context_window", "maxContextLength"):
+    # Field names verified per provider: OpenRouter uses context_length,
+    # Gemini inputTokenLimit, Anthropic max_input_tokens (0 means unknown),
+    # and xAI max_context_length.
+    for key in (
+        "context_length",
+        "inputTokenLimit",
+        "context_window",
+        "maxContextLength",
+        "max_input_tokens",
+        "max_context_length",
+    ):
         value = raw.get(key)
-        if isinstance(value, (int, float)) and value > 0:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return int(value)
     return None
 
@@ -112,7 +124,9 @@ _VARIANT_FLAG_KEYS = ("thinking", "extended_thinking", "reasoning", "is_reasonin
 # one of these names and the provider supplied no explicit option patch, we
 # attach the provider-neutral effort parameter so the tier is functional. This
 # never renames or filters a variety — it only supplies a sensible default patch.
-_REASONING_EFFORTS = {"minimal", "low", "medium", "high", "max"}
+# The names match what providers actually emit (OpenRouter's
+# reasoning.supported_efforts uses minimal/low/medium/high/xhigh/max/none).
+_REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max", "none"}
 
 
 def _coerce_variant_params(value: Any) -> dict[str, Any]:
@@ -169,6 +183,31 @@ def extract_variants(raw: dict[str, Any]) -> list[dict[str, Any]]:
         if raw.get(flag_key) is True:
             label = "Thinking" if flag_key in {"thinking", "extended_thinking"} else "Reasoning"
             add("thinking" if flag_key != "reasoning" else "reasoning", label, {flag_key: True})
+
+    # OpenRouter nests a model's reasoning tiers under reasoning.supported_efforts
+    # (verified against the live /models feed), e.g.
+    # {"reasoning": {"supported_efforts": ["high","medium","low"], "default_effort": "medium"}}.
+    # Each tier becomes a selectable variety carrying the neutral effort patch.
+    reasoning = raw.get("reasoning")
+    if isinstance(reasoning, dict):
+        for effort in reasoning.get("supported_efforts") or []:
+            add(effort, str(effort).capitalize())
+
+    # Anthropic returns effort levels and thinking support under capabilities
+    # (verified against the Models API reference), e.g.
+    # {"capabilities": {"effort": {"high": {"supported": true}, ...},
+    #                   "thinking": {"supported": true, "types": {...}}}}.
+    caps = raw.get("capabilities")
+    if isinstance(caps, dict):
+        effort = caps.get("effort")
+        if isinstance(effort, dict):
+            for level in ("low", "medium", "high", "xhigh", "max"):
+                entry = effort.get(level)
+                if isinstance(entry, dict) and entry.get("supported"):
+                    add(level, level.capitalize())
+        thinking = caps.get("thinking")
+        if isinstance(thinking, dict) and thinking.get("supported"):
+            add("thinking", "Thinking", {"thinking": True})
 
     return variants
 

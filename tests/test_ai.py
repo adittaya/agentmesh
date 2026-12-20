@@ -940,6 +940,193 @@ def test_variant_extraction_is_flexible_and_not_name_based() -> None:
     assert extract_variants({"name": "thinking-machine-v2"}) == []
 
 
+def test_openrouter_live_shape_parses_context_tools_and_efforts() -> None:
+    """Mirrors a real OpenRouter /models entry (gpt-5, fetched live)."""
+    from app.ai.discovery import normalize_discovered_model
+
+    raw = {
+        "id": "openai/gpt-5",
+        "name": "OpenAI: GPT-5",
+        "context_length": 400000,
+        "architecture": {
+            "modality": "text+image+file->text",
+            "input_modalities": ["text", "image", "file"],
+            "output_modalities": ["text"],
+        },
+        "pricing": {"prompt": "0.00000125", "completion": "0.00001"},
+        "supported_parameters": ["tools", "tool_choice", "reasoning", "reasoning_effort"],
+        "reasoning": {
+            "mandatory": True,
+            "supported_efforts": ["high", "medium", "low", "minimal"],
+            "default_effort": "medium",
+        },
+    }
+    model = normalize_discovered_model("openrouter", raw)
+    assert model is not None
+    assert model["context_window"] == 400000
+    # Per-token pricing scaled to per-million.
+    assert model["input_cost_per_million"] == 1.25
+    assert model["output_cost_per_million"] == 10.0
+    caps = model["capabilities"]
+    assert "text.chat" in caps  # text in + text out
+    assert "vision.understanding" in caps  # image INPUT = can see images
+    assert "image.generation" not in caps  # no image output
+    assert "tool_calling.function" in caps
+    assert "text.reasoning" in caps
+    # The nested reasoning tiers become selectable varieties with the effort patch.
+    effort_ids = {variant["id"] for variant in model["variants"]}
+    assert effort_ids == {"high", "medium", "low", "minimal"}
+    high = next(v for v in model["variants"] if v["id"] == "high")
+    assert high["params"] == {"reasoning_effort": "high"}
+
+
+def test_image_output_is_generation_not_vision() -> None:
+    """OpenRouter signals image *generation* via an image OUTPUT modality."""
+    from app.ai.capabilities import classify_capabilities
+
+    generator = classify_capabilities(
+        "openrouter",
+        {
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["image", "text"]},
+        },
+    )
+    assert "image.generation" in generator  # produces images
+    assert "vision.understanding" in generator  # also accepts image input
+
+    # A pure text->image generator must not be claimed as a vision model.
+    pure = classify_capabilities(
+        "openrouter",
+        {"architecture": {"input_modalities": ["text"], "output_modalities": ["image"]}},
+    )
+    assert "image.generation" in pure
+    assert "vision.understanding" not in pure
+
+
+def test_video_and_audio_modalities_map_by_direction() -> None:
+    from app.ai.capabilities import classify_capabilities
+
+    understands_video = classify_capabilities(
+        "openrouter",
+        {"architecture": {"input_modalities": ["text", "video"], "output_modalities": ["text"]}},
+    )
+    assert "video.understanding" in understands_video
+    assert "video.generation" not in understands_video
+
+    generates_video = classify_capabilities(
+        "openrouter",
+        {"architecture": {"input_modalities": ["text"], "output_modalities": ["video"]}},
+    )
+    assert "video.generation" in generates_video
+
+    audio_out = classify_capabilities(
+        "openrouter",
+        {"architecture": {"input_modalities": ["text"], "output_modalities": ["audio"]}},
+    )
+    assert "audio.generation" in audio_out
+    assert "audio.understanding" not in audio_out
+
+
+def test_real_endpoint_values_detect_generation() -> None:
+    """OpenRouter's real endpoint strings map to generation capabilities."""
+    from app.ai.capabilities import classify_capabilities
+
+    # google/gemini-omni-* exposes /api/v1/videos (verified live).
+    video = classify_capabilities(
+        "openrouter", {"endpoints": ["/api/v1/videos", "/api/v1/chat/completions"]}
+    )
+    assert "video.generation" in video
+    # gemini-nano-banana exposes /api/v1/images.
+    image = classify_capabilities("openrouter", {"endpoints": ["/api/v1/images"]})
+    assert "image.generation" in image
+    # Chat endpoints must not imply any generation capability.
+    chat = classify_capabilities(
+        "openrouter", {"endpoints": ["/api/v1/chat/completions", "/api/v1/messages"]}
+    )
+    assert "image.generation" not in chat
+    assert "video.generation" not in chat
+
+
+def test_anthropic_capabilities_object_and_context() -> None:
+    """Mirrors Anthropic's /v1/models entry (capabilities object + max_input_tokens)."""
+    from app.ai.discovery import normalize_discovered_model
+
+    raw = {
+        "type": "model",
+        "id": "claude-opus-5-5",
+        "display_name": "Claude Opus 5.5",
+        "max_input_tokens": 200000,
+        "max_tokens": 32000,
+        "capabilities": {
+            "image_input": {"supported": True},
+            "effort": {
+                "supported": True,
+                "low": {"supported": True},
+                "medium": {"supported": True},
+                "high": {"supported": True},
+            },
+            "thinking": {"supported": True, "types": {"enabled": {"supported": True}}},
+            "structured_outputs": {"supported": True},
+            "batch": {"supported": False},
+        },
+    }
+    model = normalize_discovered_model("anthropic", raw)
+    assert model is not None
+    assert model["display_name"] == "Claude Opus 5.5"
+    assert model["context_window"] == 200000  # from max_input_tokens
+    caps = model["capabilities"]
+    assert "vision.understanding" in caps  # image_input.supported
+    assert "text.reasoning" in caps  # effort / thinking supported
+    assert "tool_calling.structured" in caps  # structured_outputs.supported
+    # Effort levels become selectable varieties.
+    assert {v["id"] for v in model["variants"]} >= {"low", "medium", "high"}
+    # A 0 max_input_tokens means unknown, not a zero-length window.
+    unknown = normalize_discovered_model("anthropic", {"id": "x", "max_input_tokens": 0})
+    assert unknown is not None and unknown["context_window"] is None
+
+
+def test_gemini_supported_generation_methods_and_thinking() -> None:
+    """Mirrors Gemini's /v1beta/models entry (supportedGenerationMethods, thinking)."""
+    from app.ai.discovery import normalize_discovered_model
+
+    embed = normalize_discovered_model(
+        "gemini",
+        {
+            "name": "models/embedding-001",
+            "displayName": "Embedding 001",
+            "inputTokenLimit": 2048,
+            "supportedGenerationMethods": ["embedContent"],
+        },
+    )
+    assert embed is not None
+    assert embed["context_window"] == 2048
+    assert "embedding.text" in embed["capabilities"]  # embedContent method
+
+    thinker = normalize_discovered_model(
+        "gemini",
+        {
+            "name": "models/gemini-2.5-pro",
+            "displayName": "Gemini 2.5 Pro",
+            "inputTokenLimit": 1048576,
+            "supportedGenerationMethods": ["generateContent", "countTokens"],
+            "thinking": True,
+        },
+    )
+    assert thinker is not None
+    assert "text.chat" in thinker["capabilities"]
+    # The thinking flag becomes a named variety.
+    assert any(v["id"] == "thinking" for v in thinker["variants"])
+
+
+def test_xai_result_envelope_and_context() -> None:
+    """xAI's ListModelsResponse uses a 'result' envelope and max_context_length."""
+    from app.ai.discovery import _context_window, _model_list
+
+    payload = {"result": [{"id": "grok-4", "max_context_length": 131072}]}
+    rows = _model_list(payload)
+    assert len(rows) == 1
+    assert _context_window(rows[0]) == 131072
+
+
 def test_variants_form_route_saves_named_varieties(client: TestClient) -> None:
     _signin(client)
     client.portal.call(lambda: _add_key("openrouter", "form-key"))
@@ -1722,6 +1909,12 @@ def test_use_case_inference_orders_specific_first() -> None:
     assert infer_use_case(["text.reasoning"]) == "reasoning"
     assert infer_use_case(["text.chat"]) == "general"
     assert infer_use_case([]) == "general"
+    # Image input is near-universal in 2026 flagships, so it must not outrank
+    # the more deliberate reasoning/coding signals (gpt-5 is not "a vision model").
+    assert infer_use_case(["vision.understanding", "text.reasoning"]) == "reasoning"
+    assert infer_use_case(["vision.understanding", "tool_calling.function"]) == "coding"
+    # A model whose capabilities are otherwise plain text is still vision.
+    assert infer_use_case(["vision.understanding", "text.chat"]) == "vision"
 
 
 def test_public_model_carries_suggested_use_case(client: TestClient) -> None:
