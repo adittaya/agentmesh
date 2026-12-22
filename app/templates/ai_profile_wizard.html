@@ -38,15 +38,27 @@
       </div>
       <div data-ai-wz-custom hidden>
         <div class="form-grid two">
-          <div class="field"><label for="ai-wz-ckey">Custom provider id</label><input class="input" id="ai-wz-ckey" name="custom_provider_key" placeholder="my-gateway"><span class="hint">Lowercase letters, numbers, hyphens.</span></div>
-          <div class="field"><label for="ai-wz-cname">Display name</label><input class="input" id="ai-wz-cname" name="custom_provider_name" placeholder="My gateway"></div>
-          <div class="field"><label for="ai-wz-cbase">Base URL</label><input class="input" id="ai-wz-cbase" name="custom_base_url" placeholder="https://gateway.example/v1"></div>
-          <div class="field"><label for="ai-wz-cpath">Model list path</label><input class="input" id="ai-wz-cpath" name="custom_models_path" value="/models"></div>
-          <div class="field"><label for="ai-wz-cadapter">Protocol adapter</label><select class="input" id="ai-wz-cadapter" name="custom_adapter">{% for adapter in adapters %}<option value="{{ adapter }}">{{ adapter }}</option>{% endfor %}</select></div>
-          <div class="field"><label for="ai-wz-cauth">Auth header</label><input class="input" id="ai-wz-cauth" name="custom_auth_header" value="Authorization"></div>
-          <div class="field"><label for="ai-wz-cscheme">Auth scheme prefix</label><input class="input" id="ai-wz-cscheme" name="custom_auth_scheme" value="Bearer"></div>
-          <div class="field"><label for="ai-wz-cops">Operations</label><input class="input" id="ai-wz-cops" name="custom_operations" placeholder="chat, complete, embed"><span class="hint">Comma-separated.</span></div>
+          <div class="field"><label for="ai-wz-cname">Provider display name</label><input class="input" id="ai-wz-cname" name="custom_provider_name" placeholder="My gateway"><span class="hint" data-ai-wz-cid-preview>The provider id is generated from this name.</span></div>
+          <div class="field"><label for="ai-wz-cbase">Base URL</label><input class="input" id="ai-wz-cbase" name="custom_base_url" placeholder="https://gateway.example/v1" data-ai-wz-cbase><span class="hint" data-ai-wz-cdetected>Connection settings are detected from this URL.</span></div>
         </div>
+        <details class="disclosure" data-ai-wz-cadvanced>
+          <summary>Connection settings <span class="hint">(auto-detected — open to adjust)</span></summary>
+          <div class="disclosure-body">
+            <div class="form-grid two">
+              <div class="field"><label for="ai-wz-cadapter">Protocol adapter</label><select class="input" id="ai-wz-cadapter" name="custom_adapter" data-ai-wz-cadapter>{% for adapter in adapters %}<option value="{{ adapter }}">{{ adapter }}</option>{% endfor %}</select></div>
+              <div class="field"><label for="ai-wz-cpath">Model list path</label><input class="input" id="ai-wz-cpath" name="custom_models_path" value="/models" data-ai-wz-cpath></div>
+              <div class="field"><label for="ai-wz-cauth">Auth header</label><input class="input" id="ai-wz-cauth" name="custom_auth_header" value="Authorization" data-ai-wz-cauth></div>
+              <div class="field"><label for="ai-wz-cscheme">Auth scheme prefix</label><input class="input" id="ai-wz-cscheme" name="custom_auth_scheme" value="Bearer" data-ai-wz-cscheme></div>
+              <div class="field"><label for="ai-wz-cops">Operations</label><input class="input" id="ai-wz-cops" name="custom_operations" value="chat, complete, tool_call" data-ai-wz-cops><span class="hint">Comma-separated.</span></div>
+            </div>
+            <details class="disclosure">
+              <summary>Customize provider id <span class="hint">(optional)</span></summary>
+              <div class="disclosure-body">
+                <div class="field"><label for="ai-wz-ckey">Provider id</label><input class="input" id="ai-wz-ckey" name="custom_provider_key" placeholder="auto-generated from the name" data-ai-wz-ckey><span class="hint">Leave blank to derive it from the display name.</span></div>
+              </div>
+            </details>
+          </div>
+        </details>
       </div>
       <div class="form-grid two">
         <div class="field"><label for="ai-wz-klabel">API key label</label><input class="input" id="ai-wz-klabel" name="key_label" placeholder="Production account" required></div>
@@ -124,6 +136,61 @@
     customFields.hidden = providerSelect.value !== '__custom__';
   }
   if (providerSelect) { providerSelect.addEventListener('change', syncCustom); syncCustom(); }
+
+  // Step 1 (custom): derive the provider id from the display name and
+  // auto-fill the connection settings from the base URL.
+  var wzCName = document.querySelector('[data-ai-wz-cname]');
+  var wzCBase = document.querySelector('[data-ai-wz-cbase]');
+  var wzCIdPreview = document.querySelector('[data-ai-wz-cid-preview]');
+  var wzCDetected = document.querySelector('[data-ai-wz-cdetected]');
+  var wzCAdvanced = document.querySelector('[data-ai-wz-cadvanced]');
+  var wzCAdapter = document.querySelector('[data-ai-wz-cadapter]');
+  var wzCPath = document.querySelector('[data-ai-wz-cpath]');
+  var wzCAuth = document.querySelector('[data-ai-wz-cauth]');
+  var wzCScheme = document.querySelector('[data-ai-wz-cscheme]');
+  var wzCOps = document.querySelector('[data-ai-wz-cops]');
+
+  function wzSlug(value) {
+    return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  }
+  function wzSyncId() {
+    if (!wzCIdPreview || !wzCName) return;
+    var fromName = wzSlug(wzCName.value);
+    wzCIdPreview.textContent = fromName ? 'Provider id will be: ' + fromName : 'The provider id is generated from this name.';
+  }
+  if (wzCName) wzCName.addEventListener('input', wzSyncId);
+  wzSyncId();
+
+  var wzInferTimer = null;
+  function wzInfer() {
+    if (!wzCBase) return;
+    var base = wzCBase.value.trim();
+    if (!base) return;
+    if (wzInferTimer) clearTimeout(wzInferTimer);
+    wzInferTimer = setTimeout(function () {
+      var url = '/ai/providers/infer-config?base_url=' + encodeURIComponent(base) +
+        '&name=' + encodeURIComponent(wzCName ? wzCName.value : '');
+      fetch(url).then(function (r) { return r.json(); }).then(function (cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        if (wzCAdapter && cfg.adapter) {
+          var has = Array.prototype.some.call(wzCAdapter.options, function (o) { return o.value === cfg.adapter; });
+          if (has) wzCAdapter.value = cfg.adapter;
+        }
+        if (wzCPath && cfg.models_path) wzCPath.value = cfg.models_path;
+        if (wzCAuth && cfg.auth_header) wzCAuth.value = cfg.auth_header;
+        if (wzCScheme) wzCScheme.value = cfg.auth_scheme || '';
+        if (wzCOps && cfg.operations && cfg.operations.length) wzCOps.value = cfg.operations.join(', ');
+        if (wzCDetected) {
+          var label = cfg.adapter === 'gemini' ? 'Gemini' : (cfg.adapter === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible');
+          wzCDetected.textContent = cfg.known
+            ? 'Detected ' + label + ' · scans ' + (cfg.models_path || '/models')
+            : (cfg.message || 'Review the connection settings below.');
+        }
+        if (wzCAdvanced && cfg.known === false) wzCAdvanced.open = true;
+      }).catch(function () { /* best-effort */ });
+    }, 350);
+  }
+  if (wzCBase) { wzCBase.addEventListener('input', wzInfer); wzCBase.addEventListener('blur', wzInfer); }
 
   // Step 2: picking a model reveals its detected configuration.
   var modelIdInput = document.getElementById('ai-wz-model-id');

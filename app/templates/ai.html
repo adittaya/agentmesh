@@ -321,23 +321,38 @@
 {# ── AI Providers ──────────────────────────────────────────────────────── #}
 {% if section == 'providers' %}
 <section class="card" aria-labelledby="ai-custom-provider-title">
-  <div class="card-head"><div><h2 id="ai-custom-provider-title">Add a custom provider</h2><p class="hint">Point AgentMesh at any OpenAI-compatible, Gemini or Anthropic endpoint. Nothing is hardcoded — you supply the base URL, discovery path, auth header and the operations it supports.</p></div><span class="tier-label">{{ icon('plus') }} Custom</span></div>
+  <div class="card-head"><div><h2 id="ai-custom-provider-title">Add and scan a custom provider</h2><p class="hint">Give it a name and base URL — AgentMesh works out the protocol, auth header and scan path itself. Add a key to scan immediately.</p></div><span class="tier-label">{{ icon('plus') }} Custom</span></div>
   <div class="card-body">
-    <form method="post" action="/ai/providers/custom" class="stack">
+    <form method="post" action="/ai/providers/custom" class="stack" data-ai-custom-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-cp-key">Provider id</label><input class="input" id="ai-cp-key" name="provider_key" required maxlength="40" placeholder="my-gateway"><span class="hint">Used in URLs and credentials. Lowercase letters, numbers, hyphens.</span></div>
-        <div class="field"><label for="ai-cp-name">Display name</label><input class="input" id="ai-cp-name" name="name" maxlength="120" placeholder="My AI gateway"></div>
-        <div class="field"><label for="ai-cp-base">Base URL</label><input class="input" id="ai-cp-base" name="base_url" required placeholder="https://gateway.example.com/v1"></div>
-        <div class="field"><label for="ai-cp-path">Model list path</label><input class="input" id="ai-cp-path" name="models_path" value="/models" placeholder="/models"><span class="hint">Appended to the base URL for one-tap scanning.</span></div>
-        <div class="field"><label for="ai-cp-adapter">Protocol adapter</label><select class="input" id="ai-cp-adapter" name="adapter">{% for adapter in adapters %}<option value="{{ adapter }}">{{ adapter }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-cp-auth-header">Auth header</label><input class="input" id="ai-cp-auth-header" name="auth_header" value="Authorization" placeholder="Authorization"><span class="hint">Leave as Authorization for Bearer tokens; use x-api-key, x-goog-api-key, etc. when required.</span></div>
-        <div class="field"><label for="ai-cp-auth-scheme">Auth scheme prefix</label><input class="input" id="ai-cp-auth-scheme" name="auth_scheme" value="Bearer" placeholder="Bearer"><span class="hint">Blank sends the raw key with no prefix.</span></div>
-        <div class="field"><label for="ai-cp-operations">Supported operations</label><input class="input" id="ai-cp-operations" name="operations" placeholder="chat, complete, embed, tool_call"><span class="hint">Comma-separated. These decide which AI tools the MCP advertises.</span></div>
-        <div class="field full"><label class="check"><input type="checkbox" name="streaming" checked> Supports streaming</label></div>
-        <div class="field full"><label for="ai-cp-notes">Notes</label><textarea class="input" id="ai-cp-notes" name="notes" rows="2" placeholder="Why this provider exists"></textarea></div>
+        <div class="field"><label for="ai-cp-name">Display name</label><input class="input" id="ai-cp-name" name="name" required maxlength="120" placeholder="My AI gateway" data-ai-cp-name><span class="hint" data-ai-cp-id-preview>Provider id is generated from this name.</span></div>
+        <div class="field"><label for="ai-cp-base">Base URL</label><input class="input" id="ai-cp-base" name="base_url" required placeholder="https://gateway.example.com/v1" data-ai-cp-base><span class="hint" data-ai-cp-detected>Connection settings are detected from this URL.</span></div>
+        <div class="field"><label for="ai-cp-keylabel">API key label <span class="hint">(optional)</span></label><input class="input" id="ai-cp-keylabel" name="key_label" placeholder="Production account"></div>
+        <div class="field"><label for="ai-cp-apikey">API key <span class="hint">(optional — enables instant scan)</span></label><input class="input" id="ai-cp-apikey" name="api_key" type="password" autocomplete="off" placeholder="sk-…"><span class="hint">Encrypted immediately.</span></div>
       </div>
-      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add custom provider</button>
+      <details class="disclosure" data-ai-cp-advanced>
+        <summary>Connection settings <span class="hint">(auto-detected — open to adjust)</span></summary>
+        <div class="disclosure-body">
+          <div class="form-grid two">
+            <div class="field"><label for="ai-cp-adapter">Protocol adapter</label><select class="input" id="ai-cp-adapter" name="adapter" data-ai-cp-adapter>{% for adapter in adapters %}<option value="{{ adapter }}">{{ adapter }}</option>{% endfor %}</select></div>
+            <div class="field"><label for="ai-cp-path">Model list path</label><input class="input" id="ai-cp-path" name="models_path" value="/models" data-ai-cp-path></div>
+            <div class="field"><label for="ai-cp-auth-header">Auth header</label><input class="input" id="ai-cp-auth-header" name="auth_header" value="Authorization" data-ai-cp-auth-header></div>
+            <div class="field"><label for="ai-cp-auth-scheme">Auth scheme prefix</label><input class="input" id="ai-cp-auth-scheme" name="auth_scheme" value="Bearer" data-ai-cp-auth-scheme><span class="hint">Blank sends the raw key with no prefix.</span></div>
+            <div class="field"><label for="ai-cp-operations">Supported operations</label><input class="input" id="ai-cp-operations" name="operations" value="chat, complete, tool_call" data-ai-cp-operations><span class="hint">Comma-separated. These decide which AI tools the MCP advertises.</span></div>
+            <div class="field"><label class="check"><input type="checkbox" name="streaming" checked data-ai-cp-streaming> Supports streaming</label></div>
+          </div>
+          <details class="disclosure">
+            <summary>Customize provider id <span class="hint">(optional)</span></summary>
+            <div class="disclosure-body">
+              <div class="field"><label for="ai-cp-key">Provider id</label><input class="input" id="ai-cp-key" name="provider_key" maxlength="40" placeholder="auto-generated from the name" data-ai-cp-key><span class="hint">Leave blank to derive it from the display name.</span></div>
+            </div>
+          </details>
+        </div>
+      </details>
+      <div class="action-row">
+        <button type="submit" name="scan" value="1" class="btn btn-primary">{{ icon('refresh') }} Add and scan</button>
+      </div>
     </form>
   </div>
 </section>
@@ -1052,6 +1067,72 @@
 {% block scripts %}
 <script>
 (function () {
+  // Custom provider form: derive the provider id from the display name and
+  // auto-fill the connection settings from the base URL (server-side inference).
+  var cpForm = document.querySelector('[data-ai-custom-form]');
+  if (cpForm) {
+    var cpName = cpForm.querySelector('[data-ai-cp-name]');
+    var cpBase = cpForm.querySelector('[data-ai-cp-base]');
+    var cpIdPreview = cpForm.querySelector('[data-ai-cp-id-preview]');
+    var cpDetected = cpForm.querySelector('[data-ai-cp-detected]');
+    var cpAdvanced = cpForm.querySelector('[data-ai-cp-advanced]');
+    var cpAdapter = cpForm.querySelector('[data-ai-cp-adapter]');
+    var cpPath = cpForm.querySelector('[data-ai-cp-path]');
+    var cpAuthHeader = cpForm.querySelector('[data-ai-cp-auth-header]');
+    var cpAuthScheme = cpForm.querySelector('[data-ai-cp-auth-scheme]');
+    var cpOperations = cpForm.querySelector('[data-ai-cp-operations]');
+    var cpStreaming = cpForm.querySelector('[data-ai-cp-streaming]');
+
+    function slugifyId(value) {
+      return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    }
+    function syncIdPreview() {
+      if (!cpIdPreview || !cpName) return;
+      var derived = slugifyId(cpName.value);
+      cpIdPreview.textContent = derived
+        ? 'Provider id will be: ' + derived
+        : 'Provider id is generated from this name.';
+    }
+    if (cpName) cpName.addEventListener('input', syncIdPreview);
+    syncIdPreview();
+
+    var inferTimer = null;
+    function inferConfig() {
+      if (!cpBase) return;
+      var base = cpBase.value.trim();
+      if (!base) return;
+      if (inferTimer) clearTimeout(inferTimer);
+      inferTimer = setTimeout(function () {
+        var url = '/ai/providers/infer-config?base_url=' + encodeURIComponent(base) +
+          '&name=' + encodeURIComponent(cpName ? cpName.value : '');
+        fetch(url).then(function (r) { return r.json(); }).then(function (cfg) {
+          if (!cfg || typeof cfg !== 'object') return;
+          if (cpAdapter && cfg.adapter) {
+            var hasOption = Array.prototype.some.call(cpAdapter.options, function (o) { return o.value === cfg.adapter; });
+            if (hasOption) cpAdapter.value = cfg.adapter;
+          }
+          if (cpPath && cfg.models_path) cpPath.value = cfg.models_path;
+          if (cpAuthHeader && cfg.auth_header) cpAuthHeader.value = cfg.auth_header;
+          if (cpAuthScheme) cpAuthScheme.value = cfg.auth_scheme || '';
+          if (cpOperations && cfg.operations && cfg.operations.length) cpOperations.value = cfg.operations.join(', ');
+          if (cpStreaming) cpStreaming.checked = cfg.streaming !== false;
+          if (cpDetected) {
+            var label = cfg.adapter === 'gemini' ? 'Gemini' : (cfg.adapter === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible');
+            cpDetected.textContent = cfg.known
+              ? 'Detected ' + label + ' · ' + (cfg.auth_header || 'auth') + (cfg.auth_scheme ? ' ' + cfg.auth_scheme : '') + ' · scans ' + (cfg.models_path || '/models')
+              : (cfg.message || 'Review the connection settings below.');
+          }
+          // Unknown/localhost hosts: surface the settings so they can be confirmed.
+          if (cpAdvanced && cfg.known === false) cpAdvanced.open = true;
+        }).catch(function () { /* inference is best-effort */ });
+      }, 350);
+    }
+    if (cpBase) {
+      cpBase.addEventListener('input', inferConfig);
+      cpBase.addEventListener('blur', inferConfig);
+    }
+  }
+
   // Provider/type toggle for the instance creation form.
   var typeSelect = document.getElementById('ai-instance-type');
   var providerOnly = document.querySelector('[data-ai-provider-only]');

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,7 @@ from app.ai.capabilities import (
 )
 from app.ai.discovery import discover_models, suggest_alias_groups
 from app.ai.models import MCPInstance
+from app.ai.provider_defaults import infer_provider_config
 from app.ai.registry import PROVIDERS
 from app.ai.routing import (
     CREDENTIAL_ROTATIONS,
@@ -429,43 +430,95 @@ async def ai_discover(
 # ── Custom providers ────────────────────────────────────────────────────────
 
 
+@dashboard_router.get("/ai/providers/infer-config")
+async def ai_infer_provider_config(request: Request, base_url: Annotated[str, Query()] = "", name: Annotated[str, Query()] = ""):
+    """JSON helper for the custom-provider form: infer adapter/auth/path/etc.
+
+    The form calls this as the base URL is typed so the technical fields can be
+    auto-filled and hidden instead of asked for.
+    """
+    return infer_provider_config(base_url, name)
+
+
 @dashboard_router.post("/ai/providers/custom")
 async def ai_create_custom_provider(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
-    provider_key: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()] = "",
     name: Annotated[str, Form()] = "",
-    adapter: Annotated[str, Form()] = "openai_compatible",
+    adapter: Annotated[str, Form()] = "",
     base_url: Annotated[str, Form()] = "",
-    models_path: Annotated[str, Form()] = "/models",
-    auth_header: Annotated[str, Form()] = "Authorization",
-    auth_scheme: Annotated[str, Form()] = "Bearer",
+    models_path: Annotated[str, Form()] = "",
+    auth_header: Annotated[str, Form()] = "",
+    auth_scheme: Annotated[str, Form()] = "",
     operations: Annotated[str, Form()] = "",
     default_capabilities: Annotated[str, Form()] = "",
     streaming: Annotated[str, Form()] = "on",
     notes: Annotated[str, Form()] = "",
+    key_label: Annotated[str, Form()] = "",
+    api_key: Annotated[str, Form()] = "",
+    scan: Annotated[str, Form()] = "",
 ):
+    """Create a custom provider, optionally storing a first key and scanning.
+
+    The provider id is optional — it is derived from the display name when the
+    form leaves it blank. Technical fields the form did not fill are taken from
+    the inferred configuration for the base URL, so nothing is hardcoded and
+    nothing needs to be guessed by the administrator.
+    """
     _guard(request, csrf_token)
+    resolved_key = (provider_key or "").strip() or catalog.normalize_provider_key(name)
+    inferred = infer_provider_config(base_url, name)
+    resolved_adapter = (adapter or "").strip() or inferred["adapter"]
+    resolved_path = (models_path or "").strip() or inferred["models_path"]
+    resolved_auth_header = (auth_header or "").strip() or inferred["auth_header"]
+    resolved_operations = _split_list(operations) or list(inferred["operations"])
     try:
         record = await catalog.save_custom_provider(
             db,
-            provider_key=provider_key,
+            provider_key=resolved_key,
             name=name,
-            adapter=adapter,
+            adapter=resolved_adapter,
             base_url=base_url,
-            models_path=models_path,
-            auth_header=auth_header,
+            models_path=resolved_path,
+            auth_header=resolved_auth_header,
             auth_scheme=auth_scheme,
-            operations=_split_list(operations),
+            operations=resolved_operations,
             default_capabilities=_split_list(default_capabilities),
             streaming=streaming in {"on", "true", "1"},
             notes=notes,
         )
     except ValueError as exc:
         flash(request, str(exc), "error")
-    else:
-        flash(request, f"Custom provider '{record.provider_key}' added. Store a key, then scan its models.")
+        return _redirect(request, "/ai/providers")
+
+    # Store the first key when supplied, then scan if asked ("Add and scan").
+    if api_key.strip():
+        try:
+            await catalog.add_credential(db, record.provider_key, key_label, api_key)
+        except (ValueError, TypeError) as exc:
+            flash(request, f"Provider added but the key was rejected: {exc}", "error")
+            return _redirect(request, "/ai/providers")
+        if scan:
+            try:
+                report = await scanner.scan_provider(db, record.provider_key, mode="full")
+            except ValueError as exc:
+                flash(request, f"Provider added, but the scan could not run: {exc}", "warning")
+                return _redirect(request, "/ai/providers")
+            if report["status"] == "failed":
+                detail = report["errors"][0] if report["errors"] else "unknown error"
+                flash(request, f"Provider added, but the scan failed: {detail}", "warning")
+            else:
+                flash(
+                    request,
+                    f"Provider '{record.provider_key}' added and scanned: "
+                    f"{report['models_found']} models found, {report['models_added']} added.",
+                )
+            return _redirect(request, "/ai/catalog")
+        flash(request, f"Custom provider '{record.provider_key}' added with a key. Scan it when ready.")
+        return _redirect(request, "/ai/providers")
+    flash(request, f"Custom provider '{record.provider_key}' added. Store a key, then scan its models.")
     return _redirect(request, "/ai/providers")
 
 
@@ -987,25 +1040,31 @@ async def ai_profile_wizard_start(
     custom_provider_key: Annotated[str, Form()] = "",
     custom_provider_name: Annotated[str, Form()] = "",
     custom_base_url: Annotated[str, Form()] = "",
-    custom_models_path: Annotated[str, Form()] = "/models",
-    custom_adapter: Annotated[str, Form()] = "openai_compatible",
-    custom_auth_header: Annotated[str, Form()] = "Authorization",
-    custom_auth_scheme: Annotated[str, Form()] = "Bearer",
+    custom_models_path: Annotated[str, Form()] = "",
+    custom_adapter: Annotated[str, Form()] = "",
+    custom_auth_header: Annotated[str, Form()] = "",
+    custom_auth_scheme: Annotated[str, Form()] = "",
     custom_operations: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
         if provider_key == "__custom__":
+            # The custom provider id is optional: derive it from the display
+            # name (or the profile name), and fill any blank technical field
+            # from the configuration inferred for the base URL.
+            display = (custom_provider_name or "").strip() or (name or "").strip()
+            derived_id = (custom_provider_key or "").strip() or catalog.normalize_provider_key(display)
+            inferred = infer_provider_config(custom_base_url, display)
             record = await catalog.save_custom_provider(
                 db,
-                provider_key=custom_provider_key,
-                name=custom_provider_name or custom_provider_key,
-                adapter=custom_adapter,
+                provider_key=derived_id,
+                name=display or derived_id,
+                adapter=(custom_adapter or "").strip() or inferred["adapter"],
                 base_url=custom_base_url,
-                models_path=custom_models_path,
-                auth_header=custom_auth_header,
+                models_path=(custom_models_path or "").strip() or inferred["models_path"],
+                auth_header=(custom_auth_header or "").strip() or inferred["auth_header"],
                 auth_scheme=custom_auth_scheme,
-                operations=_split_list(custom_operations),
+                operations=_split_list(custom_operations) or list(inferred["operations"]),
             )
             resolved_key = record.provider_key
         else:

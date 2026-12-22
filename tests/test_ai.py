@@ -2791,3 +2791,95 @@ def test_mistral_ocr_and_audio_speech_mapping() -> None:
     assert states["vision.ocr"]["state"] == "supported"
     assert states["audio.tts"]["state"] == "supported"
     assert states["audio.transcription"]["state"] == "supported"
+
+
+# ── Auto-managed custom provider form ───────────────────────────────────────
+
+
+def test_infer_provider_config_known_hosts() -> None:
+    from app.ai.provider_defaults import infer_provider_config
+
+    gemini = infer_provider_config("https://generativelanguage.googleapis.com/v1beta")
+    assert gemini["known"] is True
+    assert gemini["adapter"] == "gemini"
+    assert gemini["auth_header"] == "x-goog-api-key"
+
+    anthropic = infer_provider_config("https://api.anthropic.com/v1")
+    assert anthropic["adapter"] == "anthropic"
+    assert anthropic["auth_header"] == "x-api-key"
+    assert anthropic["extra_headers"].get("anthropic-version")
+
+    openai = infer_provider_config("https://api.openai.com/v1")
+    assert openai["adapter"] == "openai_compatible"
+    assert openai["auth_scheme"] == "Bearer"
+
+    # By provider name, too.
+    assert infer_provider_config("", provider_name="mistral")["known"] is True
+
+    # Unknown host falls back to OpenAI-compatible and is flagged.
+    unknown = infer_provider_config("https://gateway.example.com/v1")
+    assert unknown["known"] is False
+    assert unknown["adapter"] == "openai_compatible"
+
+
+def test_custom_provider_id_optional_and_derived(client: TestClient) -> None:
+    _signin(client)
+    token = _csrf(client, "/ai/providers")
+    response = client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "name": "My AI Gateway",
+            "base_url": "https://gateway.example.com/v1",
+            # no provider_key supplied — must be derived from the name
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    async def _key() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_custom_provider(db, "my-ai-gateway")
+            return row.provider_key if row else ""
+
+    assert client.portal.call(_key) == "my-ai-gateway"
+
+
+def test_add_and_scan_creates_key_and_scans(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+
+    class _FakeAdapter:
+        key = "fake"
+
+        async def fetch_raw_models(self, spec, api_key, *, base_url="", discovery_url="", client_factory=None):
+            return [{"id": "scanned-model", "context_length": 4096}]
+
+    monkeypatch.setattr("app.ai.scanner.adapter_for", lambda key: _FakeAdapter())
+
+    token = _csrf(client, "/ai/providers")
+    response = client.post(
+        "/ai/providers/custom",
+        data={
+            "csrf_token": token,
+            "name": "ScanMe Gateway",
+            "base_url": "https://scanme-gw.example.com/v1",
+            "key_label": "Main",
+            "api_key": "gw-key",
+            "scan": "1",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == "/ai/catalog"  # scanned → land on catalog
+
+    async def _state() -> tuple[int, int]:
+        async with AsyncSessionLocal() as db:
+            creds = await catalog.list_credentials(db, "scanme-gateway")
+            models = await catalog.list_models(db, "scanme-gateway")
+            return len(creds), len(models)
+
+    creds, models = client.portal.call(_state)
+    assert creds == 1
+    assert models == 1
