@@ -1,0 +1,263 @@
+"""Our platform's OpenAI-compatible API gateway.
+
+This is the platform's own front door: external applications point an
+OpenAI-compatible client at ``{platform base URL}/v1``, authenticate with a
+platform-issued API key, and request a model by its catalog id. The gateway
+translates the request and routes it to the best available upstream provider
+account — choosing among the provider's keys by their configured per-model
+RPM/RPD quota, so one exhausted account never blocks another.
+
+Design notes:
+
+* **The platform imposes no artificial RPM/RPD limits.** The only quota
+  enforced here is the administrator's own per-(account, model) configuration;
+  everything else is unlimited. Security comes from the platform API key.
+* **Model-centric routing.** Unlike the MCP instances (which are endpoint
+  scoped), a gateway request names a model directly. The gateway resolves it to
+  catalog model(s), then selects an account with quota and calls the provider,
+  reusing the same credential-selection, quota-reservation and health machinery
+  the MCP routing uses.
+* **OpenAI shapes.** Requests and responses (and errors) follow the OpenAI
+  Chat Completions / Models wire format so standard clients work unchanged.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import catalog, limits, quota
+from app.ai.adapters import ProviderCallError, call_provider
+from app.ai.models import AIModel
+from app.ai.routing import RoutingError, apply_quota_state, mark_success, select_credential
+from app.database import get_db
+from app.security import decrypt_secret, require_api_scope
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/v1", tags=["AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
+DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+GATEWAY_TIMEOUT = 90.0
+MAX_KEYS_PER_MODEL = 4
+CREDENTIAL_ROTATION = "round_robin"
+
+
+class GatewayError(Exception):
+    """An error rendered in the OpenAI error envelope."""
+
+    def __init__(self, status: int, message: str, type_: str, code: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.type = type_
+        self.code = code or type_
+
+
+def _error_response(exc: GatewayError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status,
+        content={"error": {"message": exc.message, "type": exc.type, "code": exc.code}},
+    )
+
+
+def _map_usage(usage: Any) -> dict[str, int]:
+    """Best-effort mapping of provider usage onto OpenAI's token counts."""
+    if not isinstance(usage, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    prompt = (
+        usage.get("prompt_tokens")
+        or usage.get("input_tokens")
+        or usage.get("promptTokenCount")
+        or 0
+    )
+    completion = (
+        usage.get("completion_tokens")
+        or usage.get("output_tokens")
+        or usage.get("candidatesTokenCount")
+        or 0
+    )
+    total = usage.get("total_tokens") or usage.get("totalTokenCount") or (int(prompt) + int(completion))
+    return {
+        "prompt_tokens": int(prompt or 0),
+        "completion_tokens": int(completion or 0),
+        "total_tokens": int(total or 0),
+    }
+
+
+async def _resolve_models(db: AsyncSession, model_id: str) -> list[AIModel]:
+    """Resolve a requested model id to catalog model(s).
+
+    Matches the provider model id first (what the model card shows), then the
+    display name. Enabled models are preferred; a model that exists only in a
+    disabled state raises a clear error rather than a silent 404.
+    """
+
+    wanted = (model_id or "").strip()
+    if not wanted:
+        raise GatewayError(400, "The 'model' field is required.", "invalid_request_error", "missing_model")
+    all_models = await catalog.list_models(db)
+    exact = [m for m in all_models if m.provider_model_id == wanted]
+    matches = exact or [m for m in all_models if (m.display_name or "").strip() == wanted]
+    if not matches:
+        raise GatewayError(404, f"The model '{wanted}' does not exist.", "invalid_request_error", "model_not_found")
+    enabled = [m for m in matches if m.enabled]
+    if not enabled:
+        raise GatewayError(400, f"The model '{wanted}' is disabled.", "invalid_request_error", "model_disabled")
+    return enabled
+
+
+def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
+    """Translate an OpenAI chat request into the internal provider payload."""
+    options: dict[str, Any] = {}
+    for key in (
+        "temperature",
+        "top_p",
+        "top_k",
+        "max_tokens",
+        "max_completion_tokens",
+        "frequency_penalty",
+        "presence_penalty",
+        "stop",
+        "seed",
+        "reasoning_effort",
+        "response_format",
+    ):
+        if body.get(key) is not None:
+            options[key] = body[key]
+    return {
+        "messages": body.get("messages") or [],
+        "prompt": "",
+        "options": options,
+        "stream": False,
+        "tools": body.get("tools") or [],
+    }
+
+
+async def _route_and_call(
+    db: AsyncSession, candidates: list[AIModel], payload: dict[str, Any]
+) -> tuple[Any, AIModel]:
+    """Pick an account with quota for each candidate model and call the provider.
+
+    Returns the (response, model) that served the request. Raises a
+    :class:`GatewayError` when every candidate is exhausted or unreachable.
+    """
+
+    quota_blocked = False
+    last_provider_error: GatewayError | None = None
+    for model in candidates:
+        spec = await catalog.resolve_provider(db, model.provider_key)
+        if spec is None:
+            continue
+        base_url, _ = await catalog.effective_urls(db, model.provider_key)
+        tried: set[str] = set()
+        for _ in range(MAX_KEYS_PER_MODEL):
+            try:
+                credential = await select_credential(db, model.provider_key, CREDENTIAL_ROTATION, exclude=tried)
+            except RoutingError:
+                break  # no more eligible keys for this provider
+            tried.add(credential.id)
+            reserved, reason = await limits.reserve_quota(db, credential.id, model.id)
+            if not reserved:
+                quota_blocked = True
+                continue  # this account is at its limit for THIS model; try another
+            try:
+                response = await call_provider(
+                    spec,
+                    decrypt_secret(credential.secret_encrypted),
+                    model.provider_model_id,
+                    "chat",
+                    payload,
+                    base_url=base_url,
+                    timeout=GATEWAY_TIMEOUT,
+                )
+            except ProviderCallError as exc:
+                decision = quota.classify_error(exc)
+                await apply_quota_state(db, credential, decision, exc, instance_id=None, model_id=model.id)
+                last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
+                if decision.rotate or decision.retryable:
+                    continue  # try another key / candidate
+                raise last_provider_error
+            await mark_success(db, credential)
+            return response, model
+    if quota_blocked:
+        raise GatewayError(
+            429,
+            "All available accounts have reached their configured RPM/RPD limit for this model.",
+            "rate_limit_error",
+            "quota_exhausted",
+        )
+    if last_provider_error is not None:
+        raise last_provider_error
+    raise GatewayError(503, "No upstream account is available for this model.", "server_error", "no_capacity")
+
+
+def _chat_completion_response(requested_model: str, response: Any, served: AIModel) -> dict[str, Any]:
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": requested_model or served.provider_model_id,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": response.text or ""},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": _map_usage(getattr(response, "usage", None)),
+    }
+
+
+@router.post("/chat/completions")
+async def gateway_chat_completions(request: Request, db: DbDep) -> JSONResponse:
+    """OpenAI-compatible chat completions, routed through the quota engine."""
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_response(GatewayError(400, "Request body must be valid JSON.", "invalid_request_error"))
+    if not isinstance(body, dict):
+        return _error_response(GatewayError(400, "Request body must be a JSON object.", "invalid_request_error"))
+    if body.get("stream"):
+        return _error_response(
+            GatewayError(
+                400,
+                "Streaming is not yet supported by the gateway; set \"stream\": false.",
+                "invalid_request_error",
+                "streaming_unsupported",
+            )
+        )
+    requested_model = str(body.get("model") or "")
+    try:
+        candidates = await _resolve_models(db, requested_model)
+        payload = _build_payload(body)
+        response, served = await _route_and_call(db, candidates, payload)
+    except GatewayError as exc:
+        return _error_response(exc)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("AI gateway error")
+        return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+    return JSONResponse(status_code=200, content=_chat_completion_response(requested_model, response, served))
+
+
+@router.get("/models")
+async def gateway_models(db: DbDep) -> JSONResponse:
+    """OpenAI-compatible model list: every enabled catalog model."""
+    records = await catalog.list_models(db, include_disabled=False)
+    data = [
+        {
+            "id": row.provider_model_id,
+            "object": "model",
+            "created": int(row.discovered_at.timestamp()) if row.discovered_at else 0,
+            "owned_by": row.provider_key,
+            "display_name": row.display_name or row.provider_model_id,
+        }
+        for row in records
+    ]
+    return JSONResponse(status_code=200, content={"object": "list", "data": data})

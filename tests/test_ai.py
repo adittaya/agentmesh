@@ -3438,3 +3438,100 @@ def test_model_detail_shows_connection_card(client: TestClient) -> None:
     assert "Platform API base URL" in page.text
     assert "conn-model" in page.text
     assert 'data-copy=' in page.text  # copy buttons present
+
+
+# ── Platform OpenAI-compatible gateway (Phase 3) ────────────────────────────
+
+
+def test_gateway_models_lists_enabled_models(client: TestClient) -> None:
+    # In tests CONTROL_API_TOKEN is blank, so auth is open (anonymous principal).
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "gw-models-key"))
+    client.portal.call(lambda: _add_model("openrouter", "gw-listed-model", ["text.chat"]))
+    resp = client.get("/v1/models")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["object"] == "list"
+    ids = [m["id"] for m in body["data"]]
+    assert "gw-listed-model" in ids
+
+
+def test_gateway_chat_completion_routes_and_responds(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "gw-chat-key", "Acct"))
+    client.portal.call(lambda: _add_model("openrouter", "gw-chat-model", ["text.chat"]))
+
+    captured: list[dict[str, Any]] = []
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        captured.append({"key": api_key, "model": model, "operation": operation, "payload": payload or {}})
+        return ProviderResponse(
+            provider_key=spec.key,
+            model_id=model,
+            operation=operation,
+            text="Hello from the gateway.",
+            usage={"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12},
+        )
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    # The gateway imports call_provider directly; patch there too.
+    monkeypatch.setattr("app.routers.ai_gateway.call_provider", _capture)
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gw-chat-model", "messages": [{"role": "user", "content": "hi"}], "temperature": 0.5},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["object"] == "chat.completion"
+    assert body["choices"][0]["message"]["content"] == "Hello from the gateway."
+    assert body["usage"]["total_tokens"] == 12
+    # The request was translated and sent to the provider.
+    assert captured[0]["model"] == "gw-chat-model"
+    assert captured[0]["operation"] == "chat"
+    assert captured[0]["payload"]["messages"] == [{"role": "user", "content": "hi"}]
+    assert captured[0]["payload"]["options"]["temperature"] == 0.5
+
+
+def test_gateway_unknown_model_returns_openai_404(client: TestClient) -> None:
+    _signin(client)
+    resp = client.post("/v1/chat/completions", json={"model": "nope", "messages": []})
+    assert resp.status_code == 404
+    assert resp.json()["error"]["type"] == "invalid_request_error"
+    assert resp.json()["error"]["code"] == "model_not_found"
+
+
+def test_gateway_exhausted_quota_returns_429(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key = client.portal.call(lambda: _add_key("openrouter", "gw-quota-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "gw-quota-model", ["text.chat"]))
+
+    async def _exhaust() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model_id, rpm_limit=1)
+            await limits.reserve_quota(db, key, model_id)  # 1/1 — exhausted
+
+    client.portal.call(_exhaust)
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        raise AssertionError("provider should not be called when quota is exhausted")
+
+    monkeypatch.setattr("app.routers.ai_gateway.call_provider", _capture)
+    resp = client.post("/v1/chat/completions", json={"model": "gw-quota-model", "messages": []})
+    assert resp.status_code == 429
+    assert resp.json()["error"]["type"] == "rate_limit_error"
+
+
+def test_gateway_streaming_rejected_for_now(client: TestClient) -> None:
+    _signin(client)
+    resp = client.post(
+        "/v1/chat/completions", json={"model": "x", "messages": [], "stream": True}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "streaming_unsupported"

@@ -34,6 +34,7 @@ KNOWN_SCOPES = {
     "github_mcp",
     "google_drive",
     "packages",
+    "ai_gateway",
     "admin",
 }
 
