@@ -26,31 +26,6 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
-@router.get("/__ai_default_profile_diag", include_in_schema=False)
-async def ai_default_profile_diag(db: DbDep) -> dict[str, Any]:
-    """TEMPORARY: confirm the nullable migration + Default profile seed. Removed after checking."""
-    from sqlalchemy import text
-
-    nullable = (
-        await db.execute(
-            text(
-                "SELECT column_name, is_nullable FROM information_schema.columns "
-                "WHERE table_name = 'ai_model_profiles' "
-                "AND column_name IN ('provider_key', 'model_id') ORDER BY column_name"
-            )
-        )
-    ).all()
-    seeded = (
-        await db.execute(
-            text("SELECT slug, name, provider_key, model_id FROM ai_model_profiles WHERE slug = 'default'")
-        )
-    ).first()
-    return {
-        "nullable": {row[0]: row[1] for row in nullable},
-        "default_profile": dict(seeded._mapping) if seeded else None,
-    }
-
-
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)
