@@ -15,7 +15,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog, scanner
+from app.ai import catalog, limits, scanner
 from app.ai.capabilities import (
     CAPABILITIES,
     CAPABILITY_CATEGORIES,
@@ -632,6 +632,107 @@ async def ai_validate_credential(
     ok, message = await check_credential(db, credential)
     flash(request, f"{credential.provider_key}: {message}", "success" if ok else "error")
     return _redirect(request, "/ai/health")
+
+
+# ── Account (credential) detail + per-model quotas ──────────────────────────
+
+
+def _parse_limit(value: str) -> int | None:
+    """A blank, zero or invalid limit means unlimited (None)."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = int(text)
+    except ValueError:
+        return None
+    return parsed if parsed > 0 else None
+
+
+@dashboard_router.get("/ai/credentials/{credential_id}")
+async def ai_credential_detail(request: Request, credential_id: str, db: DbDep):
+    """One account's page: every model it can serve, with its RPM/RPD quota.
+
+    This is the central quota-management area. Limits belong to the
+    (account, model) pair; the provider's own rate limits are tracked separately
+    and never overwrite what is configured here.
+    """
+
+    credential = await catalog.get_credential(db, credential_id)
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    provider = await catalog.resolve_provider(db, credential.provider_key)
+    models = catalog.public_models(await catalog.list_models(db, credential.provider_key))
+    quotas = {
+        row["model_id"]: row
+        for row in await limits.list_quotas(db, credential_id=credential_id)
+    }
+    return render(
+        request,
+        "ai_credential_detail.html",
+        current_page="ai",
+        mcp_base=get_base_url(request),
+        section="credential-detail",
+        active_tab="providers",
+        sections=SECTIONS,
+        credential=catalog.public_credential(credential),
+        provider_name=provider.name if provider else credential.provider_key,
+        models=models,
+        quotas=quotas,
+    )
+
+
+@dashboard_router.post("/ai/credentials/{credential_id}/quotas")
+async def ai_set_credential_quota(
+    request: Request,
+    credential_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    model_id: Annotated[str, Form()],
+    rpm_limit: Annotated[str, Form()] = "",
+    rpd_limit: Annotated[str, Form()] = "",
+    enabled: Annotated[str, Form()] = "on",
+):
+    _guard(request, csrf_token)
+    credential = await catalog.get_credential(db, credential_id)
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Credential not found.")
+    model = await catalog.get_model(db, model_id)
+    if model is None or model.provider_key != credential.provider_key:
+        flash(request, "That model does not belong to this account's provider.", "error")
+        return _redirect(request, f"/ai/credentials/{credential_id}")
+    await limits.set_quota(
+        db,
+        provider_key=credential.provider_key,
+        credential_id=credential_id,
+        model_id=model_id,
+        rpm_limit=_parse_limit(rpm_limit),
+        rpd_limit=_parse_limit(rpd_limit),
+        enabled=enabled in {"on", "true", "1"},
+    )
+    flash(request, f"Quota saved for {model.display_name or model.provider_model_id}.")
+    return _redirect(request, f"/ai/credentials/{credential_id}")
+
+
+@dashboard_router.post("/ai/quotas/{quota_id}/delete")
+async def ai_delete_quota(
+    request: Request,
+    quota_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    credential_id: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    removed = await limits.delete_quota(db, quota_id)
+    flash(
+        request,
+        "Quota removed — this model is now unlimited on this account."
+        if removed
+        else "Quota not found.",
+        "success" if removed else "error",
+    )
+    target = f"/ai/credentials/{credential_id}" if credential_id else "/ai/credentials"
+    return _redirect(request, target)
 
 
 # ── Model catalog ───────────────────────────────────────────────────────────

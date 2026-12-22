@@ -3315,3 +3315,96 @@ def test_provider_429_does_not_touch_configured_quota(client: TestClient, monkey
     # separate, provider-side credential state.
     assert rpm_limit == 100
     assert cred_status == "rate_limited"
+
+
+# ── Account quota UI (Phase 2) ──────────────────────────────────────────────
+
+
+def test_credential_detail_page_renders_model_quotas(client: TestClient) -> None:
+    _signin(client)
+    key = client.portal.call(lambda: _add_key("openrouter", "cred-page-key", "Production"))
+    client.portal.call(lambda: _add_model("openrouter", "cred-page-model", ["text.chat"]))
+
+    page = client.get(f"/ai/credentials/{key}")
+    assert page.status_code == 200
+    assert "cred-page-model" in page.text
+    assert "Model quotas" in page.text
+    # The provider page links to the account's quota page.
+    provider_page = client.get("/ai/providers/openrouter")
+    assert provider_page.status_code == 200
+    assert f"/ai/credentials/{key}" in provider_page.text
+
+
+def test_set_and_delete_quota_via_routes(client: TestClient) -> None:
+    _signin(client)
+    key = client.portal.call(lambda: _add_key("openrouter", "quota-route-key", "Acct"))
+    model = client.portal.call(lambda: _add_model("openrouter", "quota-route-model", ["text.chat"]))
+
+    token = _csrf(client, f"/ai/credentials/{key}")
+    resp = client.post(
+        f"/ai/credentials/{key}/quotas",
+        data={"csrf_token": token, "model_id": model, "rpm_limit": "15", "rpd_limit": "1500", "enabled": "on"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == f"/ai/credentials/{key}"
+
+    async def _quota() -> tuple[int | None, int | None, bool, str]:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, key, model)
+            return (row.rpm_limit, row.rpd_limit, row.enabled, row.id) if row else (None, None, False, "")
+
+    rpm, rpd, enabled, quota_id = client.portal.call(_quota)
+    assert (rpm, rpd, enabled) == (15, 1500, True)
+
+    # Blank limits mean unlimited.
+    token = _csrf(client, f"/ai/credentials/{key}")
+    client.post(
+        f"/ai/credentials/{key}/quotas",
+        data={"csrf_token": token, "model_id": model, "rpm_limit": "", "rpd_limit": "", "enabled": "on"},
+        follow_redirects=False,
+    )
+
+    async def _unlimited() -> tuple[None, None]:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, key, model)
+            return (row.rpm_limit, row.rpd_limit)
+
+    assert client.portal.call(_unlimited) == (None, None)
+
+    # Delete removes the quota row entirely.
+    resp = client.post(
+        f"/ai/quotas/{quota_id}/delete",
+        data={"csrf_token": _csrf(client, f"/ai/credentials/{key}"), "credential_id": key},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+
+    async def _gone() -> bool:
+        async with AsyncSessionLocal() as db:
+            return await limits.get_quota(db, key, model) is None
+
+    assert client.portal.call(_gone) is True
+
+
+def test_quota_route_rejects_foreign_model(client: TestClient) -> None:
+    _signin(client)
+    key = client.portal.call(lambda: _add_key("openrouter", "foreign-quota-key"))
+    other_model = client.portal.call(lambda: _add_model("anthropic", "foreign-quota-anthropic", ["text.chat"]))
+
+    resp = client.post(
+        f"/ai/credentials/{key}/quotas",
+        data={
+            "csrf_token": _csrf(client, f"/ai/credentials/{key}"),
+            "model_id": other_model,
+            "rpm_limit": "5",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303  # flashes an error, redirects back
+
+    async def _no_quota() -> bool:
+        async with AsyncSessionLocal() as db:
+            return await limits.get_quota(db, key, other_model) is None
+
+    assert client.portal.call(_no_quota) is True

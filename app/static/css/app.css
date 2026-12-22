@@ -5331,3 +5331,25 @@ details.ai-duplicate > summary::marker {
   padding: 3px 0;
   font-size: 0.85rem;
 }
+
+/* ── Account quota management (credential detail) ───────────────────────── */
+.input-sm {
+  padding: 6px 8px;
+  font-size: 0.85rem;
+  min-width: 5.5rem;
+  width: 100%;
+}
+
+.ai-quota-table td {
+  vertical-align: middle;
+}
+
+.ai-quota-table .check {
+  margin: 0;
+  justify-content: center;
+}
+
+.ai-quota-table input[type="number"]::-webkit-outer-spin-button,
+.ai-quota-table input[type="number"]::-webkit-inner-spin-button {
+  opacity: 1;
+}

@@ -469,7 +469,7 @@
     {% for cred in credentials if cred.provider_key == provider.key %}
     <article class="list-item">
       <div class="list-main--grow">
-        <strong>{{ cred.label }}</strong>
+        <strong><a href="/ai/credentials/{{ cred.id }}">{{ cred.label }}</a></strong>
         <p class="hint mono">{{ cred.key_hint }}</p>
         <div class="list-meta">
           <span class="badge badge-{{ 'active' if cred.enabled else 'expired' }}">{{ 'Enabled' if cred.enabled else 'Disabled' }}</span>
@@ -480,6 +480,7 @@
         {% if cred.last_error %}<p class="field-error">{{ cred.last_error }}</p>{% endif %}
       </div>
       <div class="list-actions ai-list-actions">
+        <a class="btn btn-sm" href="/ai/credentials/{{ cred.id }}">{{ icon('sliders') }} Model quotas</a>
         <form method="post" action="/ai/credentials/{{ cred.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if cred.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if cred.enabled else 'Enable' }}</button></form>
         <form method="post" action="/ai/credentials/{{ cred.id }}/validate"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm">{{ icon('activity') }} Validate</button></form>
         <form method="post" action="/ai/credentials/{{ cred.id }}/delete" data-confirm="Remove this key?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete key">{{ icon('trash') }}</button></form>
