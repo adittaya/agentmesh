@@ -110,6 +110,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await ensure_default_project(_db)
             for _project in await list_projects(_db):
                 await seed_project_records(_db, _project.id)
+            # Guarantee the permanent "Default" model profile exists.
+            from app.ai.catalog import ensure_default_profile
+
+            if await ensure_default_profile(_db) is not None:
+                logger.info("Default model profile is present.")
             from app.services.accounts import repair_oauth_client_ids
 
             repaired = await repair_oauth_client_ids(_db)

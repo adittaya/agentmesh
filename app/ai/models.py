@@ -349,11 +349,15 @@ class AIModelProfile(Base):
     project_id: Mapped[str] = mapped_column(
         String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
     )
-    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # Nullable so the permanent "Default" profile can exist before it is
+    # configured: an administrator creates/uses it, then picks a provider and
+    # model inside it. Routing skips profiles whose model cannot be resolved,
+    # so an unconfigured profile is inert until completed.
+    provider_key: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    model_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+    model_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=True, index=True
     )
     # Null credential means "pick automatically" from the provider's pool.
     credential_id: Mapped[str | None] = mapped_column(

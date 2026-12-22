@@ -149,7 +149,8 @@ async def _ensure_schema_compat() -> None:
 # Postgres, where the first already-applied ALTER aborts everything after it.
 
 
-def _ai_schema_statements(datetime_type: str) -> list[str]:
+def _ai_schema_statements(datetime_type: str, dialect: str = "") -> list[str]:
+    is_postgres = dialect in {"postgresql", "postgres"}
     return [
         # ai_models.variants_json stores a model's named varieties. The ai_*
         # tables shipped before this column existed, and create_all never
@@ -179,6 +180,19 @@ def _ai_schema_statements(datetime_type: str) -> list[str]:
         "ALTER TABLE ai_models ADD COLUMN max_output_tokens INTEGER",
         "ALTER TABLE ai_models ADD COLUMN family VARCHAR(255) NOT NULL DEFAULT ''",
         "ALTER TABLE ai_models ADD COLUMN routing_suffix VARCHAR(80) NOT NULL DEFAULT ''",
+        # The permanent "Default" profile exists before it is configured, so
+        # provider_key and model_id must be nullable on existing tables. Fresh
+        # databases get the nullable schema from create_all; this relaxes the
+        # NOT NULL constraints on databases created earlier (Postgres syntax —
+        # SQLite cannot alter nullability and simply keeps its create_all shape).
+        *(
+            [
+                "ALTER TABLE ai_model_profiles ALTER COLUMN provider_key DROP NOT NULL",
+                "ALTER TABLE ai_model_profiles ALTER COLUMN model_id DROP NOT NULL",
+            ]
+            if is_postgres
+            else []
+        ),
     ]
 
 
@@ -190,7 +204,7 @@ async def _ensure_ai_schema() -> None:
     # Postgres has no DATETIME type; it needs a real timestamp type. SQLite is
     # permissive and the rest of the schema uses DATETIME, so keep that there.
     datetime_type = "TIMESTAMP WITH TIME ZONE" if dialect in {"postgresql", "postgres"} else "DATETIME"
-    for stmt in _ai_schema_statements(datetime_type):
+    for stmt in _ai_schema_statements(datetime_type, dialect):
         try:
             async with engine.begin() as connection:
                 await connection.exec_driver_sql(stmt)

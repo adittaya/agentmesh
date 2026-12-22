@@ -1002,6 +1002,29 @@ async def ai_duplicate_profile(
     return _redirect(request, f"/ai/profiles/detail/{record.id}")
 
 
+@dashboard_router.post("/ai/profiles/{profile_id}/complete-setup")
+async def ai_complete_profile_setup(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()],
+    model_id: Annotated[str, Form()],
+):
+    """Bind a bare profile (the "Default" one) to a provider and model."""
+
+    _guard(request, csrf_token)
+    try:
+        record = await catalog.complete_profile_setup(db, profile_id, provider_key, model_id)
+    except ValueError as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, f"/ai/profiles/detail/{profile_id}")
+    if record is None:
+        raise HTTPException(status_code=404, detail="Model profile not found.")
+    flash(request, f"Profile '{record.name}' is set up and ready to use.")
+    return _redirect(request, f"/ai/profiles/detail/{record.id}")
+
+
 # ── Guided profile creation wizard ──────────────────────────────────────────
 
 _WIZARD_SESSION_KEY = "_ai_profile_wizard"

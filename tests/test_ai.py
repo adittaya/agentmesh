@@ -2944,3 +2944,93 @@ def test_manual_and_duplicate_forms_render_slug_fields(client: TestClient) -> No
     listing = client.get("/ai/profiles")
     assert listing.status_code == 200
     assert 'name="slug"' in listing.text  # manual-create optional id
+
+
+# ── Permanent "Default" profile ─────────────────────────────────────────────
+
+
+def test_default_profile_is_seeded_once_and_idempotent(client: TestClient) -> None:
+    _signin(client)
+
+    async def _seed() -> tuple[str, str | None, str | None]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.ensure_default_profile(db)
+            assert row is not None
+            return row.slug, row.provider_key, row.model_id
+
+    slug, provider, model = client.portal.call(_seed)
+    assert slug == "default"
+    assert provider is None  # bare: exists before it is configured
+    assert model is None
+    # Calling again returns the same profile, never a duplicate.
+    assert client.portal.call(_seed)[0] == "default"
+
+    async def _count() -> int:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_profiles(db)
+            return sum(1 for r in rows if r["slug"] == "default")
+
+    assert client.portal.call(_count) == 1
+
+
+def test_bare_profile_renders_setup_flow(client: TestClient) -> None:
+    _signin(client)
+
+    async def _seed() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.ensure_default_profile(db)
+            return row.id if row else ""
+
+    profile_id = client.portal.call(_seed)
+    listing = client.get("/ai/profiles")
+    assert listing.status_code == 200
+    assert "not configured" in listing.text
+    detail = client.get(f"/ai/profiles/detail/{profile_id}")
+    assert detail.status_code == 200
+    assert "Complete setup" in detail.text
+    assert "not configured" in detail.text
+
+
+def test_complete_profile_setup_binds_provider_and_model(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "default-setup-key"))
+    model_id = client.portal.call(
+        lambda: _add_model("openrouter", "default-setup-model", ["text.chat", "vision.understanding"])
+    )
+
+    async def _seed() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.ensure_default_profile(db)
+            return row.id if row else ""
+
+    profile_id = client.portal.call(_seed)
+    token = _csrf(client, f"/ai/profiles/detail/{profile_id}")
+    response = client.post(
+        f"/ai/profiles/{profile_id}/complete-setup",
+        data={"csrf_token": token, "provider_key": "openrouter", "model_id": model_id},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/ai/profiles/detail/{profile_id}"
+
+    async def _state() -> tuple[str | None, str | None, str]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_profile(db, profile_id)
+            return row.provider_key, row.model_id, row.use_case
+
+    provider, mid, use_case = client.portal.call(_state)
+    assert provider == "openrouter"
+    assert mid == model_id
+    # The use case was re-inferred from the model (no longer the generic seed).
+    assert use_case != "general"
+
+    # A configured profile cannot be "completed" again.
+    async def _recomplete() -> str:
+        async with AsyncSessionLocal() as db:
+            try:
+                await catalog.complete_profile_setup(db, profile_id, "openrouter", model_id)
+            except ValueError as exc:
+                return str(exc)
+            return ""
+
+    assert "already configured" in client.portal.call(_recomplete)

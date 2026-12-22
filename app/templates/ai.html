@@ -815,19 +815,22 @@
     <article class="list-item" data-search-row data-search-text="{{ profile.name }} {{ profile.provider_key }} {{ profile.slug }} {{ profile.model.name if profile.model else '' }} {{ profile.use_case_label or '' }}">
       <div class="list-main--grow">
         <strong>{{ profile.name }}</strong>
-        <p class="hint mono">{{ profile.provider_key }} · {{ profile.slug }}</p>
+        <p class="hint mono">{{ profile.provider_key or 'not configured' }} · {{ profile.slug }}</p>
         <div class="list-meta">
           <span class="badge badge-{{ 'active' if profile.enabled else 'expired' }}">{{ 'Active' if profile.enabled else 'Disabled' }}</span>
+          {% if not profile.model_id %}<span class="badge" title="Pick a provider and model to make this profile usable">not configured</span>
+          {% else %}
           {% if profile.use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected use case">{{ use_cases[profile.use_case].label }}</span>{% endif %}
           <span class="badge">{{ profile.model.name if profile.model else profile.model_id }}</span>
           {% if profile.context_mode == 'custom' and profile.context_window %}<span class="badge" title="Pinned context window">{{ '{:,}'.format(profile.context_window) }} ctx</span>{% else %}<span class="badge" title="Adapts to the model's native context window">flexible ctx</span>{% endif %}
           {% if profile.credential %}<span class="badge">{{ profile.credential.label }}</span>{% else %}<span class="badge">auto credential</span>{% endif %}
           {% if profile.variant %}<span class="badge badge-ai-variant">{{ profile.variant }}</span>{% endif %}
           <span class="badge">priority {{ profile.priority }}</span>
+          {% endif %}
         </div>
       </div>
       <div class="list-actions ai-list-actions">
-        <a class="btn btn-sm" href="/ai/profiles/detail/{{ profile.id }}">{{ icon('edit') }} Edit</a>
+        <a class="btn btn-sm" href="/ai/profiles/detail/{{ profile.id }}">{{ icon('edit') }} {{ 'Set up' if not profile.model_id else 'Edit' }}</a>
         <form method="post" action="/ai/profiles/{{ profile.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if profile.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if profile.enabled else 'Enable' }}</button></form>
         <details class="disclosure ai-duplicate"><summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary><form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-duplicate-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ profile.name }} (copy)"></label><button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Duplicate</button></form></details>
         <form method="post" action="/ai/profiles/{{ profile.id }}/delete" data-confirm="Delete this profile?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete profile">{{ icon('trash') }}</button></form>
@@ -844,6 +847,7 @@
 {% set profile = profiles|selectattr('id', 'equalto', profile_id)|first %}
 {% if profile %}
 {% set profile_model = profile.model %}
+{% if profile.model_id %}
 <section class="card" aria-labelledby="ai-profile-detail-title">
   <div class="card-head"><div><h2 id="ai-profile-detail-title">{{ profile.name }}</h2><p class="hint mono">{{ profile.provider_key }} · {{ profile.slug }}</p></div><span class="badge badge-{{ 'active' if profile.enabled else 'expired' }}">{{ 'Active' if profile.enabled else 'Disabled' }}</span></div>
   <div class="card-body stack">
@@ -901,6 +905,22 @@
     </form>
   </div>
 </section>
+{% else %}
+<section class="card" aria-labelledby="ai-profile-detail-title">
+  <div class="card-head"><div><h2 id="ai-profile-detail-title">{{ profile.name }}</h2><p class="hint mono">not configured · {{ profile.slug }}</p></div><span class="badge">Not set up</span></div>
+  <div class="card-body stack">
+    <p class="info-state">{{ icon('info') }} This profile isn't bound to a model yet. Choose a provider and one of your scanned models to make it usable — the "Default" profile then works exactly like any other.</p>
+    <form method="post" action="/ai/profiles/{{ profile.id }}/complete-setup" class="stack" data-ai-complete-setup>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-pd-setup-provider">Provider</label><select class="input" id="ai-pd-setup-provider" name="provider_key" required data-ai-setup-provider><option value="">Choose a provider…</option>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select><span class="hint">Need a new one? <a href="/ai/providers">Add a custom provider</a> and scan it first.</span></div>
+        <div class="field"><label for="ai-pd-setup-model">Model</label><select class="input" id="ai-pd-setup-model" name="model_id" required data-ai-setup-model><option value="">Choose a provider first</option>{% for model in models %}<option value="{{ model.id }}" data-provider="{{ model.provider_key }}" hidden>{{ model.provider_key }} · {{ model.name }}</option>{% endfor %}</select><span class="hint" data-ai-setup-model-hint>Models you've scanned for the chosen provider appear here.</span></div>
+      </div>
+      <button type="submit" class="btn btn-primary" data-ai-setup-submit disabled>{{ icon('check') }} Complete setup</button>
+    </form>
+  </div>
+</section>
+{% endif %}
 
 <section class="card" aria-labelledby="ai-profile-manage-title">
   <div class="card-head"><div><h2 id="ai-profile-manage-title">Duplicate or remove</h2><p class="hint">Duplicate keeps every setting but never copies secrets — the copy references a key you choose.</p></div></div>
@@ -1164,6 +1184,39 @@
   }
   wireSlugPreview('[data-ai-manual-name]', '[data-ai-manual-slug-preview]', '[data-ai-manual-slug]');
   wireSlugPreview('[data-ai-dup-name]', '[data-ai-dup-slug-preview]', '[data-ai-dup-slug]');
+
+  // Bare-profile "Complete setup": filter models to the chosen provider and
+  // enable the submit only when both a provider and a model are picked.
+  var setupForm = document.querySelector('[data-ai-complete-setup]');
+  if (setupForm) {
+    var setupProvider = setupForm.querySelector('[data-ai-setup-provider]');
+    var setupModel = setupForm.querySelector('[data-ai-setup-model]');
+    var setupHint = setupForm.querySelector('[data-ai-setup-model-hint]');
+    var setupSubmit = setupForm.querySelector('[data-ai-setup-submit]');
+    function syncSetup() {
+      var provider = setupProvider ? setupProvider.value : '';
+      var visible = 0;
+      if (setupModel) {
+        Array.prototype.forEach.call(setupModel.options, function (option) {
+          if (!option.value) return;
+          var match = !provider || option.dataset.provider === provider;
+          option.hidden = !match;
+          option.disabled = !match;
+          if (match) visible += 1;
+        });
+        if (setupModel.selectedOptions[0] && setupModel.selectedOptions[0].disabled) setupModel.value = '';
+      }
+      if (setupHint) {
+        setupHint.textContent = !provider
+          ? 'Choose a provider to see its scanned models.'
+          : (visible ? visible + ' scanned model(s) available.' : 'No scanned models for this provider yet — scan it from the Providers page.');
+      }
+      if (setupSubmit) setupSubmit.disabled = !(provider && setupModel && setupModel.value);
+    }
+    if (setupProvider) setupProvider.addEventListener('change', syncSetup);
+    if (setupModel) setupModel.addEventListener('change', syncSetup);
+    syncSetup();
+  }
 
   // Provider/type toggle for the instance creation form.
   var typeSelect = document.getElementById('ai-instance-type');

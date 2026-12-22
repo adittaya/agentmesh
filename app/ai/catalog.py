@@ -1219,6 +1219,79 @@ async def get_profile_by_slug(db: AsyncSession, slug: str) -> AIModelProfile | N
     )
 
 
+DEFAULT_PROFILE_SLUG = "default"
+
+
+async def ensure_default_profile(db: AsyncSession) -> AIModelProfile | None:
+    """Guarantee the permanent "Default" profile exists.
+
+    It is created bare — no provider, no model — so it can be used as a
+    starting point and completed later from its detail page. If it already
+    exists (including one the administrator has since configured) it is left
+    untouched. Returns the profile, or None when the schema still forbids a
+    provider-less row (a pre-migration database).
+    """
+
+    existing = await get_profile_by_slug(db, DEFAULT_PROFILE_SLUG)
+    if existing is not None:
+        return existing
+    record = AIModelProfile(
+        id=new_uuid(),
+        project_id=get_project_id(db),
+        provider_key=None,
+        slug=DEFAULT_PROFILE_SLUG,
+        name="Default",
+        model_id=None,
+        credential_rotation="round_robin",
+        use_case="general",
+        context_mode="flexible",
+        created_at=utcnow(),
+        updated_at=utcnow(),
+    )
+    db.add(record)
+    try:
+        await db.commit()
+    except Exception:
+        # A database that has not run the nullable-column migration yet rejects
+        # a provider-less row; leave it alone rather than failing startup.
+        await db.rollback()
+        return None
+    return record
+
+
+async def complete_profile_setup(
+    db: AsyncSession, profile_id: str, provider_key: str, model_id: str
+) -> AIModelProfile | None:
+    """Bind a bare profile (the "Default" one) to a provider and model.
+
+    Only a profile that is not yet configured can be completed this way; a
+    configured profile changes its model through :func:`update_profile`. The
+    provider must be resolvable and the model must belong to it.
+    """
+
+    record = await get_profile(db, profile_id)
+    if record is None:
+        return None
+    if record.model_id is not None:
+        raise ValueError("This profile is already configured.")
+    key = normalized_provider_key(provider_key)
+    if get_provider(key) is None and await get_custom_provider(db, key) is None:
+        raise ValueError(f"Unknown provider: {provider_key}")
+    model = await get_model(db, model_id)
+    if model is None:
+        raise ValueError("Model not found. Scan or register the model first.")
+    if model.provider_key != key:
+        raise ValueError("That model belongs to a different provider.")
+    record.provider_key = key
+    record.model_id = model.id
+    # Seed the use case from the model's real capabilities if still generic.
+    if not record.use_case or record.use_case == "general":
+        record.use_case = infer_use_case(loads(model.capabilities_json, []))
+    record.updated_at = utcnow()
+    await db.commit()
+    return record
+
+
 async def _unique_profile_slug(db: AsyncSession, desired: str) -> str:
     """Derive a URL-safe, unique profile slug from a display name.
 
