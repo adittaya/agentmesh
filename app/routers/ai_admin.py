@@ -837,6 +837,17 @@ async def ai_register_capability(
 # ── Model profiles ──────────────────────────────────────────────────────────
 
 
+@dashboard_router.get("/ai/profiles/suggest-slug")
+async def ai_suggest_profile_slug(request: Request, db: DbDep, name: Annotated[str, Query()] = ""):
+    """Live preview of the slug a profile name would produce (clash-aware).
+
+    Returns the id that will actually be used, so the form can show the user
+    e.g. "main-gemini-2" when "main-gemini" is already taken — instead of the
+    surprise of a random hash after the fact.
+    """
+    return {"slug": await catalog.suggest_profile_slug(db, name)}
+
+
 @dashboard_router.post("/ai/profiles")
 async def ai_create_profile(
     request: Request,
@@ -850,6 +861,7 @@ async def ai_create_profile(
     variant: Annotated[str, Form()] = "",
     base_url_override: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "100",
+    slug: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
@@ -865,6 +877,7 @@ async def ai_create_profile(
             variant=variant,
             base_url_override=base_url_override,
             priority=int(priority or 100),
+            slug=slug,
         )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
@@ -1037,6 +1050,7 @@ async def ai_profile_wizard_start(
     provider_key: Annotated[str, Form()],
     key_label: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
+    slug: Annotated[str, Form()] = "",
     custom_provider_key: Annotated[str, Form()] = "",
     custom_provider_name: Annotated[str, Form()] = "",
     custom_base_url: Annotated[str, Form()] = "",
@@ -1074,6 +1088,7 @@ async def ai_profile_wizard_start(
         credential = await catalog.add_credential(db, resolved_key, key_label, api_key)
         request.session[_WIZARD_SESSION_KEY] = {
             "name": (name or "").strip()[:120],
+            "slug": (slug or "").strip()[:80],
             "provider_key": resolved_key,
             "credential_id": credential.id,
         }
@@ -1145,6 +1160,7 @@ async def ai_profile_wizard_confirm(
             db,
             provider_key=wizard["provider_key"],
             name=wizard["name"],
+            slug=wizard.get("slug", ""),
             model_id=model_id,
             credential_id=wizard["credential_id"],
             use_case=use_case,

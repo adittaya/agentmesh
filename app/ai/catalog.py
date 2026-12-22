@@ -1220,18 +1220,29 @@ async def get_profile_by_slug(db: AsyncSession, slug: str) -> AIModelProfile | N
 
 
 async def _unique_profile_slug(db: AsyncSession, desired: str) -> str:
+    """Derive a URL-safe, unique profile slug from a display name.
+
+    The slug is lowercased with non-alphanumerics collapsed to hyphens
+    ("Main Gemini Pro" → "main-gemini-pro"). When the name is already taken —
+    which is exactly what happens when a profile is duplicated — the next free
+    number is used (``main-gemini-2``, ``-3``, …) so the id stays readable and
+    predictable instead of falling back to a random hash.
+    """
+
     base = normalize_profile_slug(desired) or "profile"
     if await get_profile_by_slug(db, base) is None:
         return base
-    digest = hashlib.sha256(f"{base}{utcnow().isoformat()}{new_uuid()}".encode()).hexdigest()[:6]
-    hashed = f"{base}-{digest}"[:80]
-    if await get_profile_by_slug(db, hashed) is None:
-        return hashed
-    for counter in range(2, 200):
+    for counter in range(2, 1000):
         candidate = f"{base}-{counter}"[:80]
         if await get_profile_by_slug(db, candidate) is None:
             return candidate
     raise ValueError("Could not generate a unique profile id.")
+
+
+async def suggest_profile_slug(db: AsyncSession, desired: str) -> str:
+    """The slug that *would* be used for *desired* (for live form previews)."""
+
+    return await _unique_profile_slug(db, desired)
 
 
 async def create_profile(

@@ -2883,3 +2883,64 @@ def test_add_and_scan_creates_key_and_scans(
     creds, models = client.portal.call(_state)
     assert creds == 1
     assert models == 1
+
+
+# ── Profile slug intelligence (numbered clashes, no random hashes) ──────────
+
+
+def test_profile_slug_collision_gets_a_number_not_a_hash(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "slug-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "slug-model", ["text.chat"]))
+
+    async def _create_two() -> list[str]:
+        async with AsyncSessionLocal() as db:
+            first = await catalog.create_profile(db, provider_key="openrouter", name="Main Gemini", model_id=model_id)
+            # Same display name again (the "I copied it" case).
+            second = await catalog.create_profile(db, provider_key="openrouter", name="Main Gemini", model_id=model_id)
+            return [first.slug, second.slug]
+
+    slugs = client.portal.call(_create_two)
+    assert slugs[0] == "main-gemini"
+    # The clash resolves to the next free number — readable, not a hash.
+    assert slugs[1] == "main-gemini-2"
+    assert "-" in slugs[1] and not any(ch.isalpha() for ch in slugs[1].rsplit("-", 1)[1])
+
+
+def test_profile_explicit_slug_is_respected(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "slug-key-2"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "slug-model-2", ["text.chat"]))
+
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(
+                db, provider_key="openrouter", name="Whatever", model_id=model_id, slug="My Custom Id 0102"
+            )
+            return row.slug
+
+    # An administrator-chosen id is slugified and kept.
+    assert client.portal.call(_create) == "my-custom-id-0102"
+
+
+def test_suggest_slug_endpoint(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "slug-key-3"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "slug-model-3", ["text.chat"]))
+
+    async def _existing() -> None:
+        async with AsyncSessionLocal() as db:
+            await catalog.create_profile(db, provider_key="openrouter", name="Taken Name", model_id=model_id)
+
+    client.portal.call(_existing)
+    # Free name → plain slug.
+    assert client.get("/ai/profiles/suggest-slug", params={"name": "Fresh Name"}).json()["slug"] == "fresh-name"
+    # Taken name → next free number.
+    assert client.get("/ai/profiles/suggest-slug", params={"name": "Taken Name"}).json()["slug"] == "taken-name-2"
+
+
+def test_manual_and_duplicate_forms_render_slug_fields(client: TestClient) -> None:
+    _signin(client)
+    listing = client.get("/ai/profiles")
+    assert listing.status_code == 200
+    assert 'name="slug"' in listing.text  # manual-create optional id

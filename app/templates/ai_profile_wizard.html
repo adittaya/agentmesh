@@ -30,12 +30,18 @@
     <form method="post" action="/ai/profiles/new" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Main Gemini"></div>
+        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Main Gemini" data-ai-wz-name><span class="hint" data-ai-wz-slug-preview>Profile id is generated from this name.</span></div>
         <div class="field"><label for="ai-wz-provider">Provider</label><select class="input" id="ai-wz-provider" name="provider_key" data-ai-wz-provider required>
           {% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}
           <option value="__custom__">Custom provider…</option>
         </select></div>
       </div>
+      <details class="disclosure">
+        <summary>Customize profile id <span class="hint">(optional)</span></summary>
+        <div class="disclosure-body">
+          <div class="field"><label for="ai-wz-slug">Profile id</label><input class="input" id="ai-wz-slug" name="slug" maxlength="80" placeholder="auto-generated from the name" data-ai-wz-slug><span class="hint">Leave blank to derive it from the name. A number is added automatically if the name is already taken.</span></div>
+        </div>
+      </details>
       <div data-ai-wz-custom hidden>
         <div class="form-grid two">
           <div class="field"><label for="ai-wz-cname">Provider display name</label><input class="input" id="ai-wz-cname" name="custom_provider_name" placeholder="My gateway"><span class="hint" data-ai-wz-cid-preview>The provider id is generated from this name.</span></div>
@@ -191,6 +197,32 @@
     }, 350);
   }
   if (wzCBase) { wzCBase.addEventListener('input', wzInfer); wzCBase.addEventListener('blur', wzInfer); }
+
+  // Step 1: live preview of the profile id the name will produce (clash-aware,
+  // so a duplicate name shows "main-gemini-2" rather than surprising later).
+  var wzName = document.querySelector('[data-ai-wz-name]');
+  var wzSlugPreview = document.querySelector('[data-ai-wz-slug-preview]');
+  var wzSlugInput = document.querySelector('[data-ai-wz-slug]');
+  var wzSlugTimer = null;
+  function wzPreviewSlug() {
+    if (!wzSlugPreview) return;
+    var value = wzName ? wzName.value.trim() : '';
+    if (!value) { wzSlugPreview.textContent = 'Profile id is generated from this name.'; return; }
+    if (wzSlugTimer) clearTimeout(wzSlugTimer);
+    wzSlugTimer = setTimeout(function () {
+      fetch('/ai/profiles/suggest-slug?name=' + encodeURIComponent(value))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.slug) {
+            wzSlugPreview.textContent = 'Profile id will be: ' + data.slug;
+            if (wzSlugInput && !wzSlugInput.value) wzSlugInput.placeholder = data.slug;
+          }
+        })
+        .catch(function () { /* best-effort */ });
+    }, 350);
+  }
+  if (wzName) wzName.addEventListener('input', wzPreviewSlug);
+  wzPreviewSlug();
 
   // Step 2: picking a model reveals its detected configuration.
   var modelIdInput = document.getElementById('ai-wz-model-id');
