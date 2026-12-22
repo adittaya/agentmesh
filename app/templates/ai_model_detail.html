@@ -25,6 +25,23 @@
   </div>
 </header>
 
+<section class="card ai-model-connection" aria-labelledby="ai-model-connection-title">
+  <div class="card-head"><div><h2 id="ai-model-connection-title">Connection</h2><p class="hint">How external applications reach this model through the AgentMesh gateway.</p></div></div>
+  <div class="card-body stack">
+    <div class="form-grid two">
+      <div class="field">
+        <span class="label-hint">Platform API base URL</span>
+        <div class="copy-field"><code class="mono">{{ mcp_base }}/v1</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1" data-copy-label="Base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div>
+      </div>
+      <div class="field">
+        <span class="label-hint">Model ID</span>
+        <div class="copy-field"><code class="mono">{{ model.model_id }}</code><button type="button" class="btn btn-sm" data-copy="{{ model.model_id }}" data-copy-label="Model ID copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div>
+      </div>
+    </div>
+    <p class="info-state">{{ icon('info') }} Upstream provider <strong>{{ model.provider_key }}</strong>. An OpenAI-compatible client points at the base URL above, authenticates with your AgentMesh credential and requests this model ID; the gateway routes each request to the best available upstream account within its quota.</p>
+  </div>
+</section>
+
 <nav class="ai-detail-tabs" role="tablist" aria-label="Model sections">
   {% for tab, label in [('overview','Overview'),('capabilities','Capabilities'),('variants','Variants'),('parameters','Parameters'),('endpoints','Endpoints'),('pricing','Pricing'),('metadata','Metadata'),('evidence','Evidence')] %}
   <button type="button" role="tab" class="ai-detail-tab{% if loop.first %} is-active{% endif %}" data-ai-detail-tab="{{ tab }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ label }}</button>

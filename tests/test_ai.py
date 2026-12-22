@@ -3408,3 +3408,33 @@ def test_quota_route_rejects_foreign_model(client: TestClient) -> None:
             return await limits.get_quota(db, key, other_model) is None
 
     assert client.portal.call(_no_quota) is True
+
+
+def test_provider_detail_shows_quota_monitoring(client: TestClient) -> None:
+    _signin(client)
+    key = client.portal.call(lambda: _add_key("openrouter", "monitor-key", "Account A"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "monitor-model", ["text.chat"]))
+
+    async def _quota() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(
+                db, provider_key="openrouter", credential_id=key, model_id=model_id, rpm_limit=15, rpd_limit=1500
+            )
+
+    client.portal.call(_quota)
+    page = client.get("/ai/providers/openrouter")
+    assert page.status_code == 200
+    assert "Account quota monitoring" in page.text
+    assert "monitor-model" in page.text
+    assert "Account A" in page.text
+
+
+def test_model_detail_shows_connection_card(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "conn-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "conn-model", ["text.chat"]))
+    page = client.get(f"/ai/models/{model_id}")
+    assert page.status_code == 200
+    assert "Platform API base URL" in page.text
+    assert "conn-model" in page.text
+    assert 'data-copy=' in page.text  # copy buttons present

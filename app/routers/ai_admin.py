@@ -114,6 +114,39 @@ async def _page(
     aliases = await catalog.list_aliases(db)
     profiles = await catalog.list_profiles(db)
 
+    # Per-(account, model) quota monitoring rows, joined with model + account
+    # names for the provider overview. Status reflects the configured quota,
+    # independent of the provider's own rate-limit state.
+    quota_rows = await limits.list_quotas(db)
+    _model_by_id = {m["id"]: m for m in models}
+    _cred_by_id = {c["id"]: c for c in credentials}
+    quota_monitoring: list[dict[str, Any]] = []
+    for q in quota_rows:
+        _model = _model_by_id.get(q["model_id"], {})
+        _cred = _cred_by_id.get(q["credential_id"], {})
+        if not q["enabled"]:
+            status = "disabled"
+        elif q["rpm_remaining"] is not None and q["rpm_remaining"] <= 0:
+            status = "rpm_exhausted"
+        elif q["rpd_remaining"] is not None and q["rpd_remaining"] <= 0:
+            status = "rpd_exhausted"
+        else:
+            status = "available"
+        quota_monitoring.append(
+            {
+                "credential_id": q["credential_id"],
+                "credential_label": _cred.get("label", q["credential_id"]),
+                "provider_key": q["provider_key"],
+                "model_id": q["model_id"],
+                "model_name": _model.get("name", q["model_id"]),
+                "rpm_usage": q["rpm_usage"],
+                "rpm_limit": q["rpm_limit"],
+                "rpd_usage": q["rpd_usage"],
+                "rpd_limit": q["rpd_limit"],
+                "status": status,
+            }
+        )
+
     def _counts(key: str) -> tuple[int, int]:
         cred_count = sum(
             1 for cred in credentials if cred["provider_key"] == key and cred["enabled"]
@@ -166,6 +199,7 @@ async def _page(
         models=models,
         aliases=aliases,
         profiles=profiles,
+        quota_monitoring=quota_monitoring,
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
         capability_categories=CAPABILITY_CATEGORIES,

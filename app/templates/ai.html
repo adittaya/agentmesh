@@ -492,6 +492,35 @@
   </div>
 </section>
 
+<section class="card" aria-labelledby="ai-provider-detail-quota-title">
+  <div class="card-head"><div><h2 id="ai-provider-detail-quota-title">Account quota monitoring</h2><p class="hint">Live RPM/RPD usage per account and model. One account hitting its limit never affects the others.</p></div></div>
+  <div class="card-body">
+    {% set provider_quotas = quota_monitoring|selectattr('provider_key', 'equalto', provider.key)|list %}
+    {% if provider_quotas %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Per-account model quota usage for this provider</caption>
+        <thead><tr><th scope="col">Account</th><th scope="col">Model</th><th scope="col">RPM usage</th><th scope="col">RPD usage</th><th scope="col">Status</th><th scope="col"></th></tr></thead>
+        <tbody>
+          {% for row in provider_quotas %}
+          <tr>
+            <td data-label="Account"><a href="/ai/credentials/{{ row.credential_id }}">{{ row.credential_label }}</a></td>
+            <td data-label="Model"><span class="mono">{{ row.model_name }}</span></td>
+            <td data-label="RPM usage"><span class="badge">{{ row.rpm_usage }}/{{ row.rpm_limit if row.rpm_limit else '∞' }}</span></td>
+            <td data-label="RPD usage"><span class="badge">{{ row.rpd_usage }}/{{ row.rpd_limit if row.rpd_limit else '∞' }}</span></td>
+            <td data-label="Status"><span class="badge badge-{{ 'active' if row.status == 'available' else 'expired' }}">{{ row.status|replace('_', ' ') }}</span></td>
+            <td data-label="Actions"><a class="btn btn-sm" href="/ai/credentials/{{ row.credential_id }}">Manage</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">{{ icon('sliders', 'icon') }}<strong>No quotas configured yet</strong><p>Open an account above and set per-model RPM/RPD limits to monitor them here.</p></div>
+    {% endif %}
+  </div>
+</section>
+
 <section class="card" aria-labelledby="ai-provider-detail-models-title">
   <div class="card-head"><div><h2 id="ai-provider-detail-models-title">Discovered models</h2><p class="hint">Models captured from this provider. Activate the ones you want, then build profiles from them.</p></div><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Full catalog</a></div>
   <div class="list">
