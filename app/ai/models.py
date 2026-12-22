@@ -202,6 +202,64 @@ class AIModel(Base):
     )
 
 
+class AICredentialModelQuota(Base):
+    """Per-(API key, model) RPM/RPD limits and live usage windows.
+
+    This is the quota architecture's centre of gravity. A quota belongs to the
+    **credential + model** pair — not the key alone, not the profile, not the
+    model catalog. The API key is just the credential used to reach the
+    provider; the provider may impose different limits per model, and the same
+    model under a different account (key) has entirely different limits.
+
+    Rows are opt-in: a (credential, model) pair with no row — or a NULL limit —
+    is unlimited on that dimension, so the platform never imposes quotas the
+    administrator did not configure. Usage counters are shared globally for a
+    (credential, model) pair across every profile that references it, which is
+    why duplicating a profile can never multiply the available provider quota.
+
+    Windows: RPM uses a fixed 60-second window anchored at ``rpm_window_start``;
+    RPD uses a UTC calendar-day window anchored at ``rpd_window_start`` (it
+    resets at midnight UTC, matching the daily handling in ``quota.py``).
+    """
+
+    __tablename__ = "ai_credential_model_quotas"
+    __table_args__ = (
+        UniqueConstraint("credential_id", "model_id", name="uq_ai_credential_model_quota"),
+        Index("ix_ai_quota_provider", "project_id", "provider_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    # Denormalized from the credential for efficient provider-scoped queries.
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    credential_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("ai_provider_credentials.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    model_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # NULL = unlimited on that dimension.
+    rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Live usage within the current windows.
+    rpm_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rpd_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    rpm_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rpd_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class AIDiscoveryRun(Base):
     """One scanner run against one provider: status, counts, stage report.
 

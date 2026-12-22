@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog, quota
+from app.ai import catalog, limits, quota
 from app.ai.adapters import ProviderCallError, ProviderResponse, call_provider
 from app.ai.capabilities import normalize_capabilities, required_for_operation
 from app.ai.discovery import DiscoveryError, discover_models
@@ -620,6 +620,14 @@ async def execute(
 
     attempts: list[dict[str, Any]] = []
     first_provider = candidates[0].provider_key
+    # (credential_id, model_id) pairs whose RPM/RPD quota has already been
+    # reserved during this logical request. A pair is reserved at most once, so
+    # internal retries never double-count against the configured quota.
+    reserved_pairs: set[tuple[str, str]] = set()
+    # Set when at least one key was skipped because its configured RPM/RPD
+    # quota for the requested model was exhausted, so the final failure can
+    # report a rate-limit outcome instead of a generic "nothing attempted".
+    quota_blocked = False
 
     async def _record(
         candidate: Any,
@@ -696,6 +704,22 @@ async def execute(
                     # attempt, so move to the next candidate without recording.
                     break
             tried_keys.add(credential.id)
+
+            # (credential, model) quota gate. Reserve one unit of this key's
+            # RPM/RPD budget for the requested model before spending a provider
+            # call. A key that is exhausted (or disabled) for *this model* is
+            # skipped in favour of another key of the same provider — it may
+            # still have quota for a different model. Retries on an already
+            # reserved pair do not consume quota twice.
+            pair_key = (credential.id, candidate.model_id)
+            if pair_key not in reserved_pairs:
+                reserved, _reason = await limits.reserve_quota(
+                    db, credential.id, candidate.model_id
+                )
+                if not reserved:
+                    quota_blocked = True
+                    continue
+                reserved_pairs.add(pair_key)
 
             response: ProviderResponse | None = None
             started = time.monotonic()
@@ -788,6 +812,13 @@ async def execute(
             # Otherwise rotate: the loop selects a different key next round.
 
     last = attempts[-1] if attempts else {"error": "No candidate was attempted."}
+    if not attempts and quota_blocked:
+        # Every key was skipped because its configured RPM/RPD quota for this
+        # model is exhausted — a rate-limit outcome, not a provider failure.
+        raise RoutingError(
+            "Every API key for this model has reached its configured RPM or RPD limit.",
+            "quota_exhausted",
+        )
     raise RoutingError(
         f"All model attempts failed: {last.get('error')}",
         str(last.get("code") or "model_unavailable"),

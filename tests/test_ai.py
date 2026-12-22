@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai import catalog, quota, scanner
+from app.ai import catalog, limits, quota, scanner
 from app.ai.adapters import ProviderCallError, ProviderResponse
 from app.ai.capabilities import CAPABILITIES, classify_capabilities
 from app.ai.discovery import (
@@ -3034,3 +3034,284 @@ def test_complete_profile_setup_binds_provider_and_model(client: TestClient) -> 
             return ""
 
     assert "already configured" in client.portal.call(_recomplete)
+
+
+# ── (credential, model) quota engine — Phase 1 foundation ───────────────────
+
+
+def _quota_key_model(client: TestClient, provider: str = "openrouter", tag: str = "q") -> tuple[str, str]:
+    key = client.portal.call(lambda: _add_key(provider, f"{tag}-key", f"{tag} key"))
+    model = client.portal.call(lambda: _add_model(provider, f"{tag}-model", ["text.chat"]))
+    return key, model
+
+
+def test_quota_is_unlimited_without_configuration(client: TestClient) -> None:
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _reserve_fifty() -> bool:
+        async with AsyncSessionLocal() as db:
+            for _ in range(50):
+                ok, _reason = await limits.reserve_quota(db, key, model)
+                if not ok:
+                    return False
+            return True
+
+    # No quota row at all => unlimited, and nothing is consumed.
+    assert client.portal.call(_reserve_fifty) is True
+
+    async def _no_row() -> bool:
+        async with AsyncSessionLocal() as db:
+            return await limits.get_quota(db, key, model) is None
+
+    assert client.portal.call(_no_row) is True
+
+
+def test_quota_rpm_exhaustion_and_window_reset(client: TestClient) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _exhaust() -> list[Any]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=2)
+            first = await limits.reserve_quota(db, key, model)
+            second = await limits.reserve_quota(db, key, model)
+            third = await limits.reserve_quota(db, key, model)
+            return [first[0], second[0], third[0], third[1]]
+
+    assert client.portal.call(_exhaust) == [True, True, False, "rpm"]
+
+    # Once the 60-second window has passed, the counter resets and it works again.
+    async def _after_window() -> tuple[bool, str]:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, key, model)
+            row.rpm_window_start = datetime.now(timezone.utc) - timedelta(seconds=120)
+            await db.commit()
+            return await limits.reserve_quota(db, key, model)
+
+    assert client.portal.call(_after_window) == (True, "")
+
+
+def test_quota_rpd_exhaustion(client: TestClient) -> None:
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _exhaust() -> list[Any]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpd_limit=1)
+            first = await limits.reserve_quota(db, key, model)
+            second = await limits.reserve_quota(db, key, model)
+            return [first[0], second[0], second[1]]
+
+    assert client.portal.call(_exhaust) == [True, False, "rpd"]
+
+
+def test_quota_one_model_exhausted_does_not_block_another(client: TestClient) -> None:
+    _signin(client)
+    key = client.portal.call(lambda: _add_key("openrouter", "multi-model-key"))
+    model_a = client.portal.call(lambda: _add_model("openrouter", "multi-a", ["text.chat"]))
+    model_b = client.portal.call(lambda: _add_model("openrouter", "multi-b", ["text.chat"]))
+
+    async def _check() -> tuple[bool, bool]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model_a, rpm_limit=1)
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model_b, rpm_limit=5)
+            await limits.reserve_quota(db, key, model_a)  # exhaust model A
+            blocked_a, _ = await limits.reserve_quota(db, key, model_a)
+            ok_b, _ = await limits.reserve_quota(db, key, model_b)  # model B unaffected
+            return (not blocked_a, ok_b)
+
+    assert client.portal.call(_check) == (True, True)
+
+
+def test_quota_disabled_blocks_reservation(client: TestClient) -> None:
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _check() -> tuple[bool, str]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=100, enabled=False)
+            return await limits.reserve_quota(db, key, model)
+
+    assert client.portal.call(_check) == (False, "disabled")
+
+
+def test_editing_limits_preserves_live_usage(client: TestClient) -> None:
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _check() -> tuple[int, bool]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=2)
+            await limits.reserve_quota(db, key, model)  # 1/2
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=5)
+            row = await limits.get_quota(db, key, model)
+            usage_after_edit = row.rpm_usage  # raising the limit must not reset usage
+            ok, _ = await limits.reserve_quota(db, key, model)  # 2/5 now allowed
+            return usage_after_edit, ok
+
+    usage_after_edit, ok = client.portal.call(_check)
+    assert usage_after_edit == 1  # the existing count survived the limit edit
+    assert ok  # and the new headroom is immediately usable
+
+
+def test_quota_view_reports_usage_remaining_and_reset(client: TestClient) -> None:
+    _signin(client)
+    key, model = _quota_key_model(client)
+
+    async def _view() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=10, rpd_limit=100)
+            await limits.reserve_quota(db, key, model)
+            row = await limits.get_quota(db, key, model)
+            return limits.quota_view(row)
+
+    view = client.portal.call(_view)
+    assert view["rpm_usage"] == 1
+    assert view["rpm_remaining"] == 9
+    assert view["rpd_remaining"] == 99
+    assert view["rpm_reset_at"] is not None
+
+
+# ── Quota-aware routing (integration) ───────────────────────────────────────
+
+
+def test_exhausted_account_falls_back_to_another(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key_a = client.portal.call(lambda: _add_key("gemini", "acct-a-key", "Account A", 100))
+    key_b = client.portal.call(lambda: _add_key("gemini", "acct-b-key", "Account B", 50))
+    model = client.portal.call(lambda: _add_model("gemini", "gemini-1", ["text.chat"]))
+
+    async def _profile() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(db, provider_key="gemini", name="Gemini", model_id=model, credential_id=key_a)
+            return row.id
+
+    profile_id = client.portal.call(_profile)
+    instance_id = client.portal.call(lambda: _create_instance("Gem", "gem-inst", "provider", provider="gemini"))
+
+    async def _attach() -> None:
+        async with AsyncSessionLocal() as db:
+            await catalog.attach_profile(db, instance_id, profile_id)
+
+    client.portal.call(_attach)
+
+    # Account A is at its RPM limit for this model; Account B has headroom.
+    async def _quotas() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="gemini", credential_id=key_a, model_id=model, rpm_limit=1)
+            await limits.reserve_quota(db, key_a, model)  # A now 1/1 — exhausted
+            await limits.set_quota(db, provider_key="gemini", credential_id=key_b, model_id=model, rpm_limit=10)
+
+    client.portal.call(_quotas)
+
+    captured: list[str] = []
+
+    async def _capture(spec, api_key, model_, operation, payload=None, **kwargs):
+        captured.append(api_key)
+        return ProviderResponse(provider_key=spec.key, model_id=model_, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "hi"}))
+    assert result.response.text == "ok"
+    # The pinned Account A was skipped (exhausted); Account B served the request.
+    assert captured == ["acct-b-key"]
+
+
+def test_all_accounts_exhausted_returns_quota_error(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key_a = client.portal.call(lambda: _add_key("gemini", "all-a-key", "A"))
+    key_b = client.portal.call(lambda: _add_key("gemini", "all-b-key", "B"))
+    model = client.portal.call(lambda: _add_model("gemini", "gemini-all", ["text.chat"]))
+    instance_id = client.portal.call(lambda: _create_instance("GemAll", "gem-all-inst", "provider", provider="gemini"))
+    client.portal.call(lambda: _assign(instance_id, model))
+
+    async def _exhaust_all() -> None:
+        async with AsyncSessionLocal() as db:
+            for kid in (key_a, key_b):
+                await limits.set_quota(db, provider_key="gemini", credential_id=kid, model_id=model, rpm_limit=1)
+                await limits.reserve_quota(db, kid, model)
+
+    client.portal.call(_exhaust_all)
+
+    async def _capture(spec, api_key, model_, operation, payload=None, **kwargs):
+        return ProviderResponse(provider_key=spec.key, model_id=model_, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+    with pytest.raises(RoutingError) as excinfo:
+        client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "hi"}))
+    assert excinfo.value.code == "quota_exhausted"
+
+
+def test_retries_do_not_double_count_quota(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key = client.portal.call(lambda: _add_key("openrouter", "retry-key"))
+    model = client.portal.call(lambda: _add_model("openrouter", "retry-model", ["text.chat"]))
+    instance_id = client.portal.call(lambda: _create_instance("Retry", "retry-inst", "provider", provider="openrouter"))
+    client.portal.call(lambda: _assign(instance_id, model))
+
+    async def _quota() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=10)
+
+    client.portal.call(_quota)
+
+    calls = {"n": 0}
+
+    async def _flaky(spec, api_key, model_, operation, payload=None, **kwargs):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ProviderCallError("overloaded", code="overload", status_code=503, retryable=True)
+        return ProviderResponse(provider_key=spec.key, model_id=model_, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _flaky)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "hi"}))
+    assert result.response.text == "ok"
+    assert calls["n"] == 3  # two transient failures then a success
+
+    async def _usage() -> int:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, key, model)
+            return row.rpm_usage if row else -1
+
+    # One logical request reserved quota exactly once despite three provider calls.
+    assert client.portal.call(_usage) == 1
+
+
+def test_provider_429_does_not_touch_configured_quota(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    key = client.portal.call(lambda: _add_key("openrouter", "429-key"))
+    model = client.portal.call(lambda: _add_model("openrouter", "429-model", ["text.chat"]))
+    instance_id = client.portal.call(lambda: _create_instance("K429", "k429-inst", "provider", provider="openrouter"))
+    client.portal.call(lambda: _assign(instance_id, model))
+
+    async def _quota() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(db, provider_key="openrouter", credential_id=key, model_id=model, rpm_limit=100)
+
+    client.portal.call(_quota)
+
+    async def _always_429(spec, api_key, model_, operation, payload=None, **kwargs):
+        raise ProviderCallError("Rate limit exceeded", code="rate_limit", status_code=429, retryable=True)
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _always_429)
+    with pytest.raises(RoutingError):
+        client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "hi"}))
+
+    async def _after() -> tuple[int | None, str]:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, key, model)
+            cred = await catalog.get_credential(db, key)
+            return (row.rpm_limit if row else None, cred.status if cred else "")
+
+    rpm_limit, cred_status = client.portal.call(_after)
+    # The user-configured limit is untouched; the provider 429 is tracked as a
+    # separate, provider-side credential state.
+    assert rpm_limit == 100
+    assert cred_status == "rate_limited"

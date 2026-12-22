@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import delete, select  # noqa: E402
 
 from app.ai.models import (  # noqa: E402
+    AICredentialModelQuota,
     AICustomProvider,
     AIErrorLog,
     AIModel,
@@ -153,6 +154,7 @@ async def _truncate() -> None:
     async with AsyncSessionLocal() as db:
         # AI tables first: implementation/assignment/profile children before
         # the parents they reference.
+        await db.execute(delete(AICredentialModelQuota))
         await db.execute(delete(MCPInstanceProfile))
         await db.execute(delete(UniversalAliasImplementation))
         await db.execute(delete(MCPInstanceModel))
