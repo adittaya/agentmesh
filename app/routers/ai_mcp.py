@@ -26,6 +26,30 @@ router = APIRouter(tags=["AI MCP"], include_in_schema=False)
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
+@router.get("/__ai_quota_diag", include_in_schema=False)
+async def ai_quota_diag(db: DbDep) -> dict[str, Any]:
+    """TEMPORARY: confirm the quota table exists. Removed after checking."""
+    from sqlalchemy import text
+
+    tables = (
+        await db.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_name = 'ai_credential_model_quotas'"
+            )
+        )
+    ).scalars().all()
+    columns = (
+        await db.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'ai_credential_model_quotas' ORDER BY column_name"
+            )
+        )
+    ).scalars().all()
+    return {"quota_table": list(tables), "quota_columns": list(columns)}
+
+
 @router.get("/AI/{slug}/MCP")
 async def ai_instance_info(slug: str, db: DbDep) -> dict[str, Any]:
     instance = await catalog.get_instance_by_slug(db, slug)
