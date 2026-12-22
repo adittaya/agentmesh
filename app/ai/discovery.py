@@ -64,6 +64,10 @@ def auth_headers(spec: ProviderSpec, api_key: str) -> dict[str, str]:
 
 
 def _model_list(payload: Any) -> list[dict[str, Any]]:
+    # Together's /v1/models returns a bare top-level JSON array (verified
+    # against its API reference / OpenAPI), so a list payload is a valid list.
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
     if not isinstance(payload, dict):
         return []
     # OpenAI/Anthropic/OpenRouter/Groq/DeepSeek/Together/Fireworks/Mistral use
@@ -133,6 +137,28 @@ def _pricing(raw: dict[str, Any]) -> tuple[float | None, float | None]:
         _price_per_million(pricing.get("prompt")),
         _price_per_million(pricing.get("completion")),
     )
+
+
+def _xai_pricing(raw: dict[str, Any]) -> tuple[float | None, float | None]:
+    """xAI prices are integers in USD *cents per 100M tokens* (verified against
+    the API reference) — e.g. 12500 = $125/100M = $1.25/M. Converting them like
+    OpenRouter's per-token floats would be off by orders of magnitude."""
+
+    def per_million(value: Any) -> float | None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return round(float(value) / 10_000, 6)
+        return None
+
+    return (
+        per_million(raw.get("prompt_text_token_price")),
+        per_million(raw.get("completion_text_token_price")),
+    )
+
+
+def _model_pricing(provider_key: str, raw: dict[str, Any]) -> tuple[float | None, float | None]:
+    if normalized_provider_key(provider_key) == "xai":
+        return _xai_pricing(raw)
+    return _pricing(raw)
 
 
 def _display_name(raw: dict[str, Any], model_id: str) -> str:
@@ -307,6 +333,40 @@ def extract_reasoning(raw: dict[str, Any]) -> dict[str, Any]:
         config.setdefault("supported", True)
         config.setdefault("mode", "budget")
         config.setdefault("param_names", {})["budget"] = "thinkingConfig.thinkingBudget"
+
+    # DeepSeek declares reasoning tiers at the top level:
+    # {"effort": {"supported_levels": [...], "default_level": "..."}} whose
+    # values are accepted by the request-time reasoning_effort parameter.
+    deepseek_effort = raw.get("effort")
+    if isinstance(deepseek_effort, dict):
+        levels = [
+            str(item)
+            for item in (deepseek_effort.get("supported_levels") or [])
+            if isinstance(item, (str, int))
+        ]
+        if levels:
+            config.setdefault("mode", "effort")
+            config.setdefault("efforts", levels)
+        if deepseek_effort.get("default_level") is not None:
+            config.setdefault("default_effort", str(deepseek_effort["default_level"]))
+        config.setdefault("param_names", {})["effort"] = "reasoning_effort"
+
+    # xAI declares reasoning tiers under capabilities.reasoning_effort:
+    # {"capabilities": {"reasoning_effort": [...], "default_reasoning_effort": "..."}}.
+    xai_caps = raw.get("capabilities")
+    if isinstance(xai_caps, dict):
+        efforts = [
+            str(item)
+            for item in (xai_caps.get("reasoning_effort") or [])
+            if isinstance(item, (str, int))
+        ]
+        if efforts:
+            config.setdefault("mode", "effort")
+            config.setdefault("efforts", efforts)
+        if xai_caps.get("default_reasoning_effort") is not None:
+            config.setdefault("default_effort", str(xai_caps["default_reasoning_effort"]))
+        if efforts:
+            config.setdefault("param_names", {})["effort"] = "reasoning_effort"
 
     if config:
         config.setdefault("supported", True)
@@ -548,7 +608,7 @@ def normalize_discovered_model(
         return None
     # Gemini prefixes ids with "models/". Keep the provider's own id verbatim
     # in the catalog; adapters strip the prefix when building request URLs.
-    input_cost, output_cost = _pricing(raw)
+    input_cost, output_cost = _model_pricing(provider_key, raw)
     input_modalities, output_modalities = extract_modalities(raw)
     family, routing_suffix = extract_family(raw)
     states = build_capability_states(provider_key, raw)
@@ -591,6 +651,10 @@ class DiscoveryAdapter:
     key = "generic"
     #: Envelope keys to try when locating the model list.
     envelopes: tuple[str, ...] = ("data", "models", "result")
+    #: Query parameters sent on every page (e.g. OpenRouter's modality filter).
+    default_params: dict[str, Any] = {}
+    #: The query key this provider uses for its pagination cursor.
+    cursor_param: str = "after_id"
 
     def url(self, spec: ProviderSpec, base_url: str, discovery_url: str) -> str:
         return (discovery_url or f"{(base_url or spec.base_url).rstrip('/')}{spec.models_path}").strip()
@@ -614,7 +678,7 @@ class DiscoveryAdapter:
 
         factory = client_factory or httpx.AsyncClient
         collected: list[dict[str, Any]] = []
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = dict(self.default_params)
         seen_tokens: set[str] = set()
         headers = auth_headers(spec, api_key)
         async with factory(timeout=DISCOVERY_TIMEOUT) as client:
@@ -623,10 +687,10 @@ class DiscoveryAdapter:
                 collected.extend(_model_list_enveloped(payload, self.envelopes))
                 if len(collected) >= MAX_MODELS:
                     break
-                next_params = _next_page_params(payload, params)
+                next_params = _next_page_params(payload, params, self.cursor_param)
                 if next_params is None:
                     break
-                token = str(next_params.get("pageToken") or next_params.get("after_id") or "")
+                token = str(next_params.get("pageToken") or next_params.get(self.cursor_param) or "")
                 if token and token in seen_tokens:
                     break  # provider echoed a token we already used
                 if token:
@@ -641,28 +705,46 @@ class DiscoveryAdapter:
 class OpenAICompatibleAdapter(DiscoveryAdapter):
     """OpenAI-shaped /models: one "data" list, no capability metadata.
 
-    Covers OpenAI, Groq, DeepSeek, Together, Fireworks and custom providers.
-    These endpoints return ids only; capabilities come from registry defaults
-    and administrator overrides — the adapter does not invent the rest.
+    Covers OpenAI, Groq, DeepSeek, Fireworks and custom providers (Together is
+    handled by :class:`TogetherAdapter` because of its array envelope). These
+    endpoints return ids only; capabilities come from registry defaults and
+    administrator overrides — the adapter does not invent the rest.
     """
 
     key = "openai_compatible"
     envelopes = ("data",)
+    # OpenAI paginates with "after" (not Anthropic's "after_id").
+    cursor_param = "after"
 
 
 class OpenRouterAdapter(DiscoveryAdapter):
     """OpenRouter: one rich "data" list with context, modalities, pricing,
-    supported_parameters, endpoints and reasoning metadata (verified live)."""
+    supported_parameters, endpoints and reasoning metadata (verified live).
+
+    The default listing only returns text-output models, so ``output_modalities=all``
+    is appended to also capture embedding, rerank and image/video-output models
+    (verified live: 48 embeddings + 14 rerank models are otherwise hidden).
+    """
 
     key = "openrouter"
     envelopes = ("data",)
+    default_params = {"output_modalities": "all"}
+
+
+class TogetherAdapter(OpenAICompatibleAdapter):
+    """Together AI returns a bare top-level JSON array from /v1/models (verified
+    against its API reference / OpenAPI), not a ``{data:[...]}`` envelope. The
+    base parser already accepts a list payload; this adapter just documents it."""
+
+    key = "together"
 
 
 class XaiAdapter(DiscoveryAdapter):
-    """xAI: ListModelsResponse uses a "result" envelope (verified live)."""
+    """xAI: official OpenAPI shows a "data" envelope; a live "result" envelope
+    has also been observed, so both are accepted (data first)."""
 
     key = "xai"
-    envelopes = ("result", "data")
+    envelopes = ("data", "result")
 
 
 class GeminiAdapter(DiscoveryAdapter):
@@ -757,7 +839,7 @@ ADAPTERS: dict[str, DiscoveryAdapter] = {
     "deepseek": OpenAICompatibleAdapter(),
     "xai": XaiAdapter(),
     "mistral": OpenAICompatibleAdapter(),
-    "together": OpenAICompatibleAdapter(),
+    "together": TogetherAdapter(),
     "fireworks": OpenAICompatibleAdapter(),
 }
 GENERIC_ADAPTER = GenericAdapter()
@@ -770,6 +852,9 @@ def adapter_for(provider_key: str) -> DiscoveryAdapter:
 
 
 def _model_list_enveloped(payload: Any, envelopes: tuple[str, ...]) -> list[dict[str, Any]]:
+    # A bare top-level array is a valid model list (Together AI).
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
     if not isinstance(payload, dict):
         return []
     for key in envelopes:
@@ -779,8 +864,15 @@ def _model_list_enveloped(payload: Any, envelopes: tuple[str, ...]) -> list[dict
     return []
 
 
-def _next_page_params(payload: Any, current: dict[str, Any]) -> dict[str, Any] | None:
-    """Generic pagination follow-up for adapters without bespoke loops."""
+def _next_page_params(
+    payload: Any, current: dict[str, Any], cursor_param: str = "after_id"
+) -> dict[str, Any] | None:
+    """Generic pagination follow-up for adapters without bespoke loops.
+
+    ``cursor_param`` is the query key this provider expects for its cursor
+    (Anthropic uses ``after_id``, OpenAI uses ``after``); sending the wrong key
+    would silently stop pagination at the first page.
+    """
     if not isinstance(payload, dict):
         return None
     token = payload.get("next_page_token") or payload.get("nextPageToken") or payload.get("pageToken")
@@ -789,7 +881,7 @@ def _next_page_params(payload: Any, current: dict[str, Any]) -> dict[str, Any] |
     if payload.get("has_more"):
         last_id = payload.get("last_id")
         if last_id:
-            return {**current, "after_id": last_id}
+            return {**current, cursor_param: last_id}
     return None
 
 

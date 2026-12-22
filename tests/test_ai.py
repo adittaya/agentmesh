@@ -2674,3 +2674,120 @@ def test_model_detail_page_renders(client: TestClient) -> None:
     # The four-state capability panel and evidence are present.
     assert "Capability detection" in page.text
     assert "Raw provider metadata" in page.text
+
+
+# ── Research-driven discovery fixes (docs/ai_provider_research.md) ──────────
+
+
+def test_together_top_level_array_envelope() -> None:
+    """Together returns a bare JSON array — the parser must not drop it."""
+    import asyncio
+
+    from app.ai.discovery import adapter_for, normalize_discovered_model
+    from app.ai.registry import PROVIDERS
+
+    factory, _ = _factory([[{"id": "meta-llama/Llama-3-70b", "type": "chat", "context_length": 8192}]])
+
+    async def _run() -> list[dict[str, Any]]:
+        adapter = adapter_for("together")
+        raw = await adapter.fetch_raw_models(PROVIDERS["together"], "k", client_factory=factory)
+        return [normalize_discovered_model("together", r, adapter=adapter.key) for r in raw if r]
+
+    models = asyncio.run(_run())
+    assert len(models) == 1
+    assert models[0]["provider_model_id"] == "meta-llama/Llama-3-70b"
+    assert models[0]["context_window"] == 8192
+
+
+def test_openrouter_requests_all_output_modalities() -> None:
+    """The bare /models listing hides embeddings/rerank; append output_modalities=all."""
+    from app.ai.discovery import OpenRouterAdapter
+
+    assert OpenRouterAdapter.default_params == {"output_modalities": "all"}
+
+
+def test_openai_cursor_param_is_after() -> None:
+    from app.ai.discovery import OpenAICompatibleAdapter
+
+    # OpenAI paginates with "after", Anthropic with "after_id".
+    assert OpenAICompatibleAdapter.cursor_param == "after"
+
+
+def test_xai_pricing_units_cents_per_100m() -> None:
+    """xAI prices are USD cents per 100M tokens: 12500 → $1.25/M, 25000 → $2.50/M."""
+    from app.ai.discovery import normalize_discovered_model
+
+    raw = {
+        "id": "grok-420-reasoning",
+        "context_length": 256000,
+        "prompt_text_token_price": 12500,
+        "completion_text_token_price": 25000,
+        "capabilities": {"reasoning_effort": ["low", "medium", "high"], "default_reasoning_effort": "high"},
+    }
+    model = normalize_discovered_model("xai", raw)
+    assert model is not None
+    assert model["input_cost_per_million"] == 1.25
+    assert model["output_cost_per_million"] == 2.5
+    # xAI reasoning tiers are discovered as effort config + variants.
+    assert model["reasoning"]["mode"] == "effort"
+    assert model["reasoning"]["efforts"] == ["low", "medium", "high"]
+    assert "text.reasoning" in model["capabilities"]
+
+
+def test_deepseek_effort_levels_and_modalities() -> None:
+    from app.ai.discovery import normalize_discovered_model
+
+    raw = {
+        "id": "deepseek-reasoner",
+        "name": "DeepSeek Reasoner",
+        "context_window": 128000,
+        "max_output_tokens": 64000,
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"],
+        "effort": {"supported_levels": ["low", "medium", "high"], "default_level": "medium"},
+    }
+    model = normalize_discovered_model("deepseek", raw)
+    assert model is not None
+    assert model["context_window"] == 128000
+    assert model["max_output_tokens"] == 64000
+    assert "image" in model["input_modalities"]
+    assert "vision.understanding" in model["capabilities"]
+    assert model["reasoning"]["efforts"] == ["low", "medium", "high"]
+    assert model["reasoning"]["default_effort"] == "medium"
+
+
+def test_mistral_capability_booleans() -> None:
+    """Mistral's real capability keys (completion_chat/embedding/ocr/moderation/...)."""
+    from app.ai.capabilities import build_capability_states
+
+    states = build_capability_states(
+        "mistral",
+        {
+            "id": "mistral-embed",
+            "capabilities": {
+                "completion_chat": False,
+                "embedding": True,
+                "vision": False,
+                "ocr": False,
+                "moderation": False,
+                "function_calling": True,
+            },
+        },
+    )
+    assert states["embedding.text"]["state"] == "supported"
+    assert states["tool_calling.function"]["state"] == "supported"
+    # Explicit false is a genuine unsupported signal (four-state engine).
+    assert states["text.chat"]["state"] == "unsupported"
+    assert states["vision.understanding"]["state"] == "unsupported"
+
+
+def test_mistral_ocr_and_audio_speech_mapping() -> None:
+    from app.ai.capabilities import build_capability_states
+
+    states = build_capability_states(
+        "mistral",
+        {"id": "voxtral", "capabilities": {"ocr": True, "audio_speech": True, "audio_transcription": True}},
+    )
+    assert states["vision.ocr"]["state"] == "supported"
+    assert states["audio.tts"]["state"] == "supported"
+    assert states["audio.transcription"]["state"] == "supported"

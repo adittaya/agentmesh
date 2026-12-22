@@ -362,14 +362,27 @@ _CAPABILITIES_OBJECT_MAP: dict[str, tuple[str, ...]] = {
     "effort": ("text.reasoning",),
     "thinking": ("text.reasoning",),
     "structured_outputs": ("language.structured_output", "tool_calling.structured"),
-    # Mistral model.capabilities object (verified against docs).
-    "chat": ("text.chat",),
-    "completion": ("text.completion",),
+    # Mistral model.capabilities object — plain booleans, all keys always
+    # present (verified against the BaseModelCard schema). The real key names
+    # are completion_chat / completion_fim / embedding / moderation / ocr /
+    # audio_speech / audio_transcription, not "chat"/"completion".
+    "completion_chat": ("text.chat",),
+    "completion_fim": ("text.completion",),
     "function_calling": ("tool_calling.function",),
     "vision": ("vision.understanding", "vision.analysis"),
     "audio": ("audio.understanding",),
+    "audio_speech": ("audio.generation", "audio.tts"),
+    "audio_transcription": ("audio.transcription",),
+    "audio_transcription_realtime": ("audio.transcription", "audio.realtime"),
     "reasoning": ("text.reasoning",),
     "classification": ("retrieval.classification",),
+    "embedding": ("embedding.text",),
+    "moderation": ("retrieval.moderation",),
+    "ocr": ("vision.ocr",),
+    # xAI capabilities.reasoning_effort is a non-empty list of effort levels
+    # (its presence means reasoning is supported); _capability_supported treats
+    # a non-empty list as truthy and an empty list as unsupported.
+    "reasoning_effort": ("text.reasoning",),
 }
 
 
