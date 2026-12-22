@@ -105,9 +105,9 @@
       {{ icon('sparkles') }}
       <span>Colab</span>
     </a>
-    <a href="/integrations" class="{% if current_page in ['integrations', 'connections', 'mcp'] %}active{% endif %}" {% if current_page in ['integrations', 'connections', 'mcp'] %}aria-current="page"{% endif %} aria-label="Integrations — accounts and connections">
-      {{ icon('link') }}
-      <span>Connect</span>
+    <a href="/ai" class="{% if current_page == 'ai' %}active{% endif %}" {% if current_page == 'ai' %}aria-current="page"{% endif %} aria-label="AI — providers, keys, models and universal MCPs">
+      {{ icon('server') }}
+      <span>AI</span>
     </a>
     <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %} aria-label="Files — upload and download artifacts" title="Files">
       {{ icon('file') }}

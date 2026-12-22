@@ -669,7 +669,7 @@ def test_home_bottom_nav_matches_its_five_destinations(client: TestClient) -> No
     tabs, _, sheet = nav.group(0).partition('<details class="more-sheet"')
     assert tabs.count("<a ") == 4
     assert "</details>" in sheet
-    for label in ("Overview", "Colab", "Connect", "Files", "More"):
+    for label in ("Overview", "Colab", "AI", "Files", "More"):
         assert f"<span>{label}</span>" in nav.group(0)
 
     css = (Path(__file__).resolve().parents[1] / "app/static/css/app.css").read_text()
