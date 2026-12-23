@@ -1,0 +1,103 @@
+{% macro official_specs(model) %}
+{% set docs = model.get('documented') or {} %}
+{% if docs %}
+{% set reasoning = docs.get('reasoning') or {} %}
+{% set output_limits = docs.get('output_limits') or {} %}
+{% set pricing = docs.get('pricing') or {} %}
+{% set lifecycle = docs.get('lifecycle') or {} %}
+<div class="stack">
+  <p class="hint">Published in the provider's official documentation. The verbatim API payload stays authoritative if the two disagree; nothing here creates a separate model ID or API key.</p>
+
+  {% if reasoning.get('efforts') %}
+  <div class="panel">
+    <strong>Reasoning efforts — {{ reasoning.get('efforts')|length }} levels, default <span class="mono">{{ reasoning.get('default_effort') }}</span></strong>
+    <div class="ai-cap-chips">
+      {% for level in reasoning.get('levels') or [] %}
+      <span class="badge badge-ai-variant{% if level.name == reasoning.get('default_effort') %} badge-cap-supported{% endif %}" title="{{ level.description }}">{{ level.name }} ({{ level.enum }}){% if level.name == reasoning.get('default_effort') %} · default{% endif %}</span>
+      {% endfor %}
+    </div>
+    <p class="hint">GenerateContent request configuration: <code class="mono">{{ (reasoning.get('native') or {}).get('generateContent') }}</code> · Interactions API: <code class="mono">{{ (reasoning.get('native') or {}).get('interactions') }}</code> · enum: {{ (reasoning.get('native') or {}).get('enum')|join(', ') }}.</p>
+    {% if (reasoning.get('native') or {}).get('deprecated') %}<p class="hint">Deprecated: <code class="mono">{{ reasoning['native']['deprecated'] }}</code>.</p>{% endif %}
+    {% for level in reasoning.get('levels') or [] %}{% if level.description %}<p class="hint"><span class="mono">{{ level.enum }}</span>: {{ level.description }}</p>{% endif %}{% endfor %}
+  </div>
+  {% endif %}
+
+  {% if output_limits %}
+  <div class="panel">
+    <strong>Limits &amp; long decode</strong>
+    <p class="hint">Unified context <strong>{{ '{:,}'.format(output_limits.get('unified_context_window')) if output_limits.get('unified_context_window') else '—' }}</strong> tokens · default synchronous output <strong>{{ '{:,}'.format(output_limits.get('default_synchronous_output')) if output_limits.get('default_synchronous_output') else '—' }}</strong> tokens · long-decode maximum <strong>{{ '{:,}'.format(output_limits.get('long_decode_maximum_output')) if output_limits.get('long_decode_maximum_output') else '—' }}</strong> tokens.</p>
+    {% if output_limits.get('description') %}<p class="hint">{{ output_limits['description'] }}</p>{% endif %}
+  </div>
+  {% endif %}
+
+  {% if docs.get('documented_features') %}
+  <details class="disclosure">
+    <summary>Documented features &amp; explicit support <span class="hint">({{ docs['documented_features']|length }})</span></summary>
+    <div class="disclosure-body">
+      <div class="table-wrap"><table class="data-table">
+        <caption class="sr-only">Official provider-documented features</caption>
+        <thead><tr><th scope="col">Feature</th><th scope="col">Status</th><th scope="col">Documentation</th></tr></thead>
+        <tbody>
+          {% for feature in docs['documented_features'] %}
+          {% set status = feature.get('status', '') %}
+          {% set badge = 'badge-cap-unsupported' if 'not-supported' in status else ('badge-cap-conditional' if 'only' in status or 'preview' in status else 'badge-cap-supported') %}
+          <tr>
+            <td data-label="Feature"><strong>{{ feature.get('name') }}</strong></td>
+            <td data-label="Status"><span class="badge {{ badge }}">{{ status }}</span></td>
+            <td data-label="Documentation"><span class="hint">{{ feature.get('detail') }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </details>
+  {% endif %}
+
+  {% if docs.get('consumption_options') %}
+  <div><span class="label-hint">Consumption options</span><div class="ai-cap-chips">{% for option in docs['consumption_options'] %}<span class="badge">{{ option }}</span>{% endfor %}</div></div>
+  {% endif %}
+
+  {% if pricing %}
+  <details class="disclosure">
+    <summary>Official pricing tiers <span class="hint">(USD per 1M tokens)</span></summary>
+    <div class="disclosure-body stack">
+      <div class="table-wrap"><table class="data-table">
+        <caption class="sr-only">Official pricing tiers</caption>
+        <thead><tr><th scope="col">Tier</th><th scope="col">Input</th><th scope="col">Output (incl. thinking)</th><th scope="col">Context cache read</th></tr></thead>
+        <tbody>
+          {% for tier, rates in pricing.items() if rates is mapping %}
+          <tr>
+            <td data-label="Tier"><strong>{{ tier|capitalize }}</strong></td>
+            <td data-label="Input">{% if rates.get('input') is not none %}${{ rates['input'] }}{% else %}—{% endif %}</td>
+            <td data-label="Output">{% if rates.get('output') is not none %}${{ rates['output'] }}{% else %}—{% endif %}</td>
+            <td data-label="Cache">{% if rates.get('cache') is not none %}${{ rates['cache'] }}{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% for note in pricing.get('notes') or [] %}<p class="hint">{{ note }}</p>{% endfor %}
+      {% if pricing.get('source') %}<p class="hint"><a href="{{ pricing['source'] }}" target="_blank" rel="noopener noreferrer">Pricing documentation</a></p>{% endif %}
+    </div>
+  </details>
+  {% endif %}
+
+  {% if docs.get('guardrails') %}
+  <details class="disclosure">
+    <summary>Request constraints &amp; migration notes <span class="hint">({{ docs['guardrails']|length }})</span></summary>
+    <div class="disclosure-body"><ul class="ai-evidence-list">{% for note in docs['guardrails'] %}<li>{{ note }}</li>{% endfor %}</ul></div>
+  </details>
+  {% endif %}
+
+  {% if lifecycle or docs.get('source_urls') %}
+  <div class="stack">
+    <span class="label-hint">Lifecycle &amp; official sources</span>
+    <p class="hint">{% if lifecycle.get('stable') %}Stable model ID: <code class="mono">{{ lifecycle['stable'] }}</code>{% endif %}{% if lifecycle.get('launch_stage') %} · {{ lifecycle['launch_stage'] }}{% endif %}{% if lifecycle.get('latest_update') %} · latest update: {{ lifecycle['latest_update'] }}{% endif %}</p>
+    <div class="ai-cap-chips">
+      {% if lifecycle.get('model_card') %}<a class="badge" href="{{ lifecycle['model_card'] }}" target="_blank" rel="noopener noreferrer">Model card</a>{% endif %}
+      {% for url in docs.get('source_urls') or [] %}<a class="badge" href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ url.split('/')[-1] }}</a>{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+{% endmacro %}

@@ -43,6 +43,8 @@ def _reported_fields(config: dict[str, Any]) -> tuple[list[str], list[str]]:
         value = config.get(key)
         present = bool(value) if isinstance(value, (list, dict, str)) else value is not None
         (reported if present else unreported).append(label)
+    if config.get("documented"):
+        reported.append("Official documentation")
     return reported, unreported
 
 
@@ -74,6 +76,11 @@ def provider_serving_config(model: dict[str, Any]) -> dict[str, Any]:
         # Verbatim provider payload preserves every declared field — including
         # future provider fields our normalizer does not know about yet.
         "provider_data": dict(model.get("metadata") or {}),
+        # Curated, source-tagged official documentation for details the
+        # provider's /models payload does not expose (reasoning levels and
+        # defaults, native parameter names, explicit unsupported capabilities,
+        # modalities, pricing tiers, consumption options, long decode limits).
+        "documented": dict(model.get("documented") or {}),
         "overrides": {},
     }
     config["reported"], config["unreported"] = _reported_fields(config)

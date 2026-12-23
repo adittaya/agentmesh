@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
+{% from "macros/ai_docs.html" import official_specs %}
 {% block title %}{{ model.name }} · AgentMesh{% endblock %}
 
 {% block breadcrumbs %}
@@ -43,7 +44,9 @@
 </section>
 
 <nav class="ai-detail-tabs" role="tablist" aria-label="Model sections">
-  {% for tab, label in [('overview','Overview'),('capabilities','Capabilities'),('variants','Variants'),('parameters','Parameters'),('endpoints','Endpoints'),('pricing','Pricing'),('metadata','Metadata'),('evidence','Evidence')] %}
+  {% set tabs = [('overview','Overview'),('capabilities','Capabilities'),('variants','Variants'),('parameters','Parameters'),('endpoints','Endpoints'),('pricing','Pricing'),('metadata','Metadata'),('evidence','Evidence')] %}
+  {% if (model.get('documented') or {}).get('source_urls') %}{% set tabs = tabs + [('official','Official docs')] %}{% endif %}
+  {% for tab, label in tabs %}
   <button type="button" role="tab" class="ai-detail-tab{% if loop.first %} is-active{% endif %}" data-ai-detail-tab="{{ tab }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ label }}</button>
   {% endfor %}
 </nav>
@@ -55,7 +58,7 @@
       <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if model.context_window %}{{ '{:,}'.format(model.context_window) }} tokens{% else %}Not reported{% endif %}</strong><p class="hint">Input limit reported by the provider</p></div>
       <div class="ai-profile-summary-item"><span class="label-hint">Max output</span><strong>{% if model.max_output_tokens %}{{ '{:,}'.format(model.max_output_tokens) }} tokens{% else %}Not reported{% endif %}</strong></div>
       <div class="ai-profile-summary-item"><span class="label-hint">Source</span><strong>{{ model.source }}</strong><p class="hint">{{ model.discovered_at or 'manually added' }}</p></div>
-      <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span>{% if model.reasoning.get('supported') %}<strong>{{ model.reasoning.get('mode', 'supported') }}</strong><p class="hint">{% if model.reasoning.get('efforts') %}Efforts: {{ model.reasoning.get('efforts')|join(', ') }}{% elif model.reasoning.get('thinking_types') %}Types: {{ model.reasoning.get('thinking_types')|join(', ') }}{% else %}Configured by the provider{% endif %}</p>{% else %}<strong>None detected</strong>{% endif %}</div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span>{% if model.reasoning.get('supported') %}<strong>{{ model.reasoning.get('mode', 'supported') }}</strong><p class="hint">{% if model.reasoning.get('efforts') %}Efforts: {{ model.reasoning.get('efforts')|join(', ') }}{% if model.reasoning.get('default_effort') %} · default {{ model.reasoning['default_effort'] }}{% endif %}{% elif model.reasoning.get('thinking_types') %}Types: {{ model.reasoning.get('thinking_types')|join(', ') }}{% else %}Configured by the provider{% endif %}</p>{% if (model.reasoning.get('param_names') or {}).get('effort') %}<p class="hint mono">{{ model.reasoning['param_names']['effort'] }}</p>{% endif %}{% else %}<strong>None detected</strong>{% endif %}</div>
     </div>
     <div class="form-grid two">
       <div><span class="label-hint">Input modalities (understands)</span><div class="ai-cap-chips">{% for modality in model.input_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported</span>{% endfor %}</div></div>
@@ -224,6 +227,24 @@
       <div class="ai-profile-summary-item"><span class="label-hint">Input / 1M tokens</span><strong>{% if model.input_cost_per_million is not none %}${{ '%.2f'|format(model.input_cost_per_million) }}{% else %}Not reported{% endif %}</strong></div>
       <div class="ai-profile-summary-item"><span class="label-hint">Output / 1M tokens</span><strong>{% if model.output_cost_per_million is not none %}${{ '%.2f'|format(model.output_cost_per_million) }}{% else %}Not reported{% endif %}</strong></div>
     </div>
+    {% set documented_pricing = (model.get('documented') or {}).get('pricing') or {} %}
+    {% if documented_pricing %}
+    <div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">Official pricing tiers</caption>
+      <thead><tr><th scope="col">Tier</th><th scope="col">Input / 1M</th><th scope="col">Output / 1M (incl. thinking)</th><th scope="col">Cache read / 1M</th></tr></thead>
+      <tbody>
+        {% for tier, rates in documented_pricing.items() if rates is mapping %}
+        <tr>
+          <td data-label="Tier"><strong>{{ tier|capitalize }}</strong></td>
+          <td data-label="Input">{% if rates.get('input') is not none %}${{ rates['input'] }}{% else %}—{% endif %}</td>
+          <td data-label="Output">{% if rates.get('output') is not none %}${{ rates['output'] }}{% else %}—{% endif %}</td>
+          <td data-label="Cache">{% if rates.get('cache') is not none %}${{ rates['cache'] }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% for note in documented_pricing.get('notes') or [] %}<p class="hint">{{ note }}</p>{% endfor %}
+    {% endif %}
   </div>
 </section>
 
@@ -263,6 +284,15 @@
     {% endif %}
   </div>
 </section>
+
+{% if (model.get('documented') or {}).get('source_urls') %}
+<section class="card ai-detail-panel" data-ai-detail-panel="official" role="tabpanel" hidden>
+  <div class="card-head"><div><h2>Official provider documentation</h2><p class="hint">Reasoning efforts, native request configuration, limits, features, consumption options and lifecycle published by {{ model.provider_key }}.</p></div></div>
+  <div class="card-body">
+    {{ official_specs(model) }}
+  </div>
+</section>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}

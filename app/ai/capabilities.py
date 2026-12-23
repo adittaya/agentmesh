@@ -40,6 +40,15 @@ EVIDENCE_SOURCES: tuple[str, ...] = (
 )
 EVIDENCE_CONFIDENCE: tuple[str, ...] = ("high", "medium", "low")
 _CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
+# Source authority: a provider's own API always outranks its documentation,
+# while administrator overrides are applied last and are always final.
+_SOURCE_RANK = {
+    "provider_api": 5,
+    "provider_docs": 4,
+    "model_card": 3,
+    "runtime_test": 3,
+    "inferred": 1,
+}
 
 # ── The dynamic category registry ───────────────────────────────────────────
 
@@ -390,6 +399,7 @@ def build_capability_states(
     provider_key: str,
     metadata: dict[str, Any] | None,
     overrides: dict[str, bool] | None = None,
+    documented: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Return ``{capability_key: {"state": ..., "evidence": [...]}}`` for a model.
 
@@ -398,6 +408,10 @@ def build_capability_states(
     never reported as unsupported. Every state carries evidence records
     (source, method, confidence, observation time) so the catalog can always
     explain *why* something was detected.
+
+    ``documented`` is an optional curated official-documentation spec (see
+    :mod:`app.ai.provider_docs`). It seeds states with ``provider_docs``
+    evidence; live provider API signals always outrank it on conflict.
 
     ``overrides`` maps a capability key to ``True`` (force on) or ``False``
     (force off); administrator overrides are applied last and always win.
@@ -417,15 +431,41 @@ def build_capability_states(
     ) -> None:
         if not is_capability(key):
             return
-        entry = found.setdefault(key, {"state": "unknown", "_rank": (0, 0), "evidence": []})
+        entry = found.setdefault(key, {"state": "unknown", "_rank": (0, 0, 0), "evidence": []})
         entry["evidence"].append(make_evidence(source, method, confidence, notes))
-        # Precedence is (confidence, specificity): a structured provider object
-        # (specificity 2) beats a generic parameter list (1) at equal confidence,
-        # and any high-confidence statement beats a weaker one.
-        precedence = (_CONFIDENCE_RANK[confidence], specificity)
+        # Precedence is (source authority, confidence, specificity): provider
+        # API metadata always outranks documentation, a structured provider
+        # object (specificity 2) beats a generic parameter list (1), and a
+        # high-confidence statement beats a weaker one.
+        precedence = (
+            _SOURCE_RANK.get(source, 1),
+            _CONFIDENCE_RANK[confidence],
+            specificity,
+        )
         if precedence > entry["_rank"]:
             entry["_rank"] = precedence
             entry["state"] = state
+
+    # 0. Official provider documentation (curated, source-tagged). Seeded
+    # first so live provider API declarations always win any disagreement.
+    if isinstance(documented, dict):
+        for cap_key, entry in (documented.get("capability_states") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            state = entry.get("state")
+            if state in CAPABILITY_STATES and state != "unknown":
+                notes = str(entry.get("notes") or "")
+                if entry.get("source_url"):
+                    notes = f"{notes} ({entry['source_url']})" if notes else str(entry["source_url"])
+                mark(
+                    str(cap_key),
+                    state,
+                    "provider_docs",
+                    "official_documentation",
+                    "high",
+                    notes,
+                    specificity=3,
+                )
 
     # 1. Provider protocol defaults from the registry — the weakest signal.
     spec = get_provider(provider_key)

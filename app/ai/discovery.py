@@ -700,10 +700,12 @@ def normalize_discovered_model(
     input_cost, output_cost = _model_pricing(provider_key, raw)
     input_modalities, output_modalities = extract_modalities(raw)
     family, routing_suffix = extract_family(raw)
-    states = build_capability_states(provider_key, raw)
     from app.ai.capabilities import effective_capabilities
+    from app.ai.provider_docs import apply_documented_spec, documented_spec
 
-    return {
+    spec = documented_spec(provider_key, provider_model_id)
+    states = build_capability_states(provider_key, raw, documented=spec)
+    normalized = {
         "provider_key": normalized_provider_key(provider_key),
         "provider_model_id": provider_model_id,
         "display_name": _display_name(raw, provider_model_id),
@@ -724,6 +726,7 @@ def normalize_discovered_model(
         "output_cost_per_million": output_cost,
         "discovery_source": adapter,
     }
+    return apply_documented_spec(normalized, spec)
 
 
 # ── Discovery adapters ──────────────────────────────────────────────────────

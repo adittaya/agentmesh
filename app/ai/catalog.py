@@ -183,9 +183,11 @@ def credential_health_counts(
 
 
 def public_model(record: AIModel) -> dict[str, Any]:
+    from app.ai.provider_docs import enrich_public_model
+
     capabilities = loads(record.capabilities_json, [])
     variants = normalize_variants(loads(record.variants_json, []))
-    return {
+    return enrich_public_model({
         "id": record.id,
         "provider_key": record.provider_key,
         "model_id": record.provider_model_id,
@@ -213,7 +215,7 @@ def public_model(record: AIModel) -> dict[str, Any]:
         "enabled": bool(record.enabled),
         "source": record.source,
         "discovered_at": record.discovered_at.isoformat() if record.discovered_at else None,
-    }
+    })
 
 
 def attach_catalog_variants(models: list[dict[str, Any]]) -> None:
@@ -725,7 +727,9 @@ async def upsert_discovered_models(
                         ],
                     }
         if not states:
-            states = build_capability_states(key, raw, {})
+            from app.ai.provider_docs import documented_spec
+
+            states = build_capability_states(key, raw, {}, documented=documented_spec(key, model_id))
         apply_overrides(states, overrides)
         row.display_name = str(item.get("display_name") or model_id)[:255]
         row.metadata_json = raw_dump
@@ -843,10 +847,13 @@ async def set_model_capabilities(
     row.capability_overrides_json = dumps(clean)
     # Rebuild the four-state map *and* the effective list together so the
     # evidence panel and routing always agree with the override decision.
+    from app.ai.provider_docs import documented_spec
+
     states = build_capability_states(
         row.provider_key,
         loads(row.metadata_json, {}),
         clean,
+        documented=documented_spec(row.provider_key, row.provider_model_id),
     )
     row.capability_states_json = dumps(states)
     row.capabilities_json = dumps(effective_capabilities(states))

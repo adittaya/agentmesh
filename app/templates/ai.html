@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
+{% from "macros/ai_docs.html" import official_specs %}
 {% block title %}AI Infrastructure · AgentMesh{% endblock %}
 
 {% block breadcrumbs %}
@@ -948,6 +949,17 @@
         {% endif %}
         {% if serving.get('variants') %}
         <div><span class="label-hint">Model variants</span><div class="ai-cap-chips">{% for variant in serving['variants'] %}<span class="badge badge-ai-variant">{{ variant.label }}</span>{% endfor %}</div></div>
+        {% endif %}
+        {% set serving_reasoning = serving.get('reasoning') or {} %}
+        {% if serving_reasoning.get('efforts') %}
+        <div><span class="label-hint">Reasoning efforts</span><div class="ai-cap-chips">{% for effort in serving_reasoning['efforts'] %}<span class="badge badge-ai-variant{% if effort == serving_reasoning.get('default_effort') %} badge-cap-supported{% endif %}">{{ effort }}{% if effort == serving_reasoning.get('default_effort') %} · default{% endif %}</span>{% endfor %}</div>{% if (serving_reasoning.get('param_names') or {}).get('effort') %}<p class="hint mono">{{ serving_reasoning['param_names']['effort'] }}</p>{% endif %}</div>
+        {% endif %}
+        {% set serving_docs = serving.get('documented') or (profile_model.get('documented') if profile_model else {}) %}
+        {% if serving_docs %}
+        <details class="disclosure">
+          <summary>Official provider-documentation details <span class="hint">({{ serving_docs.get('source_urls')|length if serving_docs.get('source_urls') else 0 }} sources)</span></summary>
+          <div class="disclosure-body">{{ official_specs({'model_id': profile_model.model_id if profile_model else '', 'documented': serving_docs}) }}</div>
+        </details>
         {% endif %}
         {% if serving.get('unreported') %}<p class="hint">Not reported by provider: {{ serving['unreported']|join(', ') }}.</p>{% endif %}
         {% if serving.get('provider_data') %}

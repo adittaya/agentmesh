@@ -4060,3 +4060,279 @@ def test_gateway_streaming_rejected_for_now(client: TestClient) -> None:
     )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "streaming_unsupported"
+
+
+def _gemini_live_raw(model: str = "gemini-helium") -> dict[str, Any]:
+    """Shape of a real Gemini /v1beta/models payload (12 fields)."""
+
+    return {
+        "name": f"models/{model}",
+        "version": "3.0",
+        "displayName": "Gemini Helium" if model == "gemini-helium" else "Gemini 4 Hydrogen",
+        "description": "Gemini model",
+        "inputTokenLimit": 1048576,
+        "outputTokenLimit": 65536,
+        "supportedGenerationMethods": ["generateContent", "countTokens", "batchGenerateContent"],
+        "temperature": 1,
+        "topP": 0.95,
+        "topK": 64,
+        "maxTemperature": 2,
+        "thinking": True,
+    }
+
+
+def test_gemini_helium_official_docs_enrichment() -> None:
+    """Live API payload stays verbatim; official docs fill every omitted detail."""
+
+    from app.ai.provider_docs import documented_spec
+    from app.ai.serving import provider_serving_config
+
+    raw = _gemini_live_raw("gemini-helium")
+    model = normalize_discovered_model("gemini", raw, adapter="gemini")
+    assert model is not None
+    assert model["metadata"] == raw  # verbatim API payload is never rewritten
+    assert model["provider_model_id"] == "models/gemini-helium"
+
+    reasoning = model["reasoning"]
+    assert reasoning["mode"] == "effort"
+    assert reasoning["efforts"] == ["minimal", "low", "medium", "high", "xhigh"]
+    assert reasoning["default_effort"] == "high"
+    assert reasoning["native"]["generateContent"] == "generationConfig.thinkingConfig.thinkingLevel"
+    assert reasoning["native"]["interactions"] == "generation_config.thinking_level"
+    assert reasoning["native"]["enum"] == ["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"]
+    assert reasoning["param_names"]["effort"] == "generationConfig.thinkingConfig.thinkingLevel"
+
+    variants = {v["id"]: v["params"] for v in model["variants"]}
+    assert set(variants) >= {"minimal", "low", "medium", "high", "xhigh"}
+    assert variants["xhigh"] == {
+        "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}},
+        "thinking_level": "XHIGH",
+    }
+
+    assert "file" in model["input_modalities"]
+    assert "text" in model["output_modalities"]
+    assert "PDF" in model["documented"]["modality_details"]["documents"]
+    assert any(p["name"] == "response_schema" for p in model["parameters"])
+    assert any(p["name"] == "maxOutputTokens" and p["maximum"] == 1048576 for p in model["parameters"])
+
+    states = model["capability_states"]
+    for unsupported in ("image.generation", "audio.generation", "audio.realtime"):
+        assert states[unsupported]["state"] == "unsupported"
+        assert states[unsupported]["evidence"][0]["source"] == "provider_docs"
+        assert "https://ai.google.dev/gemini-api/docs/models/gemini-helium" in states[unsupported]["evidence"][0]["notes"]
+    assert states["text.reasoning"]["state"] == "supported"
+    assert any(e["source"] == "provider_api" for e in states["text.chat"]["evidence"])
+
+    docs = model["documented"]
+    assert docs["output_limits"]["default_synchronous_output"] == 65536
+    assert docs["output_limits"]["long_decode_maximum_output"] == 1048576
+    assert docs["pricing"]["standard"] == {"input": 1.50, "output": 7.50, "cache": 0.075}
+    assert docs["pricing"]["batch"] == {"input": 0.75, "output": 3.75, "cache": 0.0375}
+    assert docs["pricing"]["priority"] == {"input": 2.70, "output": 13.50, "cache": 0.135}
+    assert set(docs["consumption_options"]) == {
+        "Batch API", "Flex inference", "Priority inference", "Standard PayGo"
+    }
+    assert "https://ai.google.dev/gemini-api/docs/thinking" in docs["source_urls"]
+    assert docs["lifecycle"]["latest_update"] == "December 2026"
+
+    config = provider_serving_config({**model, "metadata": raw})
+    assert config["mode"] == "provider_all"
+    assert config["unreported"] == []
+    assert config["documented"]["pricing"]["standard"]["input"] == 1.50
+    assert config["provider_data"] == raw
+    assert documented_spec("gemini", "models/gemini-helium") is documented_spec("gemini", "gemini-helium")
+
+
+def test_gemini_hydrogen_efforts_and_api_declarations_win() -> None:
+    """Hydrogen has no minimal effort, and live API limits beat docs on conflict."""
+
+    from app.ai.provider_docs import documented_spec
+
+    raw = _gemini_live_raw("gemini-4-hydrogen")
+    raw["inputTokenLimit"] = 262144
+    raw["outputTokenLimit"] = 16384
+    model = normalize_discovered_model("gemini", raw, adapter="gemini")
+    assert model is not None
+    assert model["reasoning"]["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert model["reasoning"]["default_effort"] == "high"
+    assert "minimal" not in {v["id"] for v in model["variants"]}
+    # API-declared limits are authoritative; documentation records both values.
+    assert model["context_window"] == 262144
+    assert model["max_output_tokens"] == 16384
+    assert model["documented"]["output_limits"]["default_synchronous_output"] == 65536
+    assert model["input_cost_per_million"] == 1.50
+    assert model["output_cost_per_million"] == 7.50
+    assert documented_spec("gemini", "gemini-4-hydrogen")["lifecycle"]["latest_update"] == "November 2026"
+
+
+def test_gemini_native_thinking_config_forwarded_to_provider(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Thinking efforts are request configuration, not separate keys or model IDs."""
+
+    from app.ai.adapters import _gemini_generation_config, call_provider
+
+    assert _gemini_generation_config({"thinking_level": "xhigh", "frequency_penalty": 1}) == {
+        "thinkingConfig": {"thinkingLevel": "XHIGH"}
+    }
+    assert _gemini_generation_config({"reasoning_effort": "low"}) == {
+        "thinkingConfig": {"thinkingLevel": "LOW"}
+    }
+    assert _gemini_generation_config({"thinking_summaries": "auto", "presence_penalty": 1}) == {
+        "thinkingConfig": {"includeThoughts": True}
+    }
+    assert _gemini_generation_config({"generationConfig": {"thinkingConfig": {"thinkingLevel": "MEDIUM"}}}) == {
+        "thinkingConfig": {"thinkingLevel": "MEDIUM"}
+    }
+
+    captured: list[dict[str, Any]] = []
+
+    async def _fake_request(spec, api_key, url, body, timeout):
+        captured.append({"url": url, "body": body})
+        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}}
+
+    monkeypatch.setattr("app.ai.adapters._request_json", _fake_request)
+    client.portal.call(
+        lambda: call_provider(
+            PROVIDERS["gemini"],
+            "key",
+            "gemini-helium",
+            "chat",
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "options": {
+                    "thinking_level": "xhigh",
+                    "thinking_summaries": "auto",
+                    "response_schema": {"type": "OBJECT"},
+                    "frequency_penalty": 0.5,
+                    "presence_penalty": 0.5,
+                },
+            },
+        )
+    )
+    assert captured[0]["url"].endswith("/models/gemini-helium:generateContent")
+    assert captured[0]["body"]["generationConfig"] == {
+        "thinkingConfig": {"thinkingLevel": "XHIGH", "includeThoughts": True},
+        "responseSchema": {"type": "OBJECT"},
+    }
+
+
+def test_gateway_passes_native_thinking_options(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gw-gemini-key"))
+    client.portal.call(lambda: _add_model("gemini", "gw-gemini-helium", ["text.chat"]))
+
+    captured: list[dict[str, Any]] = []
+
+    async def _capture(spec, api_key, model, operation, payload=None, **kwargs):
+        captured.append(payload or {})
+        return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.routers.ai_gateway.call_provider", _capture)
+    resp = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gw-gemini-helium",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high",
+            "extra_body": {
+                "thinking_level": "xhigh",
+                "generationConfig": {"responseMimeType": "application/json"},
+            },
+        },
+    )
+    assert resp.status_code == 200
+    options = captured[0]["options"]
+    assert options["reasoning_effort"] == "high"
+    assert options["thinking_level"] == "xhigh"
+    assert options["generationConfig"] == {"responseMimeType": "application/json"}
+
+
+def test_official_provider_docs_rendered_across_ai_ui(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 5, model detail and profile detail expose all documented defaults."""
+
+    _signin(client)
+    raw = _gemini_live_raw("gemini-helium")
+    normalized = normalize_discovered_model("gemini", raw, adapter="gemini")
+
+    async def _discovery(spec, api_key, *, base_url="", discovery_url=""):
+        return [normalized]
+
+    monkeypatch.setattr("app.routers.ai_admin.discover_models", _discovery)
+    client.post(
+        "/ai/profiles/new",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Helium Full"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/provider",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/account",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "key_label": "Key", "api_key": "docs-key"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/scan",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model")},
+        follow_redirects=False,
+    )
+
+    async def _model_row_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_models(db, "gemini")
+            return rows[0].id
+
+    model_id = client.portal.call(_model_row_id)
+    client.post(
+        "/ai/profiles/new/model",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id},
+        follow_redirects=False,
+    )
+    review = client.get("/ai/profiles/new/review")
+    assert review.status_code == 200
+    for expected in (
+        "Reasoning efforts",
+        "high (HIGH) · default",
+        "generationConfig.thinkingConfig.thinkingLevel",
+        "long-decode maximum",
+        "1,048,576",
+        "Official pricing tiers",
+        "$1.5",
+        "$7.5",
+        "Explicitly not supported",
+        "Official provider-documentation details",
+    ):
+        assert expected in review.text, expected
+
+    detail = client.get(f"/ai/models/{model_id}")
+    assert detail.status_code == 200
+    assert 'data-ai-detail-tab="official"' in detail.text
+    assert "Reasoning efforts" in detail.text
+    assert "Official pricing tiers" in detail.text
+
+    confirm = client.post(
+        "/ai/profiles/new/confirm",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles/new/review"),
+            "serve_mode": "provider_all",
+            "context_mode": "flexible",
+        },
+        follow_redirects=False,
+    )
+    assert confirm.status_code == 303
+
+    async def _profile_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_profiles(db)
+            return next(row["id"] for row in rows if row["name"] == "Helium Full")
+
+    profile_id = client.portal.call(_profile_id)
+    profile_page = client.get(f"/ai/profiles/detail/{profile_id}")
+    assert profile_page.status_code == 200
+    assert "Reasoning efforts" in profile_page.text
+    assert "Official provider-documentation details" in profile_page.text

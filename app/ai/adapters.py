@@ -467,6 +467,67 @@ def _gemini_parts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return parts
 
 
+def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
+    """Translate request options into native ``generationConfig`` fields.
+
+    Preserves official provider-declared request configuration — including
+    ``generationConfig.thinkingConfig.thinkingLevel`` (the Gemini 4 reasoning
+    effort selector), thought summaries, structured output schemas, native
+    limits and any verbatim ``generationConfig`` / ``thinkingConfig`` object —
+    without imposing platform-side restrictions. Undeclared OpenAI fields
+    (``frequency_penalty``, ``presence_penalty``, ``cached_content``) are dropped
+    rather than forwarded to a provider that does not declare them.
+    """
+
+    config: dict[str, Any] = {}
+    simple = {
+        "temperature": "temperature",
+        "topP": "topP",
+        "top_p": "topP",
+        "topK": "topK",
+        "top_k": "topK",
+        "candidateCount": "candidateCount",
+        "maxOutputTokens": "maxOutputTokens",
+        "max_tokens": "maxOutputTokens",
+        "max_completion_tokens": "maxOutputTokens",
+        "includeThoughts": "thinkingConfig.includeThoughts",
+    }
+    for key, target in simple.items():
+        if options.get(key) is not None:
+            if target.startswith("thinkingConfig."):
+                config.setdefault("thinkingConfig", {})[target.split(".", 1)[1]] = options[key]
+            else:
+                config[target] = options[key]
+
+    thinking = dict(config.get("thinkingConfig") or {})
+    effort = options.get("thinking_level") or options.get("reasoning_effort")
+    if isinstance(effort, str) and effort.strip():
+        thinking["thinkingLevel"] = effort.strip().upper()
+    if isinstance(options.get("thinking_summaries"), str):
+        thinking["includeThoughts"] = options["thinking_summaries"].strip().lower() == "auto"
+    native_thinking = options.get("thinkingConfig")
+    if isinstance(native_thinking, dict):
+        thinking.update(native_thinking)
+    if thinking:
+        config["thinkingConfig"] = thinking
+
+    schema = options.get("response_schema") or options.get("responseSchema")
+    if schema is None and isinstance(options.get("response_format"), dict):
+        fmt = options["response_format"]
+        if fmt.get("type") in {"json_object", "json_schema"}:
+            config["responseMimeType"] = "application/json"
+            json_schema = fmt.get("json_schema")
+            if isinstance(json_schema, dict):
+                schema = json_schema.get("schema") or json_schema.get("json_schema")
+    if schema is not None:
+        config["responseSchema"] = schema
+
+    native = options.get("generationConfig")
+    if isinstance(native, dict):
+        config.update(native)
+    return config
+
+
 def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
     declarations: list[dict[str, Any]] = []
     for tool in tools if isinstance(tools, list) else []:
@@ -526,12 +587,11 @@ async def _call_gemini(
         contents = [{"role": "user", "parts": _gemini_parts(payload)}]
         body: dict[str, Any] = {"contents": contents}
         options = payload.get("options") or {}
-        if options:
-            body["generationConfig"] = {
-                key: value
-                for key, value in options.items()
-                if key in {"temperature", "maxOutputTokens", "topP", "candidateCount"}
-            }
+        generation_config = _gemini_generation_config(options)
+        if generation_config:
+            body["generationConfig"] = generation_config
+        if isinstance(options.get("systemInstruction"), str) and options["systemInstruction"]:
+            body["systemInstruction"] = {"parts": [{"text": options["systemInstruction"]}]}
         tools = _gemini_tools(payload.get("tools"))
         if tools:
             body["tools"] = tools

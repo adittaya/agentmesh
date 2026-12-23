@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "macros/icons.html" import icon %}
+{% from "macros/ai_docs.html" import official_specs %}
 {% block title %}Create a profile · AgentMesh{% endblock %}
 
 {% block breadcrumbs %}
@@ -278,13 +279,13 @@
   </section>
 
   <section class="card" aria-labelledby="ai-wz-provider-config-title">
-    <div class="card-head"><div><h2 id="ai-wz-provider-config-title">What {{ provider_name }} actually provides</h2><p class="hint">Directly from the provider's discovery data for <span class="mono">{{ model.model_id }}</span>. Fields the provider did not report are left unset — nothing is guessed.</p></div></div>
+    <div class="card-head"><div><h2 id="ai-wz-provider-config-title">What {{ provider_name }} actually provides</h2><p class="hint">Live discovery data for <span class="mono">{{ model.model_id }}</span>, enriched with the provider's official documentation where the API omits fields. Fields neither source reports are left unset — nothing is guessed.</p></div></div>
     <div class="card-body stack">
       <div class="ai-profile-summary">
         <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if model.context_window %}{{ '{:,}'.format(model.context_window) }} tokens{% else %}Not reported{% endif %}</strong></div>
         <div class="ai-profile-summary-item"><span class="label-hint">Max output</span><strong>{% if model.max_output_tokens %}{{ '{:,}'.format(model.max_output_tokens) }} tokens{% else %}Not reported{% endif %}</strong></div>
-        <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span><strong>{% if model.reasoning.get('supported') %}{{ model.reasoning.get('mode', 'supported') }}{% else %}Not reported{% endif %}</strong>{% if model.reasoning.get('supported') and (model.reasoning.get('efforts') or model.reasoning.get('thinking_types')) %}<p class="hint">{{ (model.reasoning.get('efforts') or model.reasoning.get('thinking_types'))|join(', ') }}</p>{% endif %}</div>
-        <div class="ai-profile-summary-item"><span class="label-hint">Pricing (per 1M tokens)</span><strong>{% if model.input_cost_per_million is not none or model.output_cost_per_million is not none %}${{ '%.2f'|format(model.input_cost_per_million or 0) }} in / ${{ '%.2f'|format(model.output_cost_per_million or 0) }} out{% else %}Not reported{% endif %}</strong></div>
+        <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span><strong>{% if model.reasoning.get('supported') %}{{ model.reasoning.get('mode', 'supported') }}{% else %}Not reported{% endif %}</strong>{% if model.reasoning.get('supported') and (model.reasoning.get('efforts') or model.reasoning.get('thinking_types')) %}<p class="hint">{{ (model.reasoning.get('efforts') or model.reasoning.get('thinking_types'))|join(', ') }}{% if model.reasoning.get('default_effort') %} · default {{ model.reasoning['default_effort'] }}{% endif %}</p>{% endif %}{% if (model.reasoning.get('param_names') or {}).get('effort') %}<p class="hint mono">{{ model.reasoning['param_names']['effort'] }}</p>{% endif %}</div>
+        <div class="ai-profile-summary-item"><span class="label-hint">Pricing (per 1M tokens)</span><strong>{% if model.input_cost_per_million is not none or model.output_cost_per_million is not none %}${{ '%.2f'|format(model.input_cost_per_million or 0) }} in / ${{ '%.2f'|format(model.output_cost_per_million or 0) }} out{% else %}Not reported{% endif %}</strong>{% if (model.get('documented') or {}).get('pricing') %}<p class="hint">Standard tier; see official pricing tiers below.</p>{% endif %}</div>
       </div>
       <div class="form-grid two">
         <div><span class="label-hint">Input modalities (understands)</span><div class="ai-cap-chips">{% for modality in model.input_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div></div>
@@ -294,6 +295,13 @@
         <span class="label-hint">Detected capabilities ({{ model.capabilities|length }})</span>
         <div class="ai-cap-chips">{% for cap in model.capabilities %}{% set state_entry = model.capability_states.get(cap) %}<span class="badge badge-cap-{{ state_entry.state if state_entry else 'supported' }}" title="{{ cap }}{% if state_entry and state_entry.evidence %} · {{ state_entry.evidence[0].source }}: {{ state_entry.evidence[0].method }}{% endif %}">{{ capability_labels.get(cap, cap) }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div>
       </div>
+      {% set unsupported_caps = model.capability_states|dictsort|selectattr('1.state', 'equalto', 'unsupported')|list %}
+      {% if unsupported_caps %}
+      <div>
+        <span class="label-hint">Explicitly not supported ({{ unsupported_caps|length }})</span>
+        <div class="ai-cap-chips">{% for cap, state_entry in unsupported_caps %}<span class="badge badge-cap-unsupported" title="{{ cap }}{% if state_entry.evidence and state_entry.evidence[0].notes %} · {{ state_entry.evidence[0].notes }}{% endif %}">{{ capability_labels.get(cap, cap) }}</span>{% endfor %}</div>
+      </div>
+      {% endif %}
       <details class="disclosure">
         <summary>API operations <span class="hint">({{ model.endpoints|length }} reported)</span></summary>
         <div class="disclosure-body">
@@ -320,6 +328,12 @@
           <div class="ai-cap-chips">{% for variant in model.variants %}<span class="badge badge-ai-variant" title="{{ variant.kind }}">{{ variant.label }}{% if variant.id != variant.label %} ({{ variant.id }}){% endif %}</span>{% else %}<span class="hint">Not reported by provider.</span>{% endfor %}</div>
         </div>
       </details>
+      {% if (model.get('documented') or {}).get('source_urls') %}
+      <div class="panel">
+        <strong>Official provider-documentation details</strong>
+        {{ official_specs(model) }}
+      </div>
+      {% endif %}
       {% if model.metadata %}
       <details class="disclosure">
         <summary>Verbatim provider declarations <span class="hint">({{ model.metadata|length }} fields, preserved as received)</span></summary>

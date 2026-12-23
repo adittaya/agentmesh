@@ -160,3 +160,38 @@ and Responses API parameters are documented per API, not per model in the catalo
    `callRateLimit` / `rateLimits` are informational metadata only and are never copied into quota.
 5. **Preserve unknown/future fields** from the provider payload verbatim so a new provider field
    appears automatically without a schema migration.
+
+---
+
+## 4. Official documentation enrichment (`app/ai/provider_docs.py`)
+
+Live `/models` responses are authoritative and always preserved verbatim in
+`AIModel.metadata_json`. Where an official provider documentation page publishes
+details the API omits, curated specs keyed by `(provider_key, provider_model_id)`
+fill only the missing fields with `provider_docs` evidence and source URLs; live
+API declarations always outrank documentation on conflict, and administrator
+overrides remain final.
+
+Verified Gemini 4 specs (2026-12-23) include:
+
+* **Thinking levels** from `https://ai.google.dev/gemini-api/docs/thinking`
+  (16-model table): `gemini-helium` defaults to `high` with
+  `minimal, low, medium, high, xhigh`; `gemini-4-hydrogen` and `gemini-4-neon`
+  default to `high` with `low, medium, high, xhigh`; `gemini-4-carbon` defaults
+  to `medium` with `low, medium, high`. Effort is **request configuration**
+  (`generationConfig.thinkingConfig.thinkingLevel` uppercase enum on
+  `generateContent`, `generation_config.thinking_level` on Interactions API),
+  never a separate model ID or API key. Every level is exposed as a selectable
+  variant whose parameter patch the Gemini adapter forwards natively.
+* **Modalities & capabilities** from the official model pages: inputs Text,
+  Image, Video, Audio and Documents (PDF, Office, OpenDocument); Text output;
+  explicit `not-supported` entries for Audio generation, Image generation and
+  Live API — stored as four-state `unsupported` with `provider_docs` evidence.
+* **Limits**: unified 1,048,576-token context, 65,536 default synchronous
+  output, long decode up to 1,048,576 tokens with `background=True` or SDK
+  continuation.
+* **Pricing tiers** (USD / 1M tokens) from `https://ai.google.dev/gemini-api/docs/pricing`:
+  Standard $1.50 / $7.50 (cache $0.075), Batch & Flex $0.75 / $3.75
+  (cache $0.0375), Priority $2.70 / $13.50 (cache $0.135) for Helium and
+  Hydrogen; plus consumption options, lifecycle, model cards, guardrails and
+  request constraints.
