@@ -25,6 +25,7 @@ from app.routers import (
     accounts,
     agent_files,
     ai_admin,
+    ai_bridge,
     ai_gateway,
     ai_mcp,
     api,
@@ -192,6 +193,7 @@ app.include_router(google_drive.router)
 app.include_router(package_router)
 app.include_router(mcp_public.router)
 app.include_router(ai_gateway.router)
+app.include_router(ai_bridge.router)
 app.include_router(projects.router)
 app.include_router(projects.public_router)
 app.include_router(accounts.public_router)

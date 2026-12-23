@@ -437,6 +437,7 @@
             <div class="form-grid two">
               <div class="field"><label for="ai-base-{{ item.key }}">Base URL override</label><input class="input" id="ai-base-{{ item.key }}" name="base_url" value="{{ item.base_url }}" placeholder="Registry default"></div>
               <div class="field"><label for="ai-discovery-{{ item.key }}">Discovery URL override</label><input class="input" id="ai-discovery-{{ item.key }}" name="discovery_url" value="{{ item.discovery_url }}" placeholder="Registry default"></div>
+              <div class="field full"><label for="ai-fallback-{{ item.key }}">Cross-provider fallback (optional)</label><input class="input" id="ai-fallback-{{ item.key }}" name="fallback_providers" value="{{ (item.config.get('fallback_providers') or [])|join(', ') }}" placeholder="Blank = never fall back across providers"><span class="hint">Explicitly permits bridge fallback to compatible providers using their own base URL and keys. Leave blank to keep strict single-provider isolation.</span></div>
               <div class="field full"><label class="check"><input type="checkbox" name="enabled" {% if item.enabled %}checked{% endif %}> Provider enabled</label></div>
               <div class="field full"><label for="ai-notes-{{ item.key }}">Notes</label><textarea class="input" id="ai-notes-{{ item.key }}" name="notes" rows="2">{{ item.notes }}</textarea></div>
             </div>
@@ -1119,6 +1120,18 @@
       <p class="hint">Set your client's base URL to <code class="mono">{{ mcp_base }}/v1</code>, authenticate with a platform API key, and pass a model id from the <a href="/ai/catalog">Model Catalog</a> (copy it from any model's page). Chat completions and the model list are supported.</p>
     </div>
     <div class="action-row"><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Browse models</a><a class="btn btn-sm" href="/keys">{{ icon('key') }} API keys</a></div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-bridge-title">
+  <div class="card-head"><div><h2 id="ai-bridge-title">Transparent API bridge</h2><p class="hint">Forward any provider's native API request verbatim. The provider API stays the source of truth — paths, query strings, JSON fields, unknown parameters, headers, streaming formats and HTTP status codes pass through unchanged.</p></div></div>
+  <div class="card-body stack">
+    <div class="field"><span class="label-hint">Bridge base URL</span><div class="copy-field"><code class="mono">{{ mcp_base }}/v1/bridge/&lt;provider&gt;</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1/bridge/" data-copy-label="Bridge prefix copied.">{{ icon('copy', 'icon icon-sm') }} Copy prefix</button></div><p class="hint">Replace <code class="mono">&lt;provider&gt;</code> with a configured provider id from <a href="/ai/providers">Providers &amp; Accounts</a> (built-in or custom). Everything after it is appended to that provider's configured base URL.</p></div>
+    <div class="form-grid two">
+      <div class="field"><span class="label-hint">Native OpenAI request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/openai/chat/completions</code></div>
+      <div class="field"><span class="label-hint">Native Gemini request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/gemini/models/gemini-helium:generateContent</code></div>
+    </div>
+    <p class="hint">Authenticate with your platform API key; the bridge replaces it with the target provider's own credential convention. The capability scanner and catalog are informational only — failed scans, unknown models, new endpoints and unrecognised capabilities never block forwarding. Credentials stay strictly per provider; cross-provider fallback occurs only when explicitly configured on a provider and the endpoints are compatible. Optional headers: <code class="mono">X-AgentMesh-Credential</code> to pin one account and <code class="mono">X-AgentMesh-Routing: round_robin | priority | health_based</code>.</p>
   </div>
 </section>
 

@@ -298,6 +298,7 @@ async def list_provider_configs(db: AsyncSession) -> list[dict[str, Any]]:
                 "base_url": row.base_url if row else "",
                 "discovery_url": row.discovery_url if row else "",
                 "notes": row.notes if row else spec.notes,
+                "config": loads(row.config_json, {}) if row else {},
                 "configured": row is not None,
             }
         )
@@ -508,6 +509,7 @@ async def save_provider_config(
     base_url: str,
     discovery_url: str,
     notes: str,
+    fallback_providers: str = "",
 ) -> AIProviderConfig:
     key = normalized_provider_key(provider_key)
     if get_provider(key) is None:
@@ -524,6 +526,11 @@ async def save_provider_config(
     config.base_url = base_url.strip()[:500]
     config.discovery_url = discovery_url.strip()[:500]
     config.notes = notes.strip()
+    settings = loads(config.config_json, {})
+    settings["fallback_providers"] = [
+        normalized_provider_key(item.strip()) for item in fallback_providers.split(",") if item.strip()
+    ]
+    config.config_json = dumps(settings)
     await db.commit()
     return config
 

@@ -397,6 +397,7 @@ async def ai_save_provider_config(
     base_url: Annotated[str, Form()] = "",
     discovery_url: Annotated[str, Form()] = "",
     notes: Annotated[str, Form()] = "",
+    fallback_providers: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
@@ -407,6 +408,7 @@ async def ai_save_provider_config(
             base_url=base_url,
             discovery_url=discovery_url,
             notes=notes,
+            fallback_providers=fallback_providers,
         )
     except ValueError as exc:
         flash(request, str(exc), "error")
