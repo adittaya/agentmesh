@@ -41,4 +41,4 @@ jobs:
       - name: Syntax check
         run: node --check cloudflare/pages/_worker.js
       - name: Test
-        run: node --test cloudflare/pages/test/
+        run: node --test cloudflare/pages/test/*.test.mjs
