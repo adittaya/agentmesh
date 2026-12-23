@@ -491,7 +491,12 @@ def build_capability_states(
 
     # 4. Supported parameters / features (OpenRouter's supported_parameters is
     # the richest verified source; custom providers may use either key).
-    params = _as_set(meta.get("supported_parameters")) | _as_set(meta.get("supported_features"))
+    params = (
+        _as_set(meta.get("supported_parameters"))
+        | _as_set(meta.get("supported_features"))
+        # Cohere's /v1/models declares a free-form "features" list (e.g. tools).
+        | {item.replace("-", "_") for item in _as_set(meta.get("features"))}
+    )
     if params & {"tools", "tool_choice", "tool_calling", "function_calling", "functions"}:
         for key in ("tool_calling.function", "tool_calling.structured", "tool_calling.mcp"):
             mark(key, "supported", "provider_api", "supported_parameters", "high", "tool parameter declared", specificity=1)
@@ -499,7 +504,7 @@ def build_capability_states(
         meta.get(key) is True for key in ("reasoning", "is_reasoning_model", "supports_reasoning")
     ):
         mark("text.reasoning", "supported", "provider_api", "supported_parameters", "high", "reasoning parameter declared", specificity=1)
-    if params & {"structured_outputs", "json_mode", "strict_tool_schemas", "response_format"}:
+    if params & {"structured_outputs", "structured_output", "json_mode", "strict_tool_schemas", "response_format"}:
         mark("language.structured_output", "supported", "provider_api", "supported_parameters", "medium", "structured-output parameter declared", specificity=1)
     if params & {"web_search", "web_search_options"}:
         mark("agent.web_search", "supported", "provider_api", "supported_parameters", "high", "web search parameter declared", specificity=1)

@@ -2340,6 +2340,326 @@ def test_wizard_confirm_creates_profile_with_detected_use_case(
     assert "Add an API key" in detail.text
 
 
+def test_provider_serving_config_carries_everything_provider_reports() -> None:
+    """Serving config mirrors provider discovery verbatim; unknown stays unset."""
+
+    from app.ai.serving import provider_serving_config, resolve_serving_config
+
+    model = {
+        "capabilities": ["text.chat", "vision.understanding"],
+        "capability_states": {
+            "text.chat": {"state": "supported", "evidence": [{"source": "provider_api"}]}
+        },
+        "input_modalities": ["text", "image"],
+        "output_modalities": ["text"],
+        "endpoints": [{"type": "generation_method", "method": "POST", "path": "generateContent", "streaming": False}],
+        "parameters": [{"name": "temperature", "source": "provider_api", "allowed": None, "default": 1.0, "description": ""}],
+        "variants": [{"id": "high", "label": "High", "kind": "reasoning", "params": {}}],
+        "reasoning": {"supported": True, "mode": "thinking"},
+        "context_window": 1048576,
+        "max_output_tokens": 65536,
+        "input_cost_per_million": 1.25,
+        "output_cost_per_million": 5.0,
+        "family": "gemini-2.5-pro",
+        "routing_suffix": ":batch",
+        "source": "gemini",
+        "discovered_at": "2026-12-23T00:00:00+00:00",
+    }
+    config = provider_serving_config(model)
+    assert config["mode"] == "provider_all"
+    for key in (
+        "capabilities",
+        "capability_states",
+        "input_modalities",
+        "output_modalities",
+        "endpoints",
+        "parameters",
+        "variants",
+        "reasoning",
+        "context_window",
+        "max_output_tokens",
+        "input_cost_per_million",
+        "output_cost_per_million",
+    ):
+        assert config[key] == model[key]
+    assert config["unreported"] == []
+    assert config["overrides"] == {}
+
+    # Customizing a field never drops the rest of the provider's declaration.
+    custom = resolve_serving_config(
+        model,
+        mode="custom",
+        variant="high",
+        context_mode="custom",
+        context_window=32000,
+        max_output_tokens=4096,
+    )
+    assert custom["mode"] == "custom"
+    assert custom["endpoints"] == model["endpoints"]
+    assert custom["parameters"] == model["parameters"]
+    assert custom["capabilities"] == model["capabilities"]
+    assert custom["overrides"] == {
+        "variant": "high",
+        "context_mode": "custom",
+        "context_window": 32000,
+        "max_output_tokens": 4096,
+    }
+    assert provider_serving_config({})["unreported"]
+
+
+def test_extract_endpoints_includes_gemini_generation_methods() -> None:
+    """Gemini's supportedGenerationMethods are provider-declared operations."""
+
+    from app.ai.discovery import extract_endpoints
+
+    endpoints = extract_endpoints(
+        {
+            "supportedGenerationMethods": [
+                "generateContent",
+                "streamGenerateContent",
+                "countTokens",
+            ]
+        }
+    )
+    assert [item["path"] for item in endpoints] == [
+        "generateContent",
+        "streamGenerateContent",
+        "countTokens",
+    ]
+    assert all(item["type"] == "generation_method" for item in endpoints)
+    assert [item["streaming"] for item in endpoints] == [False, True, False]
+
+
+def test_wizard_step5_serves_everything_provider_provides(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 5 defaults to serving all provider metadata and persists it."""
+
+    _signin(client)
+
+    async def _rich_discovery(spec, api_key, *, base_url="", discovery_url=""):
+        return [
+            {
+                "provider_key": spec.key,
+                "provider_model_id": "models/gemini-2.5-pro",
+                "display_name": "Gemini 2.5 Pro",
+                "capabilities": ["text.chat", "vision.understanding", "tool_calling.function"],
+                "capability_states": {
+                    "text.chat": {"state": "supported", "evidence": [{"source": "provider_api"}]}
+                },
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "endpoints": [
+                    {"type": "generation_method", "method": "POST", "path": "generateContent", "streaming": False}
+                ],
+                "parameters": [
+                    {"name": "temperature", "source": "provider_api", "allowed": None, "default": 1.0, "description": ""}
+                ],
+                "variants": [{"id": "high", "label": "High", "kind": "reasoning", "params": {}}],
+                "reasoning": {"supported": True, "mode": "thinking"},
+                "context_window": 1048576,
+                "max_output_tokens": 65536,
+                "input_cost_per_million": 1.25,
+                "output_cost_per_million": 5.0,
+                "metadata": {"thinking": True, "futureProviderFlag": "preserved"},
+            }
+        ]
+
+    monkeypatch.setattr("app.routers.ai_admin.discover_models", _rich_discovery)
+    client.post(
+        "/ai/profiles/new",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Full Gemini"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/provider",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/account",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "key_label": "Key", "api_key": "full-key"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/scan",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model")},
+        follow_redirects=False,
+    )
+
+    async def _model_row_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_models(db, "gemini")
+            return rows[0].id
+
+    model_id = client.portal.call(_model_row_id)
+    client.post(
+        "/ai/profiles/new/model",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id},
+        follow_redirects=False,
+    )
+    review = client.get("/ai/profiles/new/review")
+    assert review.status_code == 200
+    assert "Serve everything the provider provides" in review.text
+    assert "What Google Gemini actually provides" in review.text
+    assert "generateContent" in review.text
+    assert "temperature" in review.text
+    assert "1,048,576 tokens" in review.text
+    assert "65,536 tokens" in review.text
+    assert "Verbatim provider declarations" in review.text
+    assert "futureProviderFlag" in review.text
+    assert CAPABILITIES.get("tool_calling.function", "tool_calling.function") in review.text
+
+    confirm = client.post(
+        "/ai/profiles/new/confirm",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles/new/review"),
+            "serve_mode": "provider_all",
+            "use_case": "",
+            "context_mode": "flexible",
+            "variant": "",
+            "max_output_tokens": "",
+        },
+        follow_redirects=False,
+    )
+    assert confirm.status_code == 303
+
+    async def _serving() -> dict[str, Any]:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_profile_by_slug(db, "full-gemini")
+            assert row is not None
+            return catalog.loads(row.config_json, {})
+
+    config = client.portal.call(_serving)
+    assert config["mode"] == "provider_all"
+    assert config["context_window"] == 1048576
+    assert config["max_output_tokens"] == 65536
+    assert [item["path"] for item in config["endpoints"]] == ["generateContent"]
+    assert [item["name"] for item in config["parameters"]] == ["temperature"]
+    assert config["input_modalities"] == ["text", "image"]
+    assert config["variants"][0]["id"] == "high"
+    assert config["provider_data"]["futureProviderFlag"] == "preserved"
+    assert config["unreported"] == []
+
+
+def test_enterprise_provider_payloads_serve_verified_fields() -> None:
+    """Verified Fortune 500 / enterprise catalog fields survive normalization."""
+
+    from app.ai.discovery import (
+        GENERIC_ADAPTER,
+        _model_list_enveloped,
+        extract_reasoning,
+        normalize_discovered_model,
+    )
+    from app.ai.serving import provider_serving_config
+
+    # AWS Bedrock ListFoundationModels → modelSummaries[]
+    bedrock = {
+        "modelId": "anthropic.claude-3-7-sonnet-20250219-v1:0",
+        "modelName": "Claude Sonnet 3.7",
+        "providerName": "Anthropic",
+        "inputModalities": ["TEXT", "IMAGE"],
+        "outputModalities": ["TEXT"],
+        "responseStreamingSupported": True,
+        "inferenceTypesSupported": ["ON_DEMAND", "PROVISIONED"],
+        "customizationsSupported": ["FINE_TUNING"],
+        "modelLifecycle": {"status": "ACTIVE"},
+    }
+    assert _model_list_enveloped({"modelSummaries": [bedrock]}, GENERIC_ADAPTER.envelopes) == [bedrock]
+    aws = normalize_discovered_model("bedrock", bedrock, adapter="generic")
+    assert aws is not None
+    assert aws["input_modalities"] == ["image", "text"]
+    assert aws["output_modalities"] == ["text"]
+    assert aws["context_window"] is None  # not reported by ListFoundationModels
+    aws_params = {item["name"]: item for item in aws["parameters"]}
+    assert aws_params["responseStreamingSupported"]["declared"] is True
+    assert aws_params["inferenceTypesSupported"]["allowed"] == ["ON_DEMAND", "PROVISIONED"]
+    assert provider_serving_config(aws)["provider_data"] == bedrock
+    assert "Context window" in provider_serving_config(aws)["unreported"]
+
+    # Google Gemini GET /v1beta/models Model resource
+    gemini = {
+        "name": "models/gemini-2.5-pro",
+        "displayName": "Gemini 2.5 Pro",
+        "inputTokenLimit": 1048576,
+        "outputTokenLimit": 65536,
+        "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
+        "temperature": 1.0,
+        "maxTemperature": 2.0,
+        "topP": 0.95,
+        "topK": 40,
+        "thinking": True,
+    }
+    g = normalize_discovered_model("gemini", gemini)
+    assert g is not None
+    assert g["context_window"] == 1048576
+    assert g["max_output_tokens"] == 65536
+    assert [item["path"] for item in g["endpoints"]] == gemini["supportedGenerationMethods"]
+    assert [item["streaming"] for item in g["endpoints"]] == [False, True, False]
+    assert extract_reasoning(gemini)["supported"] is True
+    g_params = {item["name"]: item for item in g["parameters"]}
+    assert g_params["temperature"]["default"] == 1.0
+    assert g_params["maxTemperature"]["maximum"] == 2.0
+    assert g_params["topK"]["default"] == 40
+    assert g["input_modalities"] == []  # not declared on the Model resource
+
+    # Cohere GET /v1/models
+    cohere = {
+        "name": "command-a-03-2025",
+        "endpoints": ["chat", "embed", "rerank"],
+        "default_endpoints": ["chat"],
+        "features": ["tools"],
+        "context_length": 256000,
+        "sampling_defaults": {"temperature": 1.1, "p": 0.9, "k": 0},
+    }
+    c = normalize_discovered_model("cohere", cohere, adapter="generic")
+    assert c is not None
+    assert [item["type"] for item in c["endpoints"]] == ["chat", "embed", "rerank"]
+    assert c["context_window"] == 256000
+    assert "tool_calling.function" in c["capabilities"]
+    c_params = {item["name"]: item for item in c["parameters"]}
+    assert c_params["temperature"]["default"] == 1.1
+    assert c_params["p"]["source"] == "sampling_defaults"
+
+    # IBM watsonx.ai GET /ml/v1/foundation_model_specs → resources[]
+    ibm = {
+        "model_id": "ibm/granite-3-8b-instruct",
+        "model_limits": {"max_sequence_length": 131072},
+        "limits": {"standard": {"max_input_tokens": 131072, "max_output_tokens": 16384}},
+        "tasks": [{"id": "text_generation"}],
+    }
+    assert _model_list_enveloped({"resources": [ibm]}, GENERIC_ADAPTER.envelopes) == [ibm]
+    w = normalize_discovered_model("watsonx", ibm, adapter="generic")
+    assert w is not None
+    assert w["context_window"] == 131072
+    assert w["max_output_tokens"] == 16384
+
+    # Azure Foundry ARM AccountModelListResult → value[] (no token limits)
+    azure = {
+        "name": "gpt-4o",
+        "format": "OpenAI",
+        "publisher": "OpenAI",
+        "capabilities": {"fineTune": "true"},
+        "lifecycleStatus": "GenerallyAvailable",
+    }
+    assert _model_list_enveloped({"value": [azure]}, GENERIC_ADAPTER.envelopes) == [azure]
+    a = normalize_discovered_model("azure", azure, adapter="generic")
+    assert a is not None
+    assert a["context_window"] is None
+    assert a["max_output_tokens"] is None
+    assert provider_serving_config(a)["provider_data"] == azure
+
+    # OpenAI GET /v1/models reports no capabilities, modalities or limits.
+    o = normalize_discovered_model("openai", {"id": "gpt-4o", "owned_by": "openai"})
+    assert o is not None
+    config = provider_serving_config(o)
+    assert config["input_modalities"] == []
+    assert config["context_window"] is None
+    assert "Context window" in config["unreported"]
+    assert "Input modalities" in config["unreported"]
+    assert "Supported parameters" in config["unreported"]
+
+
 def test_profile_detail_add_key_returns_to_profile(client: TestClient) -> None:
     _signin(client)
     client.portal.call(lambda: _add_key("openrouter", "detail-key", "Original"))

@@ -71,8 +71,11 @@ def _model_list(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, dict):
         return []
     # OpenAI/Anthropic/OpenRouter/Groq/DeepSeek/Together/Fireworks/Mistral use
-    # "data", Gemini uses "models", and xAI's ListModelsResponse uses "result".
-    for key in ("data", "models", "result"):
+    # "data", Gemini uses "models", xAI's ListModelsResponse uses "result",
+    # AWS Bedrock ListFoundationModels uses "modelSummaries", IBM watsonx.ai
+    # foundation_model_specs uses "resources", and Azure Foundry's ARM
+    # AccountModelListResult uses "value".
+    for key in ("data", "models", "result", "modelSummaries", "resources", "value"):
         items = payload.get(key)
         if isinstance(items, list):
             return [item for item in items if isinstance(item, dict)]
@@ -80,9 +83,10 @@ def _model_list(payload: Any) -> list[dict[str, Any]]:
 
 
 def _context_window(raw: dict[str, Any]) -> int | None:
-    # Field names verified per provider: OpenRouter uses context_length,
+    # Field names verified per provider: OpenRouter/Cohere use context_length,
     # Gemini inputTokenLimit, Anthropic max_input_tokens (0 means unknown),
-    # and xAI max_context_length.
+    # xAI max_context_length, and IBM watsonx.ai nests its limits under
+    # model_limits / limits.<tier>.
     for key in (
         "context_length",
         "inputTokenLimit",
@@ -95,6 +99,16 @@ def _context_window(raw: dict[str, Any]) -> int | None:
         value = raw.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return int(value)
+    for path in (
+        ("model_limits", "max_sequence_length"),
+        ("limits", "standard", "max_input_tokens"),
+        ("limits", "lite", "max_input_tokens"),
+    ):
+        node: Any = raw
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, (int, float)) and not isinstance(node, bool) and node > 0:
+            return int(node)
     return None
 
 
@@ -115,6 +129,16 @@ def _output_limit(raw: dict[str, Any]) -> int | None:
         value = top.get("max_completion_tokens")
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             return int(value)
+    for path in (
+        ("model_limits", "max_output_tokens"),
+        ("limits", "standard", "max_output_tokens"),
+        ("limits", "lite", "max_output_tokens"),
+    ):
+        node: Any = raw
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, (int, float)) and not isinstance(node, bool) and node > 0:
+            return int(node)
     return None
 
 
@@ -162,7 +186,7 @@ def _model_pricing(provider_key: str, raw: dict[str, Any]) -> tuple[float | None
 
 
 def _display_name(raw: dict[str, Any], model_id: str) -> str:
-    for key in ("displayName", "display_name", "name", "title"):
+    for key in ("displayName", "display_name", "modelName", "label", "name", "title"):
         value = raw.get(key)
         if isinstance(value, str) and value.strip() and value.strip() != model_id:
             return value.strip()
@@ -218,6 +242,8 @@ def _parameter_entry(name: Any, schema: Any, source: str) -> dict[str, Any]:
                 entry[key] = schema[key]
     elif isinstance(schema, bool):
         entry["declared"] = schema
+    elif isinstance(schema, (int, float, str)):
+        entry["default"] = schema
     return entry
 
 
@@ -242,6 +268,43 @@ def extract_parameters(raw: dict[str, Any]) -> list[dict[str, Any]]:
                     collected.append({"name": item, "source": source_key})
                 elif isinstance(item, dict) and item.get("name"):
                     collected.append(_parameter_entry(item["name"], item, source_key))
+    # Cohere declares per-model sampling defaults under sampling_defaults
+    # (verified against GET /v1/models); each key is a real default value.
+    sampling = raw.get("sampling_defaults")
+    if isinstance(sampling, dict):
+        for name, value in sampling.items():
+            collected.append(_parameter_entry(name, value, "sampling_defaults"))
+
+    # Gemini's Model resource declares generation defaults and bounds directly
+    # (verified against the Models API reference).
+    for key in ("temperature", "topP", "topK"):
+        value = raw.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            collected.append({"name": key, "source": "gemini_model", "default": value})
+    max_temp = raw.get("maxTemperature")
+    if isinstance(max_temp, (int, float)) and not isinstance(max_temp, bool):
+        collected.append({"name": "maxTemperature", "source": "gemini_model", "maximum": max_temp})
+
+    # AWS Bedrock's ListFoundationModels reports serving flags on the model
+    # summary itself (verified against FoundationModelSummary).
+    if isinstance(raw.get("responseStreamingSupported"), bool):
+        collected.append(
+            {
+                "name": "responseStreamingSupported",
+                "source": "bedrock_foundation_model",
+                "declared": raw["responseStreamingSupported"],
+            }
+        )
+    inference_types = raw.get("inferenceTypesSupported")
+    if isinstance(inference_types, list) and inference_types:
+        collected.append(
+            {
+                "name": "inferenceTypesSupported",
+                "source": "bedrock_foundation_model",
+                "allowed": [str(item) for item in inference_types],
+            }
+        )
+
     seen: set[str] = set()
     unique: list[dict[str, Any]] = []
     for entry in collected:
@@ -407,28 +470,44 @@ def extract_endpoints(raw: dict[str, Any]) -> list[dict[str, Any]]:
 
     Model availability and endpoint availability are distinct: a model can be
     listed while only serving some operations. OpenRouter's ``endpoints`` list
-    (verified live) is the richest source; unrecognized paths are preserved as
-    type "custom" with their original path.
+    (verified live), Gemini's ``supportedGenerationMethods`` and Cohere's
+    ``endpoints`` (chat/embed/rerank/...) are all provider-declared;
+    unrecognized paths remain verbatim as type "custom", Gemini methods use
+    type "generation_method", and named Cohere operations keep their own name
+    so nothing is invented.
     """
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    value = raw.get("endpoints")
-    if isinstance(value, list):
+    for source_key in ("endpoints", "supportedGenerationMethods"):
+        value = raw.get(source_key)
+        if not isinstance(value, list):
+            continue
         for item in value:
             if not isinstance(item, str) or not item.strip():
                 continue
+            item = item.strip()
             etype = _endpoint_type(item)
+            if etype == "custom":
+                if source_key == "supportedGenerationMethods":
+                    etype = "generation_method"
+                elif "/" not in item:
+                    # Cohere declares bare operation names (chat, embed, rerank,
+                    # summarize, classify, generate, rate) rather than paths.
+                    etype = item.lower()
             key = (etype, item)
             if key in seen:
                 continue
             seen.add(key)
+            streaming = etype in _STREAMING_ENDPOINTS or (
+                source_key == "supportedGenerationMethods" and "stream" in item.lower()
+            )
             out.append(
                 {
                     "type": etype,
                     "method": "POST",
                     "path": item,
-                    "streaming": etype in _STREAMING_ENDPOINTS,
+                    "streaming": streaming,
                 }
             )
     return out
@@ -442,7 +521,9 @@ def extract_family(raw: dict[str, Any]) -> tuple[str, str]:
     id is the family; the suffix is a provider-listed variant — never invented.
     """
 
-    model_id = str(raw.get("id") or raw.get("name") or "")
+    model_id = str(
+        raw.get("id") or raw.get("modelId") or raw.get("model_id") or raw.get("name") or ""
+    )
     if ":" in model_id:
         base, suffix = model_id.rsplit(":", 1)
         return base.strip(), ":" + suffix.strip()
@@ -603,7 +684,15 @@ def normalize_discovered_model(
     states with evidence. Raw metadata is always retained verbatim.
     """
 
-    provider_model_id = str(raw.get("id") or raw.get("name") or "").strip()
+    # Provider id keys: OpenAI/Anthropic/Gemini use id/name, Bedrock modelId,
+    # IBM watsonx.ai model_id, Azure Foundry ARM name.
+    provider_model_id = str(
+        raw.get("id")
+        or raw.get("modelId")
+        or raw.get("model_id")
+        or raw.get("name")
+        or ""
+    ).strip()
     if not provider_model_id:
         return None
     # Gemini prefixes ids with "models/". Keep the provider's own id verbatim
@@ -832,7 +921,9 @@ class GenericAdapter(DiscoveryAdapter):
     next_page_token / after_id)."""
 
     key = "generic"
-    envelopes = ("data", "models", "result")
+    # Includes enterprise catalog envelopes: AWS Bedrock "modelSummaries",
+    # IBM watsonx.ai "resources", Azure Foundry ARM "value".
+    envelopes = ("data", "models", "result", "modelSummaries", "resources", "value")
 
 
 #: Adapter registry: provider key → adapter. Unknown/custom providers fall

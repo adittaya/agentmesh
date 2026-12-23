@@ -176,8 +176,10 @@
           <td data-label="Details">
             {% if parameter.allowed or parameter.enum %}<span class="hint">allowed: {{ (parameter.allowed or parameter.enum)|join(', ') }}</span>{% endif %}
             {% if parameter.default is not none %}<span class="hint">default: {{ parameter.default }}</span>{% endif %}
+            {% if parameter.maximum is not none %}<span class="hint">max: {{ parameter.maximum }}</span>{% endif %}
+            {% if parameter.declared is not none %}<span class="hint">declared: {{ parameter.declared }}</span>{% endif %}
             {% if parameter.description %}<span class="hint">{{ parameter.description }}</span>{% endif %}
-            {% if not parameter.allowed and not parameter.enum and parameter.default is none and not parameter.description %}<span class="hint">—</span>{% endif %}
+            {% if not parameter.allowed and not parameter.enum and parameter.default is none and parameter.maximum is none and parameter.declared is none and not parameter.description %}<span class="hint">—</span>{% endif %}
           </td>
         </tr>
         {% endfor %}
@@ -264,24 +266,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
-(function () {
-  // Tab switching for the model detail page.
-  var tabs = document.querySelectorAll('[data-ai-detail-tab]');
-  var panels = document.querySelectorAll('[data-ai-detail-panel]');
-  tabs.forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      var target = tab.dataset.aiDetailTab;
-      tabs.forEach(function (other) {
-        var active = other === tab;
-        other.classList.toggle('is-active', active);
-        other.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      panels.forEach(function (panel) {
-        panel.hidden = panel.dataset.aiDetailPanel !== target;
-      });
-    });
-  });
-})();
-</script>
+<script src="/static/js/ai_model_detail.js?v={{ static_version }}" defer></script>
 {% endblock %}

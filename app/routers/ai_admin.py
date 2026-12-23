@@ -35,6 +35,7 @@ from app.ai.routing import (
     check_credential,
     execute,
 )
+from app.ai.serving import resolve_serving_config
 from app.database import get_db
 from app.security import decrypt_secret, require_api_scope, require_site_auth, validate_csrf
 from app.templating import flash, get_base_url, render
@@ -1218,6 +1219,7 @@ def _wizard_context(request: Request, *, step_key: str, **extra: Any) -> dict[st
         "sections": SECTIONS,
         "active_tab": "profiles",
         "use_cases": USE_CASES,
+        "capability_labels": CAPABILITIES,
         "adapters": catalog.ADAPTERS,
     }
     context.update(extra)
@@ -1558,7 +1560,10 @@ async def ai_profile_wizard_review(request: Request, db: DbDep):
             wizard=wizard,
             provider_name=spec.name,
             account=catalog.public_credential(credential_row),
-            model=catalog.public_model(model_row),
+            model={
+                **catalog.public_model(model_row),
+                "metadata": catalog.loads(model_row.metadata_json, {}),
+            },
         ),
     )
 
@@ -1572,6 +1577,8 @@ async def ai_profile_wizard_confirm(
     context_mode: Annotated[str, Form()] = "flexible",
     context_window: Annotated[str, Form()] = "",
     variant: Annotated[str, Form()] = "",
+    serve_mode: Annotated[str, Form()] = "provider_all",
+    max_output_tokens: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     wizard = _wizard_gate(request, "model_id")
@@ -1584,6 +1591,26 @@ async def ai_profile_wizard_confirm(
             if context_window.strip() and context_mode == "custom"
             else None
         )
+        output_limit = int(max_output_tokens) if max_output_tokens.strip() else None
+        model_row = await catalog.get_model(db, wizard["model_id"])
+        # Store everything the provider reported; only explicitly chosen custom
+        # settings are recorded as overrides.
+        serving_config = resolve_serving_config(
+            (
+                {
+                    **catalog.public_model(model_row),
+                    "metadata": catalog.loads(model_row.metadata_json, {}),
+                }
+                if model_row
+                else {}
+            ),
+            mode=serve_mode,
+            use_case=use_case,
+            variant=variant,
+            context_mode=context_mode,
+            context_window=window,
+            max_output_tokens=output_limit,
+        )
         record = await catalog.create_profile(
             db,
             provider_key=wizard["provider_key"],
@@ -1595,6 +1622,7 @@ async def ai_profile_wizard_confirm(
             context_mode=context_mode,
             context_window=window,
             variant=variant,
+            config=serving_config,
         )
     except (ValueError, TypeError) as exc:
         # Keep the session so the administrator can fix the selection.

@@ -112,6 +112,18 @@
   });
   if (nextBtn && !hasSelected) nextBtn.disabled = true;
 
+  // Step 5: "Serve everything the provider provides" is the default; only
+  // opening "Customize" reveals the optional field overrides.
+  var serveRadios = document.querySelectorAll('[data-ai-wz-serve-mode]');
+  var customServing = document.querySelector('[data-ai-wz-custom-serving]');
+  function syncServingMode() {
+    if (!customServing) return;
+    var selected = Array.prototype.find.call(serveRadios, function (radio) { return radio.checked; });
+    customServing.open = !!(selected && selected.value === 'custom');
+  }
+  serveRadios.forEach(function (radio) { radio.addEventListener('change', syncServingMode); });
+  syncServingMode();
+
   // Step 5: the custom context window only applies in "Set my own" mode.
   var customContext = document.getElementById('ai-wz-custom-context');
   document.querySelectorAll('input[name="context_mode"]').forEach(function (radio) {

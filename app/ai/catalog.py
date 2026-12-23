@@ -42,6 +42,7 @@ from app.ai.models import (
     UniversalAliasImplementation,
 )
 from app.ai.registry import PROVIDERS, ProviderSpec, get_provider, normalized_provider_key
+from app.ai.serving import provider_serving_config
 from app.database import AsyncSessionLocal
 from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
@@ -700,13 +701,19 @@ async def upsert_discovered_models(
         # come from a richer payload than raw alone), then re-apply stored
         # administrator overrides so a rescan never drops an admin decision.
         states = item.get("capability_states")
-        if not isinstance(states, dict) or not states:
-            provided = item.get("capabilities")
-            if isinstance(provided, list) and provided:
-                # A discovery payload with an explicit capability list but no
-                # state map: treat each as provider-reported and supported.
-                states = {
-                    str(cap): {
+        states = (
+            {k: dict(v) for k, v in states.items() if isinstance(v, dict)}
+            if isinstance(states, dict)
+            else {}
+        )
+        # Merge any provider-declared capability list into the state map: a
+        # partial state map must never drop a capability the provider reported.
+        provided = item.get("capabilities")
+        if isinstance(provided, list):
+            for cap in provided:
+                cap = str(cap)
+                if cap not in states:
+                    states[cap] = {
                         "state": "supported",
                         "evidence": [
                             make_evidence(
@@ -717,11 +724,8 @@ async def upsert_discovered_models(
                             )
                         ],
                     }
-                    for cap in provided
-                }
-            else:
-                states = build_capability_states(key, raw, {})
-        states = {k: dict(v) for k, v in states.items() if isinstance(v, dict)}
+        if not states:
+            states = build_capability_states(key, raw, {})
         apply_overrides(states, overrides)
         row.display_name = str(item.get("display_name") or model_id)[:255]
         row.metadata_json = raw_dump
@@ -1342,6 +1346,7 @@ async def create_profile(
     base_url_override: str = "",
     priority: int = 100,
     enabled: bool = True,
+    config: dict[str, Any] | None = None,
 ) -> AIModelProfile:
     key = normalized_provider_key(provider_key)
     if get_provider(key) is None and await get_custom_provider(db, key) is None:
@@ -1378,6 +1383,7 @@ async def create_profile(
         base_url_override=(base_url_override or "").strip()[:500],
         priority=int(priority),
         enabled=bool(enabled),
+        config_json=dumps(config if config is not None else provider_serving_config(public_model(model))),
         created_at=utcnow(),
         updated_at=utcnow(),
     )
@@ -1401,6 +1407,7 @@ async def update_profile(
     base_url_override: str | None = None,
     priority: int | None = None,
     enabled: bool | None = None,
+    config: dict[str, Any] | None = None,
 ) -> AIModelProfile | None:
     record = await get_profile(db, profile_id)
     if record is None:
@@ -1417,6 +1424,10 @@ async def update_profile(
         # Keep the use case in sync with the new model unless told otherwise.
         if use_case is None:
             record.use_case = infer_use_case(loads(model.capabilities_json, []))
+        # Re-derive the provider-reported serving configuration for the new
+        # model unless the caller supplied an explicit configuration.
+        if config is None:
+            record.config_json = dumps(provider_serving_config(public_model(model)))
     if credential_id is not None:
         if credential_id:
             credential = await get_credential(db, credential_id)
@@ -1444,6 +1455,8 @@ async def update_profile(
         record.priority = int(priority)
     if enabled is not None:
         record.enabled = bool(enabled)
+    if config is not None:
+        record.config_json = dumps(config)
     record.updated_at = utcnow()
     await db.commit()
     return record
@@ -1484,6 +1497,15 @@ async def duplicate_profile(
         raise ValueError("Model profile not found.")
     target_model = model_id or source.model_id
     target_credential = credential_id if credential_id is not None else source.credential_id
+    source_config = loads(source.config_json, {})
+    target_model_row = await get_model(db, target_model)
+    # Legacy profiles have an empty config_json; derive the full provider
+    # serving configuration for them (and whenever the target model changes).
+    config = (
+        provider_serving_config(public_model(target_model_row))
+        if (target_model != source.model_id or not source_config) and target_model_row is not None
+        else source_config
+    )
     return await create_profile(
         db,
         provider_key=source.provider_key,
@@ -1500,6 +1522,7 @@ async def duplicate_profile(
         base_url_override=source.base_url_override if base_url_override is None else base_url_override,
         priority=source.priority if priority is None else priority,
         enabled=source.enabled,
+        config=config,
     )
 
 

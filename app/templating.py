@@ -104,6 +104,7 @@ def _static_version() -> str:
         "app/static/js/app.js",
         "app/static/js/ai.js",
         "app/static/js/ai_wizard.js",
+        "app/static/js/ai_model_detail.js",
     ):
         path = BASE_DIR / relative
         try:

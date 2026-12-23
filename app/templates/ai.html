@@ -930,6 +930,35 @@
     {% if profile_model and profile_model.capabilities %}
     <div><span class="label-hint">Detected capabilities</span><div class="ai-cap-chips">{% for cap in profile_model.capabilities %}<span class="badge" title="{{ cap }}">{{ cap }}</span>{% endfor %}</div></div>
     {% endif %}
+    {% set serving = profile.config or {} %}
+    {% if serving %}
+    <div class="info-state">{{ icon('info') }} {% if serving.get('mode', 'provider_all') == 'provider_all' %}Serving <strong>everything {{ profile.provider_key }} provides</strong> for this model{% else %}Provider-derived serving configuration with custom overrides{% endif %}: {{ (serving.get('reported') or [])|length }} provider-reported field{{ '' if (serving.get('reported') or [])|length == 1 else 's' }} applied, {{ (serving.get('unreported') or [])|length }} not reported by the provider. Every request can use any declared capability, modality, operation, parameter or variant; RPM/RPD limits live on the account's quota page.</div>
+    <details class="disclosure">
+      <summary>Provider-reported serving settings <span class="hint">({{ (serving.get('capabilities') or [])|length }} capabilities · {{ (serving.get('endpoints') or [])|length }} operations · {{ (serving.get('parameters') or [])|length }} parameters)</span></summary>
+      <div class="disclosure-body stack">
+        <div class="form-grid two">
+          <div><span class="label-hint">Input modalities</span><div class="ai-cap-chips">{% for modality in serving.get('input_modalities') or [] %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div></div>
+          <div><span class="label-hint">Output modalities</span><div class="ai-cap-chips">{% for modality in serving.get('output_modalities') or [] %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div></div>
+        </div>
+        {% if serving.get('endpoints') %}
+        <div><span class="label-hint">API operations</span><div class="ai-cap-chips">{% for endpoint in serving['endpoints'] %}<span class="badge" title="{{ endpoint.type }} · {{ endpoint.method }}">{{ endpoint.path }}</span>{% endfor %}</div></div>
+        {% endif %}
+        {% if serving.get('parameters') %}
+        <div><span class="label-hint">Supported parameters</span><div class="ai-cap-chips">{% for parameter in serving['parameters'] %}<span class="badge">{{ parameter.name }}</span>{% endfor %}</div></div>
+        {% endif %}
+        {% if serving.get('variants') %}
+        <div><span class="label-hint">Model variants</span><div class="ai-cap-chips">{% for variant in serving['variants'] %}<span class="badge badge-ai-variant">{{ variant.label }}</span>{% endfor %}</div></div>
+        {% endif %}
+        {% if serving.get('unreported') %}<p class="hint">Not reported by provider: {{ serving['unreported']|join(', ') }}.</p>{% endif %}
+        {% if serving.get('provider_data') %}
+        <details class="disclosure">
+          <summary>Verbatim provider declarations <span class="hint">({{ serving['provider_data']|length }} fields, preserved as received)</span></summary>
+          <div class="disclosure-body"><pre class="code-block large">{{ serving['provider_data']|tojson(indent=2) }}</pre></div>
+        </details>
+        {% endif %}
+      </div>
+    </details>
+    {% endif %}
   </div>
 </section>
 

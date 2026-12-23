@@ -250,20 +250,83 @@
   </section>
 
   <section class="card" aria-labelledby="ai-wz-config-title">
-    <div class="card-head"><div><h2 id="ai-wz-config-title">Serving configuration</h2><p class="hint">Detected from the model — adjust only what you need. RPM/RPD limits are not set here; they belong to each account's quota page.</p></div></div>
+    <div class="card-head"><div><h2 id="ai-wz-config-title">Serving configuration</h2><p class="hint">Everything below is derived from what {{ provider_name }} actually reports for this model. By default the profile serves all of it — no use-case narrowing and no artificial limits. RPM/RPD limits are not set here; they belong to each account's quota page.</p></div></div>
     <div class="card-body stack">
-      <div class="form-grid two">
-        <div class="field"><label for="ai-wz-usecase">Use case</label><select class="input" id="ai-wz-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}" {{ 'selected' if model.suggested_use_case == key }}>{{ info.label }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-wz-variant">Model variant</label><select class="input" id="ai-wz-variant" name="variant"><option value="">None</option>{% for variant in model.variants %}<option value="{{ variant.id }}">{{ variant.label or variant.id }}</option>{% endfor %}</select></div>
-        <div class="field"><span class="label-hint">Context window</span>
-          <div class="check-row ai-wz-context-modes">
-            <label class="check"><input type="radio" name="context_mode" value="flexible" checked> Flexible — adapt to the model</label>
-            <label class="check"><input type="radio" name="context_mode" value="custom"> Set my own</label>
-          </div>
-          <span class="hint" id="ai-wz-native-context">{% if model.context_window %}The model reports a {{ '{:,}'.format(model.context_window) }}-token window.{% else %}The provider did not report a context window.{% endif %}</span>
-        </div>
-        <div class="field" id="ai-wz-custom-context" hidden><label for="ai-wz-context">Custom context window (tokens)</label><input class="input" id="ai-wz-context" name="context_window" type="number" min="1" value="{{ model.context_window or '' }}"></div>
+      <div class="check-row ai-wz-serving-modes">
+        <label class="check"><input type="radio" name="serve_mode" value="provider_all" checked data-ai-wz-serve-mode> <strong>Serve everything the provider provides</strong> <span class="hint">All provider-declared capabilities, modalities, operations, parameters, variants and native limits.</span></label>
+        <label class="check"><input type="radio" name="serve_mode" value="custom" data-ai-wz-serve-mode> Customize serving settings <span class="hint">Override individual fields below; everything else still follows the provider.</span></label>
       </div>
+      <details class="disclosure" data-ai-wz-custom-serving>
+        <summary>Adjust individual settings <span class="hint">(optional)</span></summary>
+        <div class="disclosure-body">
+          <div class="form-grid two">
+            <div class="field"><label for="ai-wz-usecase">Use case <span class="hint">(discovery label only)</span></label><select class="input" id="ai-wz-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}" {{ 'selected' if model.suggested_use_case == key }}>{{ info.label }}</option>{% endfor %}</select><span class="hint">Tags the profile for browsing; never restricts what the model serves.</span></div>
+            <div class="field"><label for="ai-wz-variant">Model variant</label><select class="input" id="ai-wz-variant" name="variant"><option value="">None — provider default</option>{% for variant in model.variants %}<option value="{{ variant.id }}">{{ variant.label or variant.id }}</option>{% endfor %}</select><span class="hint">{% if model.variants %}{{ model.variants|length }} provider-listed variant{{ '' if model.variants|length == 1 else 's' }}; all remain available on each request.{% else %}This provider lists no variants for this model.{% endif %}</span></div>
+            <div class="field"><span class="label-hint">Context window</span>
+              <div class="check-row ai-wz-context-modes">
+                <label class="check"><input type="radio" name="context_mode" value="flexible" checked> Flexible — adapt to the model</label>
+                <label class="check"><input type="radio" name="context_mode" value="custom"> Set my own</label>
+              </div>
+              <span class="hint" id="ai-wz-native-context">{% if model.context_window %}The model reports a {{ '{:,}'.format(model.context_window) }}-token window.{% else %}The provider did not report a context window.{% endif %}</span>
+            </div>
+            <div class="field" id="ai-wz-custom-context" hidden><label for="ai-wz-context">Custom context window (tokens)</label><input class="input" id="ai-wz-context" name="context_window" type="number" min="1" value="{{ model.context_window or '' }}"></div>
+            <div class="field" id="ai-wz-custom-output"><label for="ai-wz-max-output">Custom max output (tokens)</label><input class="input" id="ai-wz-max-output" name="max_output_tokens" type="number" min="1" value="{{ model.max_output_tokens or '' }}"><span class="hint">Leave blank to use the provider's native limit{% if model.max_output_tokens %} ({{ '{:,}'.format(model.max_output_tokens) }} tokens){% endif %}.</span></div>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="ai-wz-provider-config-title">
+    <div class="card-head"><div><h2 id="ai-wz-provider-config-title">What {{ provider_name }} actually provides</h2><p class="hint">Directly from the provider's discovery data for <span class="mono">{{ model.model_id }}</span>. Fields the provider did not report are left unset — nothing is guessed.</p></div></div>
+    <div class="card-body stack">
+      <div class="ai-profile-summary">
+        <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if model.context_window %}{{ '{:,}'.format(model.context_window) }} tokens{% else %}Not reported{% endif %}</strong></div>
+        <div class="ai-profile-summary-item"><span class="label-hint">Max output</span><strong>{% if model.max_output_tokens %}{{ '{:,}'.format(model.max_output_tokens) }} tokens{% else %}Not reported{% endif %}</strong></div>
+        <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span><strong>{% if model.reasoning.get('supported') %}{{ model.reasoning.get('mode', 'supported') }}{% else %}Not reported{% endif %}</strong>{% if model.reasoning.get('supported') and (model.reasoning.get('efforts') or model.reasoning.get('thinking_types')) %}<p class="hint">{{ (model.reasoning.get('efforts') or model.reasoning.get('thinking_types'))|join(', ') }}</p>{% endif %}</div>
+        <div class="ai-profile-summary-item"><span class="label-hint">Pricing (per 1M tokens)</span><strong>{% if model.input_cost_per_million is not none or model.output_cost_per_million is not none %}${{ '%.2f'|format(model.input_cost_per_million or 0) }} in / ${{ '%.2f'|format(model.output_cost_per_million or 0) }} out{% else %}Not reported{% endif %}</strong></div>
+      </div>
+      <div class="form-grid two">
+        <div><span class="label-hint">Input modalities (understands)</span><div class="ai-cap-chips">{% for modality in model.input_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div></div>
+        <div><span class="label-hint">Output modalities (produces)</span><div class="ai-cap-chips">{% for modality in model.output_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div></div>
+      </div>
+      <div>
+        <span class="label-hint">Detected capabilities ({{ model.capabilities|length }})</span>
+        <div class="ai-cap-chips">{% for cap in model.capabilities %}{% set state_entry = model.capability_states.get(cap) %}<span class="badge badge-cap-{{ state_entry.state if state_entry else 'supported' }}" title="{{ cap }}{% if state_entry and state_entry.evidence %} · {{ state_entry.evidence[0].source }}: {{ state_entry.evidence[0].method }}{% endif %}">{{ capability_labels.get(cap, cap) }}</span>{% else %}<span class="hint">Not reported by provider</span>{% endfor %}</div>
+      </div>
+      <details class="disclosure">
+        <summary>API operations <span class="hint">({{ model.endpoints|length }} reported)</span></summary>
+        <div class="disclosure-body">
+          {% if model.endpoints %}
+          <div class="table-wrap"><table class="data-table"><caption class="sr-only">Provider-declared API operations</caption><thead><tr><th scope="col">Type</th><th scope="col">Method</th><th scope="col">Path / operation</th><th scope="col">Streaming</th></tr></thead><tbody>
+            {% for endpoint in model.endpoints %}<tr><td data-label="Type"><span class="badge">{{ endpoint.type }}</span></td><td data-label="Method"><span class="mono">{{ endpoint.method }}</span></td><td data-label="Path"><span class="hint mono">{{ endpoint.path }}</span></td><td data-label="Streaming">{{ 'yes' if endpoint.streaming else 'no' }}</td></tr>{% endfor %}
+          </tbody></table></div>
+          {% else %}<p class="hint">Not reported by provider.</p>{% endif %}
+        </div>
+      </details>
+      <details class="disclosure">
+        <summary>Supported parameters <span class="hint">({{ model.parameters|length }} reported)</span></summary>
+        <div class="disclosure-body">
+          {% if model.parameters %}
+          <div class="table-wrap"><table class="data-table"><caption class="sr-only">Provider-declared request parameters</caption><thead><tr><th scope="col">Parameter</th><th scope="col">Source</th><th scope="col">Details</th></tr></thead><tbody>
+            {% for parameter in model.parameters %}<tr><td data-label="Parameter"><span class="mono">{{ parameter.name }}</span></td><td data-label="Source"><span class="hint">{{ parameter.source }}</span></td><td data-label="Details">{% if parameter.allowed or parameter.enum %}<span class="hint">allowed: {{ (parameter.allowed or parameter.enum)|join(', ') }}</span>{% endif %}{% if parameter.default is not none %}<span class="hint">default: {{ parameter.default }}</span>{% endif %}{% if parameter.maximum is not none %}<span class="hint">max: {{ parameter.maximum }}</span>{% endif %}{% if parameter.declared is not none %}<span class="hint">declared: {{ parameter.declared }}</span>{% endif %}{% if parameter.description %}<span class="hint">{{ parameter.description }}</span>{% endif %}{% if not parameter.allowed and not parameter.enum and parameter.default is none and parameter.maximum is none and parameter.declared is none and not parameter.description %}<span class="hint">—</span>{% endif %}</td></tr>{% endfor %}
+          </tbody></table></div>
+          {% else %}<p class="hint">Not reported by provider.</p>{% endif %}
+        </div>
+      </details>
+      <details class="disclosure">
+        <summary>Model variants <span class="hint">({{ model.variants|length }} reported)</span></summary>
+        <div class="disclosure-body">
+          <div class="ai-cap-chips">{% for variant in model.variants %}<span class="badge badge-ai-variant" title="{{ variant.kind }}">{{ variant.label }}{% if variant.id != variant.label %} ({{ variant.id }}){% endif %}</span>{% else %}<span class="hint">Not reported by provider.</span>{% endfor %}</div>
+        </div>
+      </details>
+      {% if model.metadata %}
+      <details class="disclosure">
+        <summary>Verbatim provider declarations <span class="hint">({{ model.metadata|length }} fields, preserved as received)</span></summary>
+        <div class="disclosure-body"><pre class="code-block large">{{ model.metadata|tojson(indent=2) }}</pre></div>
+      </details>
+      {% endif %}
+      <p class="hint">Source: {{ model.source or 'catalog' }}{% if model.discovered_at %} · discovered {{ model.discovered_at }}{% endif %}</p>
     </div>
   </section>
 </form>
