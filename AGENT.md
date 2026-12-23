@@ -268,6 +268,10 @@ cheap.
 
 Workflow accelerators:
 
+- **Profile API URL** — `/p/{project_id}/{profile_slug}/v1` is project-qualified,
+  so profiles with the same slug in different projects cannot collide. Its
+  bearer key is generated on the profile detail page and shown once.
+
 - **Add API key** — open the provider and click *Add API key*; keys rotate and
   fail over automatically. No new provider connection is created.
 - **Duplicate** — providers often meter quotas per model. Duplicate an MCP

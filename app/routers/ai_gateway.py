@@ -39,11 +39,13 @@ from app.ai.adapters import ProviderCallError, call_provider
 from app.ai.models import AIModel
 from app.ai.routing import RoutingError, apply_quota_state, mark_success, select_credential
 from app.database import get_db
+from app.project_context import get_project_id
 from app.security import decrypt_secret, require_api_scope
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
+profile_router = APIRouter(tags=["AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 GATEWAY_TIMEOUT = 90.0
@@ -338,6 +340,22 @@ async def gateway_chat_completions(
     requested_model = str(body.get("model") or "")
     try:
         scoped_model = await _profile_token_model(db, principal)
+        profile_route = getattr(request.state, "profile_route", None)
+        if profile_route:
+            project_id, profile_slug = profile_route
+            if project_id != get_project_id(db):
+                raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+            profile = next(
+                (item for item in await catalog.list_profiles(db) if item.get("slug") == profile_slug),
+                None,
+            )
+            if not profile or not profile.get("enabled") or not profile.get("model_id"):
+                raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+            if scoped_model is not None and str(principal.get("profile_id")) != str(profile["id"]):
+                raise GatewayError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed")
+            scoped_model = await catalog.get_model(db, str(profile["model_id"]))
+            if scoped_model is None or not scoped_model.enabled:
+                raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
         if scoped_model is not None:
             aliases = {
                 value
@@ -372,6 +390,52 @@ async def gateway_chat_completions(
         logger.exception("AI gateway error")
         return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
     return JSONResponse(status_code=200, content=_chat_completion_response(response_model, response, served))
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/chat/completions")
+async def profile_gateway_chat_completions(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """OpenAI-compatible chat endpoint bound to one project profile."""
+    request.state.profile_route = (project_id, profile_slug)
+    return await gateway_chat_completions(request, db, principal)
+
+
+@profile_router.get("/p/{project_id}/{profile_slug}/v1/models")
+async def profile_gateway_models(
+    project_id: str,
+    profile_slug: str,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Expose only the selected profile model on a profile-specific base URL."""
+    try:
+        if project_id != get_project_id(db):
+            raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+        profile = next(
+            (item for item in await catalog.list_profiles(db) if item.get("slug") == profile_slug),
+            None,
+        )
+        if not profile or not profile.get("enabled") or not profile.get("model_id"):
+            raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+        if principal.get("profile_id") and str(principal["profile_id"]) != str(profile["id"]):
+            raise GatewayError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed")
+        model = await catalog.get_model(db, str(profile["model_id"]))
+        if model is None or not model.enabled:
+            raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
+        return JSONResponse(status_code=200, content={"object": "list", "data": [{
+            "id": model.provider_model_id,
+            "object": "model",
+            "created": int(model.discovered_at.timestamp()) if model.discovered_at else 0,
+            "owned_by": model.provider_key,
+            "display_name": model.display_name or model.provider_model_id,
+        }]})
+    except GatewayError as exc:
+        return _error_response(exc)
 
 
 @router.get("/models")

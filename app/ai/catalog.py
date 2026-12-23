@@ -1235,6 +1235,7 @@ def public_profile(
 ) -> dict[str, Any]:
     return {
         "id": record.id,
+        "project_id": record.project_id,
         "provider_key": record.provider_key,
         "slug": record.slug,
         "name": record.name,

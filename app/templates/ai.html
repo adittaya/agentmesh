@@ -833,6 +833,7 @@
   <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search profiles…"></label></div>
   <div class="list">
     {% for profile in profiles %}
+    {% set profile_api_base = mcp_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
     <article class="list-item" data-search-row data-search-text="{{ profile.name }} {{ profile.provider_key }} {{ profile.slug }} {{ profile.model.name if profile.model else '' }} {{ profile.use_case_label or '' }}">
       <div class="list-main--grow">
         <strong>{{ profile.name }}</strong>
@@ -854,13 +855,13 @@
           {% if profile.model.rate_limits.rpm %}<span class="badge">{{ profile.model.rate_limits.rpm }} RPM/provider hint</span>{% endif %}
           {% if profile.model.rate_limits.rpd %}<span class="badge">{{ profile.model.rate_limits.rpd }} RPD/provider hint</span>{% endif %}
           {% endif %}
-          <code class="hint mono">{{ mcp_base }}/v1</code>
+          <code class="hint mono">{{ profile_api_base }}</code>
           {% endif %}
         </div>
       </div>
       <div class="list-actions ai-list-actions">
         <a class="btn btn-sm" href="/ai/profiles/detail/{{ profile.id }}">{{ icon('edit') }} {{ 'Set up' if not profile.model_id else 'Edit' }}</a>
-        {% if profile.model_id %}<button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1" data-copy-label="Gateway base URL copied.">{{ icon('copy') }} Copy base URL</button>{% endif %}
+        {% if profile.model_id %}<button type="button" class="btn btn-sm" data-copy="{{ profile_api_base }}" data-copy-label="Profile base URL copied.">{{ icon('copy') }} Copy base URL</button>{% endif %}
         {% if profile.provider_key %}<a class="btn btn-sm" href="/ai/providers/{{ profile.provider_key }}#ai-provider-detail-keys-title">{{ icon('key') }} Add API key</a>{% endif %}
         <form method="post" action="/ai/profiles/{{ profile.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if profile.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if profile.enabled else 'Enable' }}</button></form>
         <details class="disclosure ai-duplicate"><summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary><form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-duplicate-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ profile.name }} (copy)"></label><button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Duplicate</button></form></details>
@@ -956,8 +957,10 @@
 </section>
 
 <section class="card" aria-labelledby="ai-profile-tokens-title">
-  <div class="card-head"><div><h2 id="ai-profile-tokens-title">Profile bearer tokens</h2><p class="hint">Generate a client token locked to this profile's model and provider. Use it as <code>Authorization: Bearer &lt;token&gt;</code> on <code>/v1/chat/completions</code>.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-tokens-title">Connect an app</h2><p class="hint">Use this project-qualified endpoint to target this profile directly. Create a bearer key below for your client.</p></div></div>
   <div class="card-body stack">
+    {% set profile_api_base = mcp_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
+    <div class="field"><span class="label-hint">Profile API base URL</span><div class="copy-field"><code class="mono">{{ profile_api_base }}</code><button type="button" class="btn btn-sm" data-copy="{{ profile_api_base }}" data-copy-label="Profile base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy URL</button></div></div>
     {% if new_profile_token %}
     <div class="info-state">
       <strong>Token created: {{ new_profile_token.name }}</strong> — copy it now; it won't be shown again.
@@ -965,14 +968,14 @@
         <span class="field-label">Bearer token</span>
         <div class="copy-field"><code>{{ new_profile_token.raw }}</code><button type="button" class="btn btn-sm" data-copy="{{ new_profile_token.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button></div>
       </div>
-      <p class="hint mt-2">Example: <code>curl {{ mcp_base }}/v1/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "Content-Type: application/json" -d '{"model": "{{ profile_model.model_id if profile_model else '' }}", "messages": [{"role": "user", "content": "Hello"}]}'</code></p>
+      <p class="hint mt-2">Example: <code>curl {{ profile_api_base }}/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'</code></p>
     </div>
     {% endif %}
     <form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-pd-token-name">Token name <span class="hint">(optional)</span></label><input class="input" id="ai-pd-token-name" name="name" maxlength="120" placeholder="my-app"></div>
-        <div class="field"><label>&nbsp;</label><button type="submit" class="btn btn-primary">{{ icon('key') }} Generate bearer token</button></div>
+        <div class="field"><label for="ai-pd-token-name">Key name <span class="hint">(optional)</span></label><input class="input" id="ai-pd-token-name" name="name" maxlength="120" placeholder="my-app"></div>
+        <div class="field"><label>&nbsp;</label><button type="submit" class="btn btn-primary">{{ icon('key') }} Generate API key</button></div>
       </div>
       <p class="hint">Only <code>ai_gateway</code> access for <span class="mono">{{ profile.provider_key }} · {{ profile_model.model_id if profile_model else profile.model_id }}</span>. The token is stored as a hash and deleted immediately when you remove it or delete this profile.</p>
     </form>
