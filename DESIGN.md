@@ -1,46 +1,48 @@
-# Design System: AgentMesh — "Warm Tidal Ink"
+# Design System: AgentMesh — "Lime & Ink"
 
 `DESIGN.md` is the single source of truth for the AgentMesh control plane UI. The live app (`app/static/css/app.css`), the Jinja templates and the linked design artifacts follow this system.
 
-**Direction:** a dark-first operator surface that feels like a precision instrument, not a marketing page or a 2018 admin template. Warm near-black ink and paper neutrals, layered surfaces, one muted sea-glass accent, large display metrics, soft radii, tight type, quiet status chips, and an 8px rhythm. Light mode is a warm paper counterpart, not a separate brand. The scale and polish borrow from Nixtio's clean dashboard work; no sample data, photos or copy were copied.
+**Direction:** a white-first control panel that helps people connect agents and get useful work running quickly. Pair crisp white surfaces and charcoal work areas with a bright lime action color, compact labels and an 8px spacing rhythm. Keep one obvious primary action per page and show the next step beside the current task. Dark mode remains available as an explicit preference.
 
 The management information order stays attention-first: **what needs action → health/status with freshness → live work with failure reasons → next-step guidance → shortcuts → reference data**. Every problem card offers its next action where it is seen; no operator transcribes an ID or token between pages.
 
 ## 1. Visual Theme & Atmosphere
 
-A **layered ink workspace**: a warm near-black canvas, raised charcoal planes, hairline borders, and a single desaturated sea-glass teal accent. Depth comes from surface layering, soft contact shadows and a very subtle top ambient wash — never from stacked glows, gradients or colorful icon tiles. The mood is **calm, engineered, dependable**.
+A **bright, practical workspace**: white canvas and cards, cool gray section surfaces, fine borders, charcoal code panels and a vivid lime action color. Lime buttons use dark text; deep olive carries small links and focus details where contrast matters. Depth comes from spacing and light borders, with restrained shadows only for floating navigation and dialogs. The mood is **clear, quick, dependable**.
 
 Apple's foundations still govern decisions: purpose, agency, responsibility, familiarity, flexibility, simplicity (not minimalism), craft, delight. Delight is a by-product of the other seven, never confetti added on top.
 
-Dark mode is the primary identity. Light mode keeps the same geometry, type and component contract; only token values change.
+The default appearance is white even when the device prefers dark mode. A user can opt into the dark palette with the theme control; layout, wording and component behavior remain the same.
 
 ## 2. Color Palette & Roles
 
 Ramps were generated in OKLCH and converted to hex. Contrast below was measured on rendered pairs, not guessed.
 
-### Light theme (default)
+### White theme (default)
 
-| Role | Token | Value | Measured contrast |
+| Role | Token | Value | Use |
 |---|---|---|---|
-| Canvas | `--bg` | `#f5f3ec` | text on canvas **15.72:1** |
-| Surface | `--surface` | `#ffffff` | text on surface **17.45:1** |
-| Surface 2 | `--surface-2` | `#eeece4` | muted on surface 2 **5.32:1** |
-| Surface 3 | `--surface-3` | `#e2dfd4` | — |
-| Line | `--line` | `#d8d5c9` | structural hairline |
-| Whisper line | `--line-soft` | `rgba(26,26,22,0.08)` | internal divider |
-| Text | `--text` | `#1a1a16` | — |
-| Quiet | `--muted` | `#5f6157` | on surface **6.30:1** |
-| Faint | `--faint` | `#6b6e62` | on surface **5.21:1** |
-| Accent (sea-glass) | `--accent` | `#0e7068` | white on accent **5.94:1** |
-| Accent hover | `--accent-strong` | `#0a5d56` | — |
+| Canvas | `--bg` | `#ffffff` | white page canvas |
+| Surface | `--surface` | `#ffffff` | cards and dialogs |
+| Surface 2 | `--surface-2` | `#f5f7fa` | grouped controls and alternate rows |
+| Surface 3 | `--surface-3` | `#edf1f6` | selected or inset surface |
+| Line | `--line` | `#e0e6ee` | structural border |
+| Whisper line | `--line-soft` | `rgba(23,34,51,0.08)` | internal divider |
+| Text | `--text` | `#172235` | primary content |
+| Quiet | `--muted` | `#536176` | supporting text |
+| Faint | `--faint` | `#68778b` | secondary labels |
+| Accent (olive) | `--accent` | `#4b5c00` | links, focus and active states |
+| Accent hover | `--accent-strong` | `#344100` | hovered links and focus details |
 | Accent ink | `--accent-ink` | `#ffffff` | — |
-| Accent soft | `--accent-soft` | `#e4f2ee` | — |
-| Accent border | `--accent-border` | `#a9d4cb` | — |
-| Success | `--success` | `#177a4b` | on soft **4.75:1** |
-| Warning | `--warning` | `#9a5b00` | on soft **4.98:1** |
-| Danger | `--danger` | `#c43d4c` | on soft **4.61:1** |
+| Accent soft | `--accent-soft` | `#f1f6d6` | selected navigation and quiet emphasis |
+| Accent border | `--accent-border` | `#d8e492` | selected control border |
+| Action fill | `--action-accent` | `#c5e51b` | primary buttons and brand mark |
+| Action ink | `--action-accent-ink` | `#182000` | text on lime actions |
+| Success | `--success` | `#16734c` | healthy states |
+| Warning | `--warning` | `#946000` | attention states |
+| Danger | `--danger` | `#bf3d4f` | error and destructive states |
 
-Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f5ec`, `#fff4df` and `#fff0f1`.
+Focus ring: `rgba(179,211,16,0.28)`. Use semantic status text and dots on neutral surfaces; do not flood the page with status colors.
 
 ### Dark theme
 
@@ -55,16 +57,16 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 | Text | `--text` | `#eeeae1` | — |
 | Quiet | `--muted` | `#b8b3a7` | on surface **8.59:1** |
 | Faint | `--faint` | `#9a978c` | on surface **6.14:1** |
-| Accent | `--accent` | `#5fc2b5` | on surface **8.44:1** |
-| Accent hover | `--accent-strong` | `#4bb0a3` | — |
-| Accent ink | `--accent-ink` | `#06221f` | on accent **7.86:1** |
-| Accent soft | `--accent-soft` | `rgba(95,194,181,0.10)` | — |
-| Accent border | `--accent-border` | `rgba(95,194,181,0.28)` | — |
+| Accent | `--accent` | `#d2ed56` | lime detail |
+| Accent hover | `--accent-strong` | `#e0f580` | — |
+| Accent ink | `--accent-ink` | `#132000` | — |
+| Accent soft | `--accent-soft` | `rgba(197,229,27,0.12)` | — |
+| Accent border | `--accent-border` | `rgba(197,229,27,0.34)` | — |
 | Success | `--success` | `#4fb57a` | on surface **7.03:1** |
 | Warning | `--warning` | `#e2b45c` | on surface **9.33:1** |
 | Danger | `--danger` | `#e8797f` | on surface **6.39:1** |
 
-**Rules:** sea-glass marks the single primary action, active navigation, focus and links. Status colors carry meaning only (green healthy, amber idle/degraded, red error/offline) and always pair with a label and a dot. Status chips use a neutral surface with semantic text, never a loud filled badge. One accent hue only; anything within 15° reads as the same color. Never use a token outside its role. Text on alpha surfaces must be measured on the rendered result.
+**Rules:** lime marks primary actions and the brand; olive marks links, active navigation and focus text. Primary action text stays dark for strong contrast. Status colors carry meaning only (green healthy, amber idle/degraded, red error/offline) and always pair with a label and a dot. Status chips use a neutral surface with semantic text, never a loud filled badge. Keep lime concentrated on actions and selection details. Never use a token outside its role.
 
 ## 3. Typography
 
@@ -88,22 +90,23 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 
 ## 5. Components (visual contract)
 
-- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius. Primary = sea-glass fill + dark ink; secondary/ghost = surface fill + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
+- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius. Primary = lime fill + dark text; secondary/ghost = white surface + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
 - **Cards** (`.card`, `.metric-card`, `.item-card`): grouped-list surfaces, `18px` radius, visible hairline border, one soft contact shadow. Head `16px 18px`; body `18px`; rows separated by inset whisper dividers.
+- **Code and output** (`.code-panel`, `.output-body`): charcoal work surfaces with off-white monospace content. Keep lime for small highlights and active controls so logs remain easy to read.
 - **Top bar**: sticky `56px` glass bar on phones, `64px` on desktop. Brand mark is a filled accent squircle; project switcher is a full-width neutral pill on phones; theme and account controls are equal square icon buttons.
-- **Navigation**: desktop links plus More; phone tab bar is a floating six-segment glass bar — **Overview, Agents, Tasks, Connect, Files, More** — with one accent-tinted active segment. Tab labels are scoped to the bar so they can never leak into the More page. More opens a full-screen page grouped into Workspace, Agent & API and Settings.
+- **Navigation**: desktop links plus More; phone tab bar is a floating five-segment white bar — **Overview, Connect, Colab, AI, More** — with one blue-tinted active segment. These destinations follow the agent setup and run workflow. Files stay in More, with quick access from Overview. Tab labels are scoped to the bar so they can never leak into the More page. More opens a full-screen page grouped into Workspace, Agent & API, AI and Settings.
 - **Inputs** (`.input`, `.select`, `textarea.input`): `48px`, `12px` radius, surface fill, line border; focus swaps to accent border + `3px` focus ring. Placeholder faint. Checkbox rows `44px`.
 - **Badges & status**: `999px` pills, sentence case. Neutral fill and border with a semantic dot + text; success green, idle/degraded amber, error/offline red. No filled amber blocks competing with the primary action.
 - **Auth card**: `460px` max, `18px` radius, generous padding, full-width primary button, inline semantic alerts, accessible password toggles.
-- **Quick tiles / stats**: `76px` min-height tiles, `18px` radius, icon + two-line label. The attention card is the single hero with a `1.125rem` title and a `4px` danger rail; the four metric cards are equal `142px` links with `40px` icon tiles and a `2.25rem` tabular value, one line of context, explicit destination.
+- **Quick tiles / stats**: `72px` min-height workflow tiles, `16px` radius, icon, action title and one plain-language description. The attention card is the single hero with a `1.125rem` title and a `4px` danger rail; metric cards use a large tabular value, short context and explicit destination.
 - **Toasts**: one system. Material card with semantic leading edge, `role="alert"` for errors, `role="status"` otherwise, safe-area offset.
 - **Live regions**: polling preserves focus, shows "Updated HH:MM:SS", marks `aria-busy`, backs off on failure; failed tasks show the reason inline.
 - **Approval gates**: explicit gate card with a copyable token; irreversible actions use a named dialog with a focus trap and safe-area padding.
 
 ## 6. Layout & Responsive
 
-- Desktop content capped at `1040px`, centered, `30px 24px 40px`; canvas extends to `1280px`.
-- Two-column metric/quick grids at every phone width (including 320px), four on desktop; form grids two-up at `≥760px`. Tables become labelled cards below `700px`.
+- Desktop content capped at `1160px`, centered with responsive `14–24px` gutters; the page canvas stays white.
+- Metrics use two columns on phones, four on wide screens. Workflow shortcuts stack on phones and become three columns at `≥760px`; form grids become two-up at the same breakpoint. Tables become labelled cards below `700px`.
 - Spacing: `4px/8px` baseline; `12–24px` between cards, `16–18px` card padding, `20px` page-head margin, `12px` form gap.
 - Structural breakpoints: `760px` (nav), `700px` (tables), `359px` (extra-narrow guards) only. Every interactive control ≥`44px`; safe-area insets on every fixed or modal surface.
 - Long tool names wrap. **No horizontal page scroll at any width**; the project menu is viewport-anchored. Content has `108px + safe-area` bottom padding so the floating tab bar never permanently covers data.
@@ -114,25 +117,24 @@ Focus ring: `rgba(14,112,104,0.20)`. Soft success/warning/danger fills are `#e6f
 - Progressive disclosure without hiding the page's primary job. Meaningful empty states tell the user what to do next; the Overview checklist turns setup into checkable steps with quiet status text, not loud badges.
 - Canonical surfaces: one place to create access keys, one to manage tool permissions, one to configure provider credentials.
 - Plain language: "Connected accounts", "Access keys", "Sandbox profile", "Project"; sentence case everywhere.
-- One job per page: Overview = status + shortcuts; Agents = profiles and setup; Tasks = orchestration and failure reasons; Connect = integrations and links; Files = workspace files; More = the full directory.
+- One job per page: Overview = status and next actions; Connect = MCP links, permissions and readiness; Colab = notebook execution and GPU sessions; AI = providers, credentials, models and AI MCP instances; More = the full directory, including files, projects, integrations and agent tools.
 
 ## 8. Implementation Notes
 
-- All visual values are CSS custom properties in `:root`; dark values apply via `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark)` when no explicit choice is stored.
-- The final `Warm Tidal Ink` cascade block is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
-- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; clearing it returns to OS preference.
+- All visual values are CSS custom properties in `:root`; the white palette is the default regardless of OS preference, and dark values apply only via `:root[data-theme="dark"]`.
+- The final `Lime & Ink` cascade block is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
+- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; the default stays white until the user explicitly selects dark mode.
 - Never introduce raw hex/rgba literals in templates or component CSS — add a role token instead. Keep `DESIGN.md` in sync with the app.
 
 ## 9. Mobile-first information architecture
 
-The phone is the primary canvas, not a shrunken desktop. The mobile shell uses six persistent destinations, ordered by operator frequency: **Overview → Agents → Tasks → Connect → Files → More**.
+The phone is the primary canvas, not a shrunken desktop. The mobile shell uses five persistent destinations, ordered by operator frequency: **Overview → Connect → Colab → AI → More**. Desktop navigation exposes the same four primary pages and keeps the rest under More.
 
 - **Overview** — project health, attention, live work and next actions.
-- **Agents** — sandbox profiles and the agent setup guide.
-- **Tasks** — orchestration, batches and failure reasons.
-- **Connect** — integrations, connected accounts and MCP links.
-- **Files** — workspace files and packages.
-- **More** — a **full-screen navigation page**, not a floating sheet. It hides the tab bar while open, has its own title and close control, and groups every remaining destination into three labelled sections: **Workspace**, **Agent & API**, **Settings**. Each row has an icon, a plain-language description and a chevron; only one column is ever scanned. Exactly one tab is active: primary pages light their own tab, every other page lights More.
+- **Connect** — MCP links, tool permissions, connection readiness and Sandbox compatibility.
+- **Colab** — notebook execution, runtimes and GPU sessions.
+- **AI** — providers, credentials, model catalog and MCP endpoints.
+- **More** — a **full-screen navigation page**, not a floating sheet. It hides the tab bar while open, has its own title and close control, and groups every remaining destination into four labelled sections: **Workspace**, **Agent & API**, **AI**, **Settings**. Files and packages live in these sections. Each row has an icon, a plain-language description and a chevron; only one column is ever scanned. Exactly one tab is active: primary pages light their own tab, every other page lights More.
 
 The attention-first order is unchanged, but the dashboard opens with a single context header: eyebrow **Project dashboard**, the project name as `h1`, one short description, and a **Live · Workspace health** line with semantic coloring. The primary CTA is the next best action; the secondary CTA is always visible underneath on phones.
 
@@ -144,7 +146,7 @@ Spacing follows an 8px rhythm with 16–18px card padding, 44–48px touch targe
 
 ## 10. Dark palette contract
 
-The dark theme is the primary developer-dashboard identity. Its role tokens are aligned to the Warm Tidal Ink palette so every surface is predictable:
+The dark theme is optional. Its role tokens retain the earlier ink palette so the same page structure remains readable when a user chooses dark mode:
 
 | Role | Token | Dark value |
 |---|---|---|
@@ -156,21 +158,15 @@ The dark theme is the primary developer-dashboard identity. Its role tokens are 
 | Text primary / secondary | `--text` / `--muted` | `#eeeae1` / `#b8b3a7` |
 | Success / warning / danger | `--success` / `--warning` / `--danger` | `#4fb57a` / `#e2b45c` / `#e8797f` |
 
-Soft variants stay as low-chroma tints of those hues so status colour accents content without flooding it. The attention card uses the neutral card surface with danger reserved for the rail, icon, eyebrow, count, tag and action. Status labels are neutral pills with semantic text and dots, never filled warning blocks. Light mode keeps the warm paper palette and its independently measured contrast pairs.
+Soft variants stay as low-chroma tints of those hues so status color accents content without flooding it. The attention card uses the neutral card surface with danger reserved for the rail, icon, eyebrow, count, tag and action. Status labels are neutral pills with semantic text and dots, never filled warning blocks. White mode stays the default across device preferences.
 
 Type uses a single `--font-sans` stack beginning with Inter and falling back to the Apple system stack; no webfont is fetched. `--fs-*` tokens define the mobile-first scale (28/21/17/15/13/13px) with desktop overrides (32/24/18/16/14/14px). `.metric-value` keeps its own large tabular scale.
 
-## 11. Sandbox profile form
+## 11. Colab workspace and compatibility
 
-The add-profile form is a progressive-enhancement contract built on the existing server-rendered POST to `/dashboard/sandbox`. Its field names, CSRF token, redirect and flash feedback are unchanged; JavaScript only improves the experience:
+`/colab` is the compute workspace. It helps the user find or start a runtime, create or resume a session, execute code and inspect files. Show the active Google account and runtime state near the relevant actions; explain Google-side capacity or quota errors inline. The Colab access-token flow lives at `/colab/token` and is separate from routine execution.
 
-- **Required** group: profile name, machine size and CodeSandbox API token. A 44px **Show / Hide** toggle reveals the token without persisting it anywhere; the server never re-renders the value.
-- **Advanced settings** (`<details>`): existing sandbox ID, optional. Nothing is removed from the backend contract.
-- **Validation**: required fields are checked on blur and on submit using the shared `.field-error` / `aria-invalid` pattern. The submit button is disabled until all required fields are filled, and shows a spinner plus `Creating profile…` while the request is in flight.
-- **Feedback**: inline `role="status"` text for progress, with the existing flash-toast channel for server success/error results.
-- Destructive operations keep the shared confirmation dialog, and tokens are encrypted at rest and never displayed after creation.
-
-The same token toggle is available on the "Replace API key" field in profile settings.
+CodeSandbox is not an active provider. Do not show CodeSandbox credentials, setup instructions or profile creation in the product UI. `/sandboxes` and `/orchestration` are retired compatibility URLs that redirect to Colab. `/Sandbox/MCP` remains only for existing clients and maps legacy `sandbox_*` names to Colab-backed tools; `/Collab/MCP` is the canonical endpoint for new integrations.
 
 ## 12. Prototype alignment across secondary pages
 
@@ -180,7 +176,7 @@ The static HTML prototype was used as a layout reference only. Its real patterns
 - **Navigation completeness** — Projects is a first-class destination in the More directory, so every page is reachable on a phone. Section counts in the More directory are derived from the link lists and cannot drift.
 - **Dense records as cards** — wide task, file, endpoint and plan tables become `.item-card` rows on small screens. Each card keeps a strong title, a compact metadata line and full-width error text; long IDs and URLs are copyable and wrap instead of forcing horizontal scrolling.
 - **Progressive disclosure** — advanced configuration stays collapsed, search/filter toolbars stay above the records, and empty states carry an icon plus a CTA to a real existing route.
-- **Narrow-screen guards** — action rows wrap, growable list content can shrink below 480px, and code values wrap anywhere. The six-tab bar, `108px + safe-area` content padding and aligned dark tokens remain unchanged.
+- **Narrow-screen guards** — action rows wrap, growable list content can shrink below 480px, and code values wrap anywhere. The five-tab bar, `108px + safe-area` content padding and aligned dark tokens remain unchanged.
 - **Project-scoped OAuth setup** — every project card prints its own Google callback URL with a copy button. The value comes from that project's saved config or the default `/{project_id}/auth/google/callback` path; no client secret is ever shown. The Connections form reminds the owner that credentials are per project and that a rotated client secret must be saved again.
 - **OAuth failure guidance** — Google `invalid_client`, `redirect_uri_mismatch` and `invalid_grant` responses are translated into actionable messages during the callback. No secret or raw Google error body is echoed back to the browser.
 

@@ -662,14 +662,14 @@ def test_home_bottom_nav_matches_its_five_destinations(client: TestClient) -> No
     assert created.status_code == 303
 
     home = client.get("/").text
-    for marker in ("Day-one setup", "Shortcuts", "API docs", "agent.md"):
+    for marker in ("Day-one setup", "Get started quickly", "API docs", "agent.md"):
         assert marker in home, f"Home page is missing {marker}"
     nav = re.search(r'<nav class="bottom-nav".*?</nav>', home, re.S)
     assert nav, "Home page has no mobile bottom navigation"
     tabs, _, sheet = nav.group(0).partition('<details class="more-sheet"')
     assert tabs.count("<a ") == 4
     assert "</details>" in sheet
-    for label in ("Overview", "Colab", "AI", "Files", "More"):
+    for label in ("Overview", "Connect", "Colab", "AI", "More"):
         assert f"<span>{label}</span>" in nav.group(0)
 
     css = (Path(__file__).resolve().parents[1] / "app/static/css/app.css").read_text()

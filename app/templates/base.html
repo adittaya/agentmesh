@@ -5,8 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f5f3ec" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0b0b0a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentMesh">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -22,7 +21,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   {# Only pages with no primary tab light up More; otherwise two tabs appear active at once. #}
-  {% set secondary = current_page not in ['dashboard', 'sandboxes', 'guide', 'orchestration', 'integrations', 'connections', 'mcp', 'files'] %}
+  {% set secondary = current_page not in ['dashboard', 'mcp', 'colab', 'ai'] %}
 
   <header class="topbar">
     <a class="brand" href="/" aria-label="AgentMesh home">
@@ -64,8 +63,9 @@
 
     <nav class="desktop-nav" aria-label="Primary">
       <a href="/" class="{% if current_page == 'dashboard' %}active{% endif %}" {% if current_page == 'dashboard' %}aria-current="page"{% endif %}>Overview</a>
-      <a href="/projects" class="{% if current_page == 'projects' %}active{% endif %}" {% if current_page == 'projects' %}aria-current="page"{% endif %}>Projects</a>
-      <a href="/integrations" class="{% if current_page == 'integrations' %}active{% endif %}" {% if current_page == 'integrations' %}aria-current="page"{% endif %}>Integrations</a>
+      <a href="/mcp" class="{% if current_page == 'mcp' %}active{% endif %}" {% if current_page == 'mcp' %}aria-current="page"{% endif %}>Connect</a>
+      <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}" {% if current_page == 'colab' %}aria-current="page"{% endif %}>Colab</a>
+      <a href="/ai" class="{% if current_page == 'ai' %}active{% endif %}" {% if current_page == 'ai' %}aria-current="page"{% endif %}>AI</a>
       <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %}>Files</a>
 
       <details class="more-menu" data-menu>
@@ -101,6 +101,10 @@
       {{ icon('home') }}
       <span>Overview</span>
     </a>
+    <a href="/mcp" class="{% if current_page == 'mcp' %}active{% endif %}" {% if current_page == 'mcp' %}aria-current="page"{% endif %} aria-label="Connect — MCP links, tools and permissions">
+      {{ icon('link') }}
+      <span>Connect</span>
+    </a>
     <a href="/colab" class="{% if current_page == 'colab' %}active{% endif %}" {% if current_page == 'colab' %}aria-current="page"{% endif %} aria-label="Colab — run notebooks and GPU sessions">
       {{ icon('sparkles') }}
       <span>Colab</span>
@@ -108,10 +112,6 @@
     <a href="/ai" class="{% if current_page == 'ai' %}active{% endif %}" {% if current_page == 'ai' %}aria-current="page"{% endif %} aria-label="AI — providers, keys, models and universal MCPs">
       {{ icon('server') }}
       <span>AI</span>
-    </a>
-    <a href="/files" class="{% if current_page == 'files' %}active{% endif %}" {% if current_page == 'files' %}aria-current="page"{% endif %} aria-label="Files — upload and download artifacts" title="Files">
-      {{ icon('file') }}
-      <span>Files</span>
     </a>
     <details class="more-sheet" data-menu>
       <summary class="more-trigger {% if secondary %}active{% endif %}" aria-label="More pages" title="More pages">

@@ -27,7 +27,7 @@ BUILTIN_INTEGRATIONS: list[dict[str, Any]] = [
         "key": "codesandbox_compute",
         "name": "Sandbox (Colab-backed)",
         "type": "compute",
-        "description": "Legacy sandbox_* tools backed by Google Colab runtimes/sessions (CodeSandbox bridge retired). Enable to use the /Sandbox/MCP endpoint.",
+        "description": "Compatibility sandbox_* tools backed by Google Colab runtimes and sessions. Enable to use the /Sandbox/MCP endpoint.",
         "endpoint": "/api/v1/sandboxes",
         "tools": [
             {"name": "sandbox_list", "description": "List Colab runtimes (legacy sandbox aliases)."},

@@ -31,9 +31,8 @@
   window.addEventListener("scroll", syncScrollEdge, { passive: true });
   syncScrollEdge();
 
-  // Theme: follow the OS until the user makes an explicit choice.
+  // Start with the white workspace. Dark mode is an explicit user choice.
   const themeButtons = document.querySelectorAll("[data-theme-toggle]");
-  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
   let storedTheme = null;
   try {
     storedTheme = window.localStorage.getItem("agentmesh-theme");
@@ -45,12 +44,13 @@
   }
 
   function isDarkTheme() {
-    const chosen = document.documentElement.dataset.theme;
-    return chosen === "dark" || (!chosen && darkQuery.matches);
+    return document.documentElement.dataset.theme === "dark";
   }
 
   function syncThemeButtons() {
     const dark = isDarkTheme();
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.content = dark ? "#0b0b0a" : "#ffffff";
     themeButtons.forEach((button) => {
       const moon = button.querySelector('[data-icon="moon"]');
       const sun = button.querySelector('[data-icon="sun"]');
@@ -81,7 +81,6 @@
       syncThemeButtons();
     });
   });
-  if (darkQuery.addEventListener) darkQuery.addEventListener("change", syncThemeButtons);
   syncThemeButtons();
 
   function showToast(message, type = "success", duration = 3000) {

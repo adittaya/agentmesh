@@ -12,7 +12,7 @@
   <div class="context-copy">
     <p class="context-eyebrow">Project dashboard</p>
     <h1>{{ current_project.name if current_project else 'Project' }}</h1>
-    <p class="context-subtitle">Monitor your agents, environments and integrations.</p>
+    <p class="context-subtitle">Connect your agent, set up its tools, then run work in Colab.</p>
     <div class="context-meta">
       <span class="context-live"><span class="status-dot status-active" aria-hidden="true"></span> Live</span>
       <span class="context-divider" aria-hidden="true"></span>
@@ -20,8 +20,8 @@
     </div>
   </div>
   <div class="action-row cta-row">
-    <a class="btn btn-primary" href="/colab">{{ icon('sparkles') }} Open Colab</a>
-    <a class="btn" href="/agent-guide">{{ icon('rocket') }} Set up an agent</a>
+    <a class="btn btn-primary" href="/mcp">{{ icon('link') }} Connect an agent</a>
+    <a class="btn" href="/colab">{{ icon('sparkles') }} Open Colab</a>
   </div>
 </header>
 
@@ -123,16 +123,12 @@
 </section>
 
 <section class="card" aria-labelledby="shortcuts-title">
-  <div class="card-head"><div><p class="eyebrow" id="shortcuts-title">Shortcuts</p><p>Everything else in this project, one click away.</p></div></div>
+  <div class="card-head"><div><h2 id="shortcuts-title">Get started quickly</h2><p>Choose what you want to do next.</p></div></div>
   <div class="card-body">
     <div class="quick-grid">
-      <a class="quick" href="/connections">{{ icon('users') }}<span><strong>Connected accounts</strong><small>Google &amp; GitHub</small></span></a>
-      <a class="quick" href="/colab">{{ icon('sparkles') }}<span><strong>Colab</strong><small>Run notebooks &amp; GPUs</small></span></a>
-      <a class="quick" href="/files">{{ icon('cloud-upload') }}<span><strong>Files</strong><small>Upload &amp; share</small></span></a>
-      <a class="quick" href="/integrations">{{ icon('link') }}<span><strong>Integrations</strong><small>Services &amp; status</small></span></a>
-      <a class="quick" href="/mcp">{{ icon('terminal') }}<span><strong>MCP connections</strong><small>Agent links &amp; tools</small></span></a>
-      <a class="quick" href="/github">{{ icon('branch') }}<span><strong>GitHub controls</strong><small>Search 117 tools</small></span></a>
-      <a class="quick" href="/security">{{ icon('shield') }}<span><strong>Security</strong><small>Review access</small></span></a>
+      <a class="quick" href="/mcp">{{ icon('link') }}<span><strong>Connect an agent</strong><small>Create an MCP link and review available tools</small></span></a>
+      <a class="quick" href="/ai">{{ icon('server') }}<span><strong>Configure AI</strong><small>Add providers, models and an AI endpoint</small></span></a>
+      <a class="quick" href="/colab">{{ icon('sparkles') }}<span><strong>Run in Colab</strong><small>Open a runtime and execute code</small></span></a>
     </div>
   </div>
 </section>

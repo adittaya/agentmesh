@@ -1,7 +1,11 @@
 {# Shared navigation for the desktop "More" menu and the full-screen mobile More page. #}
 {% from "macros/icons.html" import icon %}
 {% macro nav_item(href, label, hint, key, icon_name) -%}
-<a href="{{ href }}" class="more-nav-item {% if current_page == key %}active{% endif %}" {% if current_page == key %}aria-current="page"{% endif %}>
+{% set active_link = current_page == key %}
+{% if key == 'ai' %}
+  {% set active_link = request.url.path == href or (href != '/ai' and request.url.path.startswith(href ~ '/')) %}
+{% endif %}
+<a href="{{ href }}" class="more-nav-item {% if active_link %}active{% endif %}" {% if active_link %}aria-current="page"{% endif %}>
   <span class="more-nav-icon">{{ icon(icon_name) }}</span>
   <span class="more-nav-copy"><strong>{{ label }}</strong><small>{{ hint }}</small></span>
   <span class="more-nav-chevron">{{ icon('chevron-right') }}</span>
@@ -10,18 +14,18 @@
 
 {% set workspace_links = [
   ('/projects', 'Projects', 'Create and switch projects', 'projects', 'folder'),
+  ('/files', 'Files', 'Upload and manage project artifacts', 'files', 'file'),
   ('/integrations', 'Integrations', 'Turn services on or off', 'integrations', 'link'),
   ('/connections', 'Connected accounts', 'Google and GitHub sign-ins', 'connections', 'users'),
   ('/token-manager', 'Token Manager', 'Generate Google refresh and access tokens', 'token_manager', 'key'),
-  ('/developer', 'Developer tools', 'Addresses, tools and diagnostics', 'developer', 'code'),
-  ('/colab', 'Colab', 'Notebook GPU sessions', 'colab', 'sparkles')
+  ('/developer', 'Developer tools', 'Addresses, tools and diagnostics', 'developer', 'code')
 ] %}
 {% set agent_links = [
   ('/agent-guide', 'Agent guide', 'Set up your first agent', 'guide', 'rocket'),
   ('/github', 'GitHub controls', 'Search and run 117 tools', 'github', 'branch'),
   ('/universal-api', 'Universal API', 'One API for every tool', 'universal-api', 'terminal'),
   ('/packages', 'Packages', 'Approve and install packages', 'packages', 'package'),
-  ('/mcp', 'MCP connections', 'Agent links and tools', 'mcp', 'link'),
+  ('/mcp', 'MCP connections', 'Colab MCP and the Sandbox compatibility route', 'mcp', 'link'),
   ('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key')
 ] %}
 {% set ai_links = [
