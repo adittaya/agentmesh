@@ -45,8 +45,9 @@ def _signin(client: TestClient) -> None:
 
 
 async def _add_key(provider: str, secret: str, label: str = "Key", priority: int = 100) -> str:
+    # API keys have no priority list anymore; the legacy argument is ignored.
     async with AsyncSessionLocal() as db:
-        row = await catalog.add_credential(db, provider, label, secret, priority)
+        row = await catalog.add_credential(db, provider, label, secret)
         return row.id
 
 

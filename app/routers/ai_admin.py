@@ -471,12 +471,11 @@ async def ai_add_credential(
     csrf_token: Annotated[str, Form()],
     label: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
-    priority: Annotated[str, Form()] = "100",
     next: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
-        await catalog.add_credential(db, provider_key, label, api_key, int(priority or 100))
+        await catalog.add_credential(db, provider_key, label, api_key)
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:

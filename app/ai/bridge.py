@@ -416,6 +416,16 @@ async def forward(
     max_attempts = 1 if single_pass else MAX_BRIDGE_ATTEMPTS
     for current_spec, current_base in chain:
         tried: set[str] = set()
+        verified: set[str] = set()
+        # Best-effort model id for per-(credential, model) quota accounting and
+        # the provider-advertised RPM/RPD rotation hints. Never blocks anything.
+        hint_model = (
+            await _quota_model(
+                db, current_spec.key, _model_hint(suffix, body_for_quota, current_spec)
+            )
+            if not pinned_credential_id
+            else None
+        )
         if pinned_credential_id:
             pinned = await db.get(AIProviderCredential, pinned_credential_id)
             if (
@@ -438,11 +448,6 @@ async def forward(
                 credential = pinned
             else:
                 try:
-                    hint_model = await _quota_model(
-                        db,
-                        current_spec.key,
-                        _model_hint(suffix, body_for_quota, current_spec),
-                    )
                     credential = await select_credential(
                         db,
                         current_spec.key,
@@ -470,6 +475,38 @@ async def forward(
                 last_provider_response = provider_error
             if response is not None:
                 return response
+            if (
+                reason == "auth_or_quota"
+                and provider_error is not None
+                and provider_error.status_code == 429
+                and hint_model is not None
+                and not single_pass
+                and credential.id not in verified
+            ):
+                rpm_hint, rpd_hint = await limits.model_rate_hint(db, hint_model.id)
+                if rpm_hint is not None or rpd_hint is not None:
+                    # One more call on this same key to check it is really at
+                    # its limit. A 429 was rejected before processing, so the
+                    # buffered body can be replayed safely. If the provider
+                    # still refuses, apply_quota_state has already parked the
+                    # key until the next daily reset and rotation moves on.
+                    verified.add(credential.id)
+                    response, provider_error, reason = await _attempt(
+                        db,
+                        spec=current_spec,
+                        base_url=current_base,
+                        credential=credential,
+                        method=method,
+                        path=suffix,
+                        raw_query=raw_query,
+                        headers=headers,
+                        body=body,
+                        body_for_quota=body_for_quota,
+                    )
+                    if provider_error is not None:
+                        last_provider_response = provider_error
+                    if response is not None:
+                        return response
             if reason == "quota":
                 quota_blocked = True
             elif reason == "transport_fatal":

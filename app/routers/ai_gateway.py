@@ -179,25 +179,39 @@ async def _route_and_call(
             if not reserved:
                 quota_blocked = True
                 continue  # this account is at its limit for THIS model; try another
-            try:
-                response = await call_provider(
-                    spec,
-                    decrypt_secret(credential.secret_encrypted),
-                    model.provider_model_id,
-                    "chat",
-                    payload,
-                    base_url=base_url,
-                    timeout=GATEWAY_TIMEOUT,
-                )
-            except ProviderCallError as exc:
-                decision = quota.classify_error(exc)
-                await apply_quota_state(db, credential, decision, exc, instance_id=None, model_id=model.id)
-                last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
-                if decision.rotate or decision.retryable:
-                    continue  # try another key / candidate
-                raise last_provider_error
-            await mark_success(db, credential)
-            return response, model
+            # When the model carries provider-advertised RPM/RPD, a refused key
+            # gets exactly one more call on the same key to confirm the limit
+            # before rotation moves on and parks it until the daily reset.
+            rpm_hint, rpd_hint = await limits.model_rate_hint(db, model.id)
+            attempts_here = 2 if (rpm_hint is not None or rpd_hint is not None) else 1
+            for attempt in range(attempts_here):
+                try:
+                    response = await call_provider(
+                        spec,
+                        decrypt_secret(credential.secret_encrypted),
+                        model.provider_model_id,
+                        "chat",
+                        payload,
+                        base_url=base_url,
+                        timeout=GATEWAY_TIMEOUT,
+                    )
+                except ProviderCallError as exc:
+                    decision = quota.classify_error(exc)
+                    await apply_quota_state(db, credential, decision, exc, instance_id=None, model_id=model.id)
+                    last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
+                    key_scoped_quota = decision.category in (
+                        quota.RPM,
+                        quota.TPM,
+                        quota.DAILY,
+                        quota.MONTHLY,
+                    )
+                    if attempt + 1 < attempts_here and decision.rotate and key_scoped_quota:
+                        continue  # one more call on this same key to verify
+                    if decision.rotate or decision.retryable:
+                        break  # try another key / candidate
+                    raise last_provider_error
+                await mark_success(db, credential)
+                return response, model
     if quota_blocked:
         raise GatewayError(
             429,

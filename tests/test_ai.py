@@ -51,8 +51,9 @@ def _signin(client: TestClient) -> None:
 
 
 async def _add_key(provider: str, secret: str, label: str = "Key", priority: int = 100) -> str:
+    # API keys have no priority list anymore; the legacy argument is ignored.
     async with AsyncSessionLocal() as db:
-        row = await catalog.add_credential(db, provider, label, secret, priority)
+        row = await catalog.add_credential(db, provider, label, secret)
         return row.id
 
 
@@ -259,7 +260,6 @@ def test_ai_admin_forms_csrf_and_secret_handling(client: TestClient) -> None:
             "csrf_token": token,
             "label": "Production",
             "api_key": "sk-super-secret-value",
-            "priority": "10",
         },
         follow_redirects=False,
     )
@@ -712,19 +712,22 @@ def test_routing_policies_and_unsupported_operations(
     assert adapter_exc.value.code == "capability_unsupported"
 
 
-def test_key_rotation_priority_and_health(client: TestClient) -> None:
-    low = client.portal.call(lambda: _add_key("openai", "low-priority", "low", 5))
-    high = client.portal.call(lambda: _add_key("openai", "high-priority", "high", 200))
+def test_key_rotation_is_lru_without_priority_and_health_aware(client: TestClient) -> None:
+    """Keys carry no priority list: simple LRU rotation, then health order."""
+
+    first = client.portal.call(lambda: _add_key("openai", "key-first", "first"))
+    second = client.portal.call(lambda: _add_key("openai", "key-second", "second"))
 
     async def _pick(rotation: str) -> str:
         async with AsyncSessionLocal() as db:
             row = await select_credential(db, "openai", rotation)
             return row.id
 
-    assert client.portal.call(lambda: _pick("priority")) == high
-    first = client.portal.call(lambda: _pick("round_robin"))
-    second = client.portal.call(lambda: _pick("round_robin"))
-    assert {first, second} == {low, high}
+    # The first-added key serves first, then rotation alternates. A legacy
+    # "priority" rotation setting falls back to the same simple LRU order.
+    assert client.portal.call(lambda: _pick("round_robin")) == first
+    assert client.portal.call(lambda: _pick("round_robin")) == second
+    assert client.portal.call(lambda: _pick("priority")) == first
 
     async def _mark_degraded(credential_id: str) -> None:
         async with AsyncSessionLocal() as db:
@@ -733,8 +736,8 @@ def test_key_rotation_priority_and_health(client: TestClient) -> None:
             row.status = "degraded"
             await db.commit()
 
-    client.portal.call(lambda: _mark_degraded(high))
-    assert client.portal.call(lambda: _pick("health_based")) == low
+    client.portal.call(lambda: _mark_degraded(second))
+    assert client.portal.call(lambda: _pick("health_based")) == first
 
 
 def test_project_scoping_of_ai_data(client: TestClient) -> None:
@@ -803,7 +806,6 @@ def test_custom_provider_lifecycle_and_dropdowns(client: TestClient) -> None:
             "csrf_token": token,
             "label": "Gateway key",
             "api_key": "gw-secret-value",
-            "priority": "50",
         },
         follow_redirects=False,
     )
@@ -877,7 +879,7 @@ def test_custom_provider_discovery_captures_variants(
     token = _csrf(client, "/ai/credentials")
     client.post(
         "/ai/providers/scanme/credentials",
-        data={"csrf_token": token, "label": "k", "api_key": "scan-key", "priority": "100"},
+        data={"csrf_token": token, "label": "k", "api_key": "scan-key"},
         follow_redirects=False,
     )
 

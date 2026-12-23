@@ -38,7 +38,11 @@ ROUTING_POLICIES = (
     "health_based",
     "automatic_failover",
 )
-CREDENTIAL_ROTATIONS = ("round_robin", "priority", "health_based")
+# API keys have no priority list: every account of a provider is an equal
+# rotation member. Order comes from the rotation mode plus the model's
+# provider-advertised RPM/RPD hints, and the provider's own 429s decide which
+# key is actually exhausted.
+CREDENTIAL_ROTATIONS = ("round_robin", "health_based")
 
 
 class RoutingError(Exception):
@@ -393,8 +397,10 @@ async def select_credential(
     When ``model_id`` is given and that model carries provider-advertised
     RPM/RPD hints, accounts with remaining budget for that model are preferred
     over accounts already at or above the hint. This only orders the eligible
-    pool: when every account is short on budget, rotation continues normally and
-    the provider's own 429 remains authoritative.
+    pool: when every account is short on budget, the least recently used
+    account serves as the verification call — if the provider still accepts it,
+    the key keeps working; if the provider rejects it, ``apply_quota_state``
+    parks the key until the next daily reset and rotation moves on.
     """
 
     from app.models import as_utc, utcnow
@@ -408,7 +414,7 @@ async def select_credential(
             AIProviderCredential.project_id == catalog.get_project_id(db),
             AIProviderCredential.provider_key == key,
         )
-        .order_by(AIProviderCredential.priority, AIProviderCredential.created_at)
+        .order_by(AIProviderCredential.created_at)
     )
     try:
         dialect = db.get_bind().dialect.name
@@ -444,14 +450,15 @@ async def select_credential(
         return as_utc(value) if value is not None else never_used
 
     def order_key(row: AIProviderCredential) -> tuple[Any, ...]:
-        if rotation == "priority":
-            return (-row.priority, _time(row.created_at))
         if rotation == "health_based":
             rank = {"healthy": 0, "degraded": 1, "rate_limited": 1, "quota_exhausted": 1}
-            return (rank.get(row.status, 2), -row.priority, _time(row.last_used_at))
+            return (rank.get(row.status, 2), _time(row.last_used_at))
         # Round-robin approximated by least-recently-used, which spreads load
-        # evenly and naturally rotates through the pool.
-        return (_time(row.last_used_at), row.request_count, -row.priority)
+        # evenly and naturally rotates through the pool. Legacy "priority"
+        # configurations fall through to this same simple rotation: keys have
+        # no priority list, only usage order. created_at is the stable
+        # tie-breaker so a fresh pool starts with the first-added account.
+        return (_time(row.last_used_at), row.request_count, _time(row.created_at))
 
     if model_id:
         rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
@@ -538,6 +545,25 @@ async def apply_quota_state(
         # A single transient blip must not retire a healthy key.
         credential.status = "healthy"
         credential.cooldown_until = None
+
+    # RPD rotation limit: when the model carries provider-advertised RPM/RPD,
+    # a key the provider refused (after its verification call) is parked until
+    # the next UTC daily reset — about 24 hours — instead of a short per-minute
+    # pause. The provider's own 429 is what put the key here, and it becomes
+    # usable again automatically after the daily window rolls over. Billing,
+    # account-wide and invalid-key outcomes keep their own handling.
+    if (
+        model_id
+        and decision.category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+        and decision.rotate
+    ):
+        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
+        if rpm_hint is not None or rpd_hint is not None:
+            reset = quota.next_utc_midnight()
+            credential.status = "quota_exhausted"
+            credential.cooldown_until = reset
+            credential.quota_reset_at = reset
+            credential.unavailable_reason = "rpd_rotation"
 
     await db.commit()
     await catalog.record_error(
@@ -703,6 +729,15 @@ async def execute(
 
         tried_keys: set[str] = set()
         account_wide = False
+        # Provider-advertised model-level RPM/RPD enable the verification call:
+        # a key the provider refuses gets exactly one more call on the same key
+        # to confirm the limit before rotation parks it until the daily reset.
+        _rpm_hint, _rpd_hint = await limits.model_rate_hint(db, candidate.model_id)
+        model_has_hints = _rpm_hint is not None or _rpd_hint is not None
+        # The configured retry budget is for transient retries. The one
+        # same-key quota confirmation is a separate, required attempt when
+        # provider-advertised RPM/RPD data is available.
+        attempt_limit = retry_policy.max_attempts + int(model_has_hints)
         for _key_round in range(max_keys):
             if time.monotonic() > deadline or account_wide:
                 break
@@ -754,7 +789,8 @@ async def execute(
             response: ProviderResponse | None = None
             started = time.monotonic()
             rotate = False
-            for retry in range(retry_policy.max_attempts):
+            verified = False
+            for retry in range(attempt_limit):
                 if time.monotonic() > deadline:
                     break
                 started = time.monotonic()
@@ -797,6 +833,21 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
+                        if (
+                            not verified
+                            and model_has_hints
+                            and decision.category
+                            in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                        ):
+                            # One more call on this same key to check it is
+                            # really exhausted; if the provider accepts, the
+                            # key keeps working and nothing is parked.
+                            verified = True
+                            # This is a confirmation, not a transient retry:
+                            # issue it immediately even when retry_max_attempts
+                            # is one. The overall request deadline still bounds
+                            # it at the top of the loop.
+                            continue
                         rotate = True
                         break  # pause this key, try another one
                     if decision.category in (quota.TIMEOUT, quota.NETWORK) and not quota.is_safe_to_repeat(

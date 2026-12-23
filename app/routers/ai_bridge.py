@@ -46,7 +46,10 @@ BRIDGE_METHODS = [
     "LOCK",
     "UNLOCK",
 ]
-ROTATIONS = frozenset({"round_robin", "priority", "health_based"})
+# API keys have no priority list: rotation is simple round-robin (with the
+# model's RPM/RPD hints preferring accounts with remaining budget) or
+# health-based. Unknown values fall back to round-robin.
+ROTATIONS = frozenset({"round_robin", "health_based"})
 
 router = APIRouter(
     prefix="/v1/bridge",

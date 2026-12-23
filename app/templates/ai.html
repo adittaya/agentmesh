@@ -497,7 +497,6 @@
       <div class="form-grid two">
         <div class="field"><label for="ai-pk-label">Account name</label><input class="input" id="ai-pk-label" name="label" placeholder="Production account" required></div>
         <div class="field"><label for="ai-pk-key">API key</label><input class="input" id="ai-pk-key" name="api_key" type="password" autocomplete="off" required></div>
-        <div class="field"><label for="ai-pk-priority">Priority (higher first)</label><input class="input" id="ai-pk-priority" name="priority" type="number" value="100"></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('key') }} Add account</button>
     </form>
@@ -635,7 +634,6 @@
         <div class="field"><label for="ai-credential-provider">Provider</label><select class="input" id="ai-credential-provider" name="provider_key" data-ai-credential-provider>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-credential-label">Label</label><input class="input" id="ai-credential-label" name="label" placeholder="Account 1 / production key" required></div>
         <div class="field"><label for="ai-credential-key">API key</label><input class="input" id="ai-credential-key" name="api_key" type="password" autocomplete="off" required></div>
-        <div class="field"><label for="ai-credential-priority">Priority (higher first)</label><input class="input" id="ai-credential-priority" name="priority" type="number" value="100"></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('key') }} Store encrypted key</button>
     </form>
@@ -1126,7 +1124,7 @@
       <div class="field"><span class="label-hint">Native OpenAI request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/openai/chat/completions</code></div>
       <div class="field"><span class="label-hint">Native Gemini request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/gemini/models/gemini-helium:generateContent</code></div>
     </div>
-    <p class="hint">Authenticate with your platform API key; the bridge replaces it with the target provider's own credential convention. The capability scanner and catalog are informational only — failed scans, unknown models, new endpoints and unrecognised capabilities never block forwarding. Credentials stay strictly per provider; cross-provider fallback occurs only when explicitly configured on a provider and the endpoints are compatible. Optional headers: <code class="mono">X-AgentMesh-Credential</code> to pin one account and <code class="mono">X-AgentMesh-Routing: round_robin | priority | health_based</code>.</p>
+    <p class="hint">Authenticate with your platform API key; the bridge replaces it with the target provider's own credential convention. The capability scanner and catalog are informational only — failed scans, unknown models, new endpoints and unrecognised capabilities never block forwarding. Credentials stay strictly per provider; cross-provider fallback occurs only when explicitly configured on a provider and the endpoints are compatible. Optional headers: <code class="mono">X-AgentMesh-Credential</code> to pin one account and <code class="mono">X-AgentMesh-Routing: round_robin | health_based</code>.</p>
   </div>
 </section>
 
@@ -1175,7 +1173,7 @@
   <div class="card-body">
     <div class="grid-2">
       <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><ul class="ai-steps"><li><strong>priority</strong> — highest priority number first.</li><li><strong>round_robin</strong> — rotates through enabled implementations.</li><li><strong>lowest_cost</strong> — uses catalog price metadata.</li><li><strong>lowest_latency</strong> — uses logged per-model latency.</li><li><strong>health_based</strong> — prefers providers with healthy keys.</li><li><strong>automatic_failover</strong> — priority order with retry across implementations.</li></ul></div>
-      <div class="item-card"><div class="item-card-head"><h3>Key rotation</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>round_robin</strong> — least recently used enabled key.</li><li><strong>priority</strong> — highest priority available key.</li><li><strong>health_based</strong> — healthy keys before degraded ones.</li><li>Rate limits trigger cooldown and exponential backoff; repeated failures open a circuit breaker.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Key rotation</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>round_robin</strong> — least recently used enabled key; accounts with remaining RPM/RPD budget for the model go first.</li><li><strong>health_based</strong> — healthy keys before degraded ones.</li><li>A key the provider refuses (after one verification call on the same key) is parked until the next daily reset, then returns automatically.</li><li>Rate limits trigger cooldown and exponential backoff; repeated failures open a circuit breaker.</li></ul></div>
     </div>
   </div>
 </section>

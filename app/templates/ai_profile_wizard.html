@@ -133,7 +133,6 @@
               <strong>{{ acct.label }}</strong>
               <span class="hint mono">{{ acct.key_hint }}</span>
               <span class="badge badge-{{ 'active' if acct.health_state == 'active' else 'expired' }}">{{ acct.health_state|replace('_', ' ') }}</span>
-              <span class="hint">priority {{ acct.priority }}</span>
             </span>
           </label>
           {% endfor %}

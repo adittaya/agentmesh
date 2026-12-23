@@ -119,7 +119,6 @@ def public_credential(record: AIProviderCredential) -> dict[str, Any]:
         "provider_key": record.provider_key,
         "label": record.label,
         "key_hint": f"••••{record.key_fingerprint[-4:]}",
-        "priority": record.priority,
         "enabled": bool(record.enabled),
         "status": record.status,
         "health_state": key_health_state(record),
@@ -156,7 +155,7 @@ def key_health_state(record: AIProviderCredential, now: datetime | None = None) 
     reason = record.unavailable_reason
     if reason in ("rpm", "tpm"):
         return "rate_limited"
-    if reason in ("daily", "monthly", "credits"):
+    if reason in ("daily", "monthly", "credits", "rpd_rotation"):
         return "quota_exhausted"
     if record.status in ("rate_limited", "quota_exhausted"):
         return "rate_limited" if record.status == "rate_limited" else "quota_exhausted"
@@ -556,7 +555,6 @@ async def list_credentials(
             await db.scalars(
                 query.order_by(
                     AIProviderCredential.provider_key,
-                    AIProviderCredential.priority,
                     AIProviderCredential.created_at,
                 )
             )
@@ -578,8 +576,15 @@ async def add_credential(
     provider_key: str,
     label: str,
     api_key: str,
-    priority: int = 100,
+    priority: int | None = None,
 ) -> AIProviderCredential:
+    """Store one API key for a provider.
+
+    Keys carry no priority: every account of a provider is an equal rotation
+    member, ordered by least-recently-used plus the model's RPM/RPD hints.
+    ``priority`` remains accepted for compatibility with older callers but is
+    intentionally ignored.
+    """
     key = normalized_provider_key(provider_key)
     if get_provider(key) is None and await get_custom_provider(db, key) is None:
         raise ValueError(f"Unknown provider: {provider_key}")
@@ -603,7 +608,6 @@ async def add_credential(
         label=(label or "API key").strip()[:120],
         key_fingerprint=mark,
         secret_encrypted=encrypt_secret(secret),
-        priority=int(priority),
         created_at=utcnow(),
     )
     db.add(record)
