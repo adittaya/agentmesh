@@ -21,7 +21,12 @@
     {% if model.suggested_use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected from capabilities">{{ use_cases[model.suggested_use_case].label }}</span>{% endif %}
     <form method="post" action="/ai/models/{{ model.id }}/refresh">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Refresh from provider</button>
+      <button type="submit" class="btn btn-sm">{{ icon('refresh') }} Refresh model</button>
+    </form>
+    <form method="post" action="/ai/providers/{{ model.provider_key }}/discover">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="mode" value="full">
+      <button type="submit" class="btn btn-sm">{{ icon('activity') }} Rescan provider</button>
     </form>
   </div>
 </header>
@@ -58,7 +63,7 @@
       <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if model.context_window %}{{ '{:,}'.format(model.context_window) }} tokens{% else %}Not reported{% endif %}</strong><p class="hint">Input limit reported by the provider</p></div>
       <div class="ai-profile-summary-item"><span class="label-hint">Max output</span><strong>{% if model.max_output_tokens %}{{ '{:,}'.format(model.max_output_tokens) }} tokens{% else %}Not reported{% endif %}</strong></div>
       <div class="ai-profile-summary-item"><span class="label-hint">Source</span><strong>{{ model.source }}</strong><p class="hint">{{ model.discovered_at or 'manually added' }}</p></div>
-      <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span>{% if model.reasoning.get('supported') %}<strong>{{ model.reasoning.get('mode', 'supported') }}</strong><p class="hint">{% if model.reasoning.get('efforts') %}Efforts: {{ model.reasoning.get('efforts')|join(', ') }}{% if model.reasoning.get('default_effort') %} · default {{ model.reasoning['default_effort'] }}{% endif %}{% elif model.reasoning.get('thinking_types') %}Types: {{ model.reasoning.get('thinking_types')|join(', ') }}{% else %}Configured by the provider{% endif %}</p>{% if (model.reasoning.get('param_names') or {}).get('effort') %}<p class="hint mono">{{ model.reasoning['param_names']['effort'] }}</p>{% endif %}{% else %}<strong>None detected</strong>{% endif %}</div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Reasoning</span>{% if model.reasoning.get('supported') %}<strong>{{ model.reasoning.get('mode', 'supported') }}</strong><p class="hint">{% if model.reasoning.get('efforts') %}Efforts: {{ model.reasoning.get('efforts')|join(', ') }}{% if model.reasoning.get('default_effort') %} · default {{ model.reasoning['default_effort'] }}{% endif %}{% elif model.reasoning.get('thinking_types') %}Types: {{ model.reasoning.get('thinking_types')|join(', ') }}{% else %}Configured by the provider{% endif %}</p>{% if (model.reasoning.get('param_names') or {}).get('effort') %}<p class="hint mono">{{ model.reasoning['param_names']['effort'] }}</p>{% endif %}{% else %}<strong>Not reported</strong>{% endif %}</div>
     </div>
     <div class="form-grid two">
       <div><span class="label-hint">Input modalities (understands)</span><div class="ai-cap-chips">{% for modality in model.input_modalities %}<span class="badge">{{ modality }}</span>{% else %}<span class="hint">Not reported</span>{% endfor %}</div></div>
@@ -66,7 +71,7 @@
     </div>
     <div>
       <span class="label-hint">Detected capabilities</span>
-      <div class="ai-cap-chips">{% for cap in model.capabilities %}<span class="badge badge-ai-usecase">{{ capability_labels.get(cap, cap) }}</span>{% else %}<span class="hint">None detected yet — scan the provider or set overrides.</span>{% endfor %}</div>
+      <div class="ai-cap-chips">{% for cap in model.capabilities %}<span class="badge badge-ai-usecase">{{ capability_labels.get(cap, cap) }}</span>{% else %}<span class="hint">Unknown — the provider has not reported capabilities for this model.</span>{% endfor %}</div>
     </div>
     {% if model_family|length > 1 %}
     <div>
@@ -85,7 +90,7 @@
   </div>
 </section>
 
-{# ── Capabilities (four-state + evidence + overrides) ─────────────────── #}
+{# ── Capabilities (four-state + evidence) ────────────────────────────── #}
 <section class="card ai-detail-panel" data-ai-detail-panel="capabilities" role="tabpanel" hidden>
   <div class="card-head"><div><h2>Capability detection</h2><p class="hint">Four states per capability: supported, unsupported, conditional or unknown. Unknown means the provider said nothing — it is never treated as unsupported. Every detection carries its evidence.</p></div></div>
   <div class="card-body stack">
@@ -121,20 +126,7 @@
       </div>
     </details>
     {% endfor %}
-    <form method="post" action="/ai/models/{{ model.id }}/capabilities" class="stack">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p class="info-state">{{ icon('info') }} Administrator overrides are authoritative: checked capabilities are forced supported, unchecked are forced unsupported, and they survive every future rescan.</p>
-      <div class="grid-3">
-        {% for category_key, category in capability_categories.items() %}
-        <fieldset class="ai-override-fieldset"><legend>{{ category.label }}</legend>
-          {% for cap_key, cap_label in category.capabilities.items() %}
-          <label class="check"><input type="checkbox" name="capabilities" value="{{ cap_key }}" {% if cap_key in model.capabilities %}checked{% endif %}> {{ cap_label }}</label>
-          {% endfor %}
-        </fieldset>
-        {% endfor %}
-      </div>
-      <button type="submit" class="btn btn-primary">{{ icon('check') }} Save overrides</button>
-    </form>
+    <p class="info-state">{{ icon('info') }} Read-only discovery data. Capabilities come from provider APIs and official documentation — unknown means the provider said nothing. Use <strong>Refresh model</strong> or <strong>Rescan provider</strong> to update.</p>
   </div>
 </section>
 

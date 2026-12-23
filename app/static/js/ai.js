@@ -13,8 +13,6 @@
     var cpPath = cpForm.querySelector('[data-ai-cp-path]');
     var cpAuthHeader = cpForm.querySelector('[data-ai-cp-auth-header]');
     var cpAuthScheme = cpForm.querySelector('[data-ai-cp-auth-scheme]');
-    var cpOperations = cpForm.querySelector('[data-ai-cp-operations]');
-    var cpStreaming = cpForm.querySelector('[data-ai-cp-streaming]');
 
     function slugifyId(value) {
       return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
@@ -47,8 +45,6 @@
           if (cpPath && cfg.models_path) cpPath.value = cfg.models_path;
           if (cpAuthHeader && cfg.auth_header) cpAuthHeader.value = cfg.auth_header;
           if (cpAuthScheme) cpAuthScheme.value = cfg.auth_scheme || '';
-          if (cpOperations && cfg.operations && cfg.operations.length) cpOperations.value = cfg.operations.join(', ');
-          if (cpStreaming) cpStreaming.checked = cfg.streaming !== false;
           if (cpDetected) {
             var label = cfg.adapter === 'gemini' ? 'Gemini' : (cfg.adapter === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible');
             cpDetected.textContent = cfg.known
@@ -177,17 +173,6 @@
     syncProfileOptions();
   }
 
-  // Profile detail: reveal the custom context field only for "Set my own".
-  var pdContextField = document.getElementById('ai-pd-custom-context');
-  if (pdContextField) {
-    document.querySelectorAll('input[name="context_mode"]').forEach(function (radio) {
-      radio.addEventListener('change', function () {
-        var chosen = document.querySelector('input[name="context_mode"]:checked');
-        pdContextField.hidden = !(chosen && chosen.value === 'custom');
-      });
-    });
-  }
-
   // Catalog filters: AND across filter kinds, OR within a kind.
   var catalogSearch = document.querySelector('[data-ai-catalog-search]');
   if (catalogSearch) {
@@ -224,51 +209,4 @@
     selects.forEach(function (el) { el.addEventListener('change', apply); });
     flags.forEach(function (el) { el.addEventListener('change', apply); });
   }
-
-  // Variety editor: add and remove rows inside each model's variant form.
-  function variantRow() {
-    var row = document.createElement('div');
-    row.className = 'ai-variant-row';
-    row.setAttribute('data-ai-variant-row', '');
-    var id = document.createElement('input');
-    id.className = 'input';
-    id.name = 'variant_id';
-    id.placeholder = 'id (e.g. high, thinking)';
-    id.setAttribute('aria-label', 'Variety id');
-    var label = document.createElement('input');
-    label.className = 'input';
-    label.name = 'variant_label';
-    label.placeholder = 'Label shown in the UI';
-    label.setAttribute('aria-label', 'Variety label');
-    var params = document.createElement('input');
-    params.className = 'input mono';
-    params.name = 'variant_params';
-    params.placeholder = '{"reasoning_effort":"high"}';
-    params.setAttribute('aria-label', 'Variety option patch (JSON)');
-    var remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'btn btn-sm btn-danger';
-    remove.setAttribute('data-ai-variant-remove', '');
-    remove.setAttribute('aria-label', 'Remove variety');
-    remove.textContent = 'Remove';
-    row.appendChild(id);
-    row.appendChild(label);
-    row.appendChild(params);
-    row.appendChild(remove);
-    return row;
-  }
-  document.addEventListener('click', function (event) {
-    var addBtn = event.target.closest('[data-ai-variant-add]');
-    if (addBtn) {
-      var form = addBtn.closest('form');
-      var container = form ? form.querySelector('[data-ai-variant-rows]') : null;
-      if (container) container.appendChild(variantRow());
-      return;
-    }
-    var removeBtn = event.target.closest('[data-ai-variant-remove]');
-    if (removeBtn) {
-      var target = removeBtn.closest('[data-ai-variant-row]');
-      if (target) target.remove();
-    }
-  });
 })();

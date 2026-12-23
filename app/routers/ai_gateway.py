@@ -113,40 +113,29 @@ async def _resolve_models(db: AsyncSession, model_id: str) -> list[AIModel]:
     return enabled
 
 
-_GATEWAY_OPTION_KEYS: tuple[str, ...] = (
-    "temperature",
-    "top_p",
-    "top_k",
-    "max_tokens",
-    "max_completion_tokens",
-    "frequency_penalty",
-    "presence_penalty",
-    "stop",
-    "seed",
-    "reasoning_effort",
-    "response_format",
-    # Native provider request configuration (e.g. Gemini thinking levels and
-    # structured output schemas) passes through without platform restrictions.
-    "thinking_level",
-    "thinking_summaries",
-    "includeThoughts",
-    "generationConfig",
-    "thinkingConfig",
-    "response_schema",
-    "systemInstruction",
+_GATEWAY_STRUCTURAL_KEYS: frozenset[str] = frozenset(
+    {"messages", "model", "stream", "tools", "extra_body"}
 )
 
 
 def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
-    """Translate an OpenAI chat request into the internal provider payload."""
-    options: dict[str, Any] = {}
-    for key in _GATEWAY_OPTION_KEYS:
-        if body.get(key) is not None:
-            options[key] = body[key]
+    """Translate an OpenAI chat request into the internal provider payload.
+
+    Every non-structural request field (including unknown or future provider
+    fields) is forwarded as an option so the provider decides validity;
+    ``extra_body`` is merged over the top-level fields. None values are skipped.
+    Discovery metadata and serving config are informational only and never
+    validate or restrict request fields.
+    """
+    options: dict[str, Any] = {
+        key: value
+        for key, value in body.items()
+        if key not in _GATEWAY_STRUCTURAL_KEYS and value is not None
+    }
     extra = body.get("extra_body")
     if isinstance(extra, dict):
         for key, value in extra.items():
-            if key in _GATEWAY_OPTION_KEYS and value is not None:
+            if value is not None:
                 options[key] = value
     return {
         "messages": body.get("messages") or [],

@@ -118,7 +118,7 @@
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_instance }}">
         <span class="ai-flow-dot">{{ icon('check') if has_instance else '4' }}</span>
-        <div class="ai-flow-copy"><strong>Create a profile</strong><span class="hint">Bind a model to how it is served — account, variant and quota.</span></div>
+        <div class="ai-flow-copy"><strong>Create a profile</strong><span class="hint">Bind a model to an account and optional RPM/RPD limits.</span></div>
         <a class="btn btn-sm {{ '' if has_instance else 'btn-primary' }}" href="/ai/profiles/new">Create profile</a>
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_live }}">
@@ -349,7 +349,6 @@
         <div class="field"><label for="ai-test-operation">Operation</label><select class="input" id="ai-test-operation" name="operation"><option value="chat">chat</option><option value="complete">complete</option><option value="embed">embed</option><option value="tool_call">tool_call</option></select></div>
         <div class="field"><label for="ai-test-model">Model (optional)</label><select class="input" id="ai-test-model" name="model"><option value="">Auto — best available</option>{% for row in assignments.get(instance.id, []) %}{% if row.model and row.enabled %}<option value="{{ row.model.model_id }}">{{ row.model.provider_key }} · {{ row.model.name }}</option>{% endif %}{% endfor %}</select></div>
         <div class="field full"><label for="ai-test-prompt">Prompt / input</label><textarea class="input" id="ai-test-prompt" name="prompt" rows="3" required placeholder="Say hello and check the response…"></textarea></div>
-        <div class="field full"><label for="ai-test-variant">Variant (optional)</label><input class="input" id="ai-test-variant" name="variant" placeholder="e.g. high or thinking — a variety captured for the model"></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('play') }} Run test request</button>
     </form>
@@ -379,8 +378,6 @@
             <div class="field"><label for="ai-cp-path">Model list path</label><input class="input" id="ai-cp-path" name="models_path" value="/models" data-ai-cp-path></div>
             <div class="field"><label for="ai-cp-auth-header">Auth header</label><input class="input" id="ai-cp-auth-header" name="auth_header" value="Authorization" data-ai-cp-auth-header></div>
             <div class="field"><label for="ai-cp-auth-scheme">Auth scheme prefix</label><input class="input" id="ai-cp-auth-scheme" name="auth_scheme" value="Bearer" data-ai-cp-auth-scheme><span class="hint">Blank sends the raw key with no prefix.</span></div>
-            <div class="field"><label for="ai-cp-operations">Supported operations</label><input class="input" id="ai-cp-operations" name="operations" value="chat, complete, tool_call" data-ai-cp-operations><span class="hint">Comma-separated. These decide which AI tools the MCP advertises.</span></div>
-            <div class="field"><label class="check"><input type="checkbox" name="streaming" checked data-ai-cp-streaming> Supports streaming</label></div>
           </div>
           <details class="disclosure">
             <summary>Customize provider id <span class="hint">(optional)</span></summary>
@@ -422,8 +419,6 @@
               <div class="field"><label for="ai-cp-edit-adapter-{{ item.id }}">Protocol adapter</label><select class="input" id="ai-cp-edit-adapter-{{ item.id }}" name="adapter">{% for adapter in adapters %}<option value="{{ adapter }}" {% if adapter == item.adapter %}selected{% endif %}>{{ adapter }}</option>{% endfor %}</select></div>
               <div class="field"><label for="ai-cp-edit-auth-{{ item.id }}">Auth header</label><input class="input" id="ai-cp-edit-auth-{{ item.id }}" name="auth_header" value="{{ item.auth_header }}"></div>
               <div class="field"><label for="ai-cp-edit-scheme-{{ item.id }}">Auth scheme prefix</label><input class="input" id="ai-cp-edit-scheme-{{ item.id }}" name="auth_scheme" value="{{ item.auth_scheme }}"></div>
-              <div class="field"><label for="ai-cp-edit-ops-{{ item.id }}">Supported operations</label><input class="input" id="ai-cp-edit-ops-{{ item.id }}" name="operations" value="{{ item.operations|join(', ') }}"></div>
-              <div class="field"><label class="check"><input type="checkbox" name="streaming" {% if item.streaming %}checked{% endif %}> Supports streaming</label></div>
               <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if item.enabled %}checked{% endif %}> Provider enabled</label></div>
               <div class="field full"><label for="ai-cp-edit-notes-{{ item.id }}">Notes</label><textarea class="input" id="ai-cp-edit-notes-{{ item.id }}" name="notes" rows="2">{{ item.notes }}</textarea></div>
             </div>
@@ -704,7 +699,7 @@
           <td data-label="Context">{{ '{:,}'.format(model.context_window) if model.context_window else '—' }}</td>
           <td data-label="Price">{{ model.input_cost_per_million if model.input_cost_per_million is not none else '—' }} · {{ model.output_cost_per_million if model.output_cost_per_million is not none else '—' }}</td>
           <td data-label="Status"><span class="badge badge-{{ 'active' if model.enabled else 'expired' }}">{{ 'Enabled' if model.enabled else 'Disabled' }}</span></td>
-          <td data-label="Actions"><div class="ai-row-actions"><form method="post" action="/ai/models/{{ model.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if model.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if model.enabled else 'Enable' }}</button></form><a class="btn btn-sm" href="#ai-variants">Varieties</a></div></td>
+          <td data-label="Actions"><div class="ai-row-actions"><form method="post" action="/ai/models/{{ model.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if model.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if model.enabled else 'Enable' }}</button></form><a class="btn btn-sm" href="/ai/models/{{ model.id }}">Details</a></div></td>
         </tr>
         {% else %}
         <tr><td colspan="9"><div class="empty">{{ icon('database', 'icon') }}<strong>Catalog is empty</strong><p>Store a key, validate it, then discover models from AI Providers.</p></div></td></tr>
@@ -716,55 +711,17 @@
 </section>
 
 <section class="card" aria-labelledby="ai-manual-model-title">
-  <div class="card-head"><div><h2 id="ai-manual-model-title">Add a model manually</h2><p class="hint">Use this only when a provider does not expose discovery. Capabilities still come from metadata or explicit overrides — set them in Capability Categories.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-manual-model-title">Add a model id manually</h2><p class="hint">Only needed when a provider does not expose discovery. Scanning fills in context windows, capabilities, variants, parameters, pricing and other provider-reported metadata automatically — unknown values stay unknown.</p></div></div>
   <div class="card-body">
     <form method="post" action="/ai/models/manual" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
         <div class="field"><label for="ai-manual-provider">Provider</label><select class="input" id="ai-manual-provider" name="provider_key">{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-manual-id">Provider model id</label><input class="input" id="ai-manual-id" name="model_id" required placeholder="model-id-from-provider"></div>
-        <div class="field"><label for="ai-manual-name">Display name</label><input class="input" id="ai-manual-name" name="display_name"></div>
-        <div class="field"><label for="ai-manual-context">Context window (tokens)</label><input class="input" id="ai-manual-context" name="context_window" type="number" min="1"></div>
+        <div class="field"><label for="ai-manual-id">Model ID</label><input class="input" id="ai-manual-id" name="model_id" required placeholder="model-id-from-provider"></div>
+        <div class="field"><label for="ai-manual-name">Display name <span class="hint">(optional)</span></label><input class="input" id="ai-manual-name" name="display_name"></div>
       </div>
-      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add model</button>
+      <button type="submit" class="btn btn-primary">{{ icon('plus') }} Add model ID</button>
     </form>
-  </div>
-</section>
-
-<section class="card" id="ai-variants" aria-labelledby="ai-variants-title">
-  <div class="card-head"><div><h2 id="ai-variants-title">Model varieties</h2><p class="hint">Each model's own named varieties — reasoning-effort tiers, thinking modes, or any provider-specific names. Names are stored exactly as captured or entered; nothing is pre-selected or hardcoded. Leave a row blank to remove it.</p></div><span class="tier-label">{{ models|selectattr('variants')|list|length }} with varieties</span></div>
-  <div class="card-body stack">
-    {% for model in models %}
-    <details class="panel" id="ai-variant-{{ model.id }}">
-      <summary><strong>{{ model.name }}</strong> <span class="hint mono">{{ model.provider_key }} · {{ model.model_id }}</span><span class="badge">{{ model.variants|length }} varie{{ 'ty' if model.variants|length == 1 else 'ties' }}</span></summary>
-      <div class="details-body stack">
-        {% if model.variants %}
-        <div class="ai-cap-chips">{% for variant in model.variants %}<span class="badge badge-ai-variant" title="{{ variant.params|tojson if variant.params else 'no option patch' }}">{{ variant.label }} <span class="hint mono">({{ variant.id }})</span></span>{% endfor %}</div>
-        {% else %}
-        <p class="info-state">{{ icon('info') }} No varieties captured yet. Add one below, or re-scan the provider to capture whatever it exposes.</p>
-        {% endif %}
-        <form method="post" action="/ai/models/{{ model.id }}/variants" class="stack" data-ai-variant-form>
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <div class="ai-variant-rows" data-ai-variant-rows>
-            {% for variant in model.variants %}
-            <div class="ai-variant-row" data-ai-variant-row>
-              <input class="input" name="variant_id" value="{{ variant.id }}" placeholder="id (e.g. high, thinking)" aria-label="Variety id">
-              <input class="input" name="variant_label" value="{{ variant.label }}" placeholder="Label shown in the UI" aria-label="Variety label">
-              <input class="input mono" name="variant_params" value="{{ variant.params|tojson if variant.params else '' }}" placeholder='{"reasoning_effort":"high"}' aria-label="Variety option patch (JSON)">
-              <button type="button" class="btn btn-sm btn-danger" data-ai-variant-remove aria-label="Remove variety">{{ icon('trash') }}</button>
-            </div>
-            {% endfor %}
-          </div>
-          <div class="action-row">
-            <button type="button" class="btn btn-sm" data-ai-variant-add="{{ model.id }}">{{ icon('plus') }} Add variety</button>
-            <button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Save varieties</button>
-          </div>
-        </form>
-      </div>
-    </details>
-    {% else %}
-    <div class="empty">{{ icon('database', 'icon') }}<strong>No models yet</strong><p>Scan a provider to capture its models and varieties.</p></div>
-    {% endfor %}
   </div>
 </section>
 {% endif %}
@@ -772,28 +729,13 @@
 {# ── Capability Categories (shown under the Model Catalog tab) ───────────── #}
 {% if section == 'catalog' %}
 <section class="card" aria-labelledby="ai-cap-taxonomy-title">
-  <div class="card-head"><div><h2 id="ai-cap-taxonomy-title">Capability taxonomy</h2><p class="hint">The dynamic registry: {{ capability_labels|length }} capabilities across {{ capability_categories|length }} categories. New capabilities can be registered below without any schema change — they work everywhere immediately.</p></div></div>
-  <div class="card-body stack">
+  <div class="card-head"><div><h2 id="ai-cap-taxonomy-title">Discovered capability taxonomy</h2><p class="hint">The dynamic registry used to classify what providers report: {{ capability_labels|length }} capabilities across {{ capability_categories|length }} categories. Read-only — capabilities come from provider discovery and official documentation.</p></div></div>
+  <div class="card-body">
     <div class="grid-3">
       {% for group in capability_sections %}
       <div class="item-card"><div class="item-card-head"><h3>{{ group.label }}</h3>{{ icon('list') }}</div><p class="hint">{{ group.description }}</p><div class="ai-cap-chips">{% for item in group['items'] %}<span class="badge" title="{{ item.label }}">{{ item.key }}</span>{% endfor %}</div></div>
       {% endfor %}
     </div>
-    <details class="disclosure">
-      <summary>{{ icon('plus') }} Register a new capability</summary>
-      <div class="disclosure-body">
-        <form method="post" action="/ai/capabilities" class="stack ai-inline-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <div class="form-grid two">
-            <div class="field"><label for="ai-cap-key">Capability key</label><input class="input mono" id="ai-cap-key" name="capability_key" required placeholder="video.slow_motion" pattern="[a-z0-9_]+\.[a-z0-9_]+"><span class="hint">category.name, lowercase.</span></div>
-            <div class="field"><label for="ai-cap-category">Category</label><select class="input" id="ai-cap-category" name="category">{% for key, category in capability_categories.items() %}<option value="{{ key }}">{{ category.label }}</option>{% endfor %}</select></div>
-            <div class="field"><label for="ai-cap-label">Label</label><input class="input" id="ai-cap-label" name="label" placeholder="Slow motion generation"></div>
-            <div class="field"><label for="ai-cap-desc">Description</label><input class="input" id="ai-cap-desc" name="description" placeholder="What this capability means"></div>
-          </div>
-          <button type="submit" class="btn btn-primary">{{ icon('plus') }} Register capability</button>
-        </form>
-      </div>
-    </details>
   </div>
 </section>
 
@@ -823,28 +765,6 @@
   </div>
 </section>
 
-<section class="card" aria-labelledby="ai-cap-overrides-title">
-  <div class="card-head"><div><h2 id="ai-cap-overrides-title">Per-model capability overrides</h2><p class="hint">Administrator overrides are authoritative: they can enable or disable any capability for a specific model, regardless of provider metadata.</p></div></div>
-  <div class="card-body stack">
-    {% for model in models %}
-    {% set sections_for_model = model_capability_sections.get(model.id, []) %}
-    <details class="panel" id="model-{{ model.id }}">
-      <summary><strong>{{ model.name }}</strong> <span class="hint mono">{{ model.provider_key }} · {{ model.model_id }}</span><span class="badge">{{ model.capabilities|length }} capabilities</span></summary>
-      <div class="details-body stack">
-        <form method="post" action="/ai/models/{{ model.id }}/capabilities" class="stack">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          {% for group in sections_for_model %}
-          <fieldset class="field"><legend>{{ group.label }}</legend><p class="hint">{{ group.description }}</p><div class="ai-cap-grid">{% for item in group['items'] %}<label class="check"><input type="checkbox" name="capabilities" value="{{ item.key }}" {% if item.enabled %}checked{% endif %}> {{ item.label }}</label>{% endfor %}</div></fieldset>
-          {% endfor %}
-          <button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Save overrides</button>
-        </form>
-      </div>
-    </details>
-    {% else %}
-    <div class="empty">{{ icon('database', 'icon') }}<strong>No models to classify</strong><p>Discover models first. Capabilities are derived from real provider metadata.</p></div>
-    {% endfor %}
-  </div>
-</section>
 {% endif %}
 
 {# ── Model Profiles ─────────────────────────────────────────────────────── #}
@@ -853,7 +773,7 @@
   <div class="card-body ai-profile-cta-body">
     <div>
       <h2 id="ai-profile-create-title">Create a profile</h2>
-      <p class="hint">The fastest way to serve a model: name it, pick a provider, add your first API key, scan, and choose. The system detects the use case, context window and variants for you.</p>
+      <p class="hint">The fastest way to serve a model: name it, pick a provider, connect an account, scan, and choose. Metadata is discovered automatically; set optional RPM/RPD limits at the end.</p>
     </div>
     <a class="btn btn-primary btn-lg" href="/ai/profiles/new">{{ icon('sparkles') }} Create profile</a>
   </div>
@@ -869,9 +789,10 @@
           <div class="field"><label for="ai-profile-model">Model</label><select class="input" id="ai-profile-model" name="model_id" data-ai-profile-model required>{% for model in models %}<option value="{{ model.id }}" data-provider="{{ model.provider_key }}">{{ model.provider_key }} · {{ model.name }}</option>{% endfor %}</select></div>
           <div class="field"><label for="ai-profile-credential">API credential</label><select class="input" id="ai-profile-credential" name="credential_id" data-ai-profile-credential><option value="" data-provider="">Automatic — rotate across the provider's keys</option>{% for cred in credentials %}<option value="{{ cred.id }}" data-provider="{{ cred.provider_key }}">{{ cred.provider_key }} · {{ cred.label }} ({{ cred.key_hint }})</option>{% endfor %}</select></div>
           <div class="field"><label for="ai-profile-rotation">Auto-selection</label><select class="input" id="ai-profile-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}">{{ rotation }}</option>{% endfor %}</select><span class="hint">Used when no specific credential is pinned.</span></div>
-          <div class="field"><label for="ai-profile-variant">Model variant (optional)</label><input class="input" id="ai-profile-variant" name="variant" placeholder="e.g. high or thinking"></div>
           <div class="field"><label for="ai-profile-baseurl">Base URL override (optional)</label><input class="input" id="ai-profile-baseurl" name="base_url_override" placeholder="Blank uses the provider's URL"></div>
           <div class="field"><label for="ai-profile-priority">Routing priority</label><input class="input" id="ai-profile-priority" name="priority" type="number" value="100"></div>
+          <div class="field"><label for="ai-profile-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-profile-rpm" name="rpm_limit" type="number" min="1" placeholder="∞"><span class="hint">Applied to the selected API credential and model; blank = unlimited.</span></div>
+          <div class="field"><label for="ai-profile-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-profile-rpd" name="rpd_limit" type="number" min="1" placeholder="∞"><span class="hint">Applied to the selected API credential and model; blank = unlimited.</span></div>
         </div>
         <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create profile</button>
       </form>
@@ -894,9 +815,8 @@
           {% else %}
           {% if profile.use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected use case">{{ use_cases[profile.use_case].label }}</span>{% endif %}
           <span class="badge">{{ profile.model.name if profile.model else profile.model_id }}</span>
-          {% if profile.context_mode == 'custom' and profile.context_window %}<span class="badge" title="Pinned context window">{{ '{:,}'.format(profile.context_window) }} ctx</span>{% else %}<span class="badge" title="Adapts to the model's native context window">flexible ctx</span>{% endif %}
+          {% if profile.model and profile.model.context_window %}<span class="badge" title="Discovered context window">{{ '{:,}'.format(profile.model.context_window) }} ctx</span>{% endif %}
           {% if profile.credential %}<span class="badge">{{ profile.credential.label }}</span>{% else %}<span class="badge">auto credential</span>{% endif %}
-          {% if profile.variant %}<span class="badge badge-ai-variant">{{ profile.variant }}</span>{% endif %}
           <span class="badge">priority {{ profile.priority }}</span>
           {% endif %}
         </div>
@@ -926,15 +846,15 @@
     <div class="ai-profile-summary">
       <div class="ai-profile-summary-item"><span class="label-hint">Use case</span>{% if profile.use_case in use_cases %}<strong>{{ use_cases[profile.use_case].label }}</strong><p class="hint">{{ use_cases[profile.use_case].hint }}</p>{% else %}<strong>General</strong>{% endif %}</div>
       <div class="ai-profile-summary-item"><span class="label-hint">Model</span><strong>{{ profile_model.name if profile_model else profile.model_id }}</strong>{% if profile_model %}<p class="hint mono">{{ profile_model.model_id }}</p>{% endif %}</div>
-      <div class="ai-profile-summary-item"><span class="label-hint">Context window</span>{% if profile.context_mode == 'custom' and profile.context_window %}<strong>{{ '{:,}'.format(profile.context_window) }} tokens</strong><p class="hint">Pinned by you</p>{% else %}<strong>Flexible</strong><p class="hint">{% if profile_model and profile_model.context_window %}Adapts to the model's {{ '{:,}'.format(profile_model.context_window) }}-token window{% else %}Adapts to the model automatically{% endif %}</p>{% endif %}</div>
-      <div class="ai-profile-summary-item"><span class="label-hint">API key</span>{% if profile.credential %}<strong>{{ profile.credential.label }}</strong><p class="hint mono">{{ profile.credential.key_hint }}</p>{% else %}<strong>Automatic rotation</strong><p class="hint">Across {{ profile.provider_key }} keys</p>{% endif %}</div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if profile_model and profile_model.context_window %}{{ '{:,}'.format(profile_model.context_window) }} tokens{% else %}Not reported{% endif %}</strong><p class="hint">Discovered from the provider</p></div>
+      <div class="ai-profile-summary-item"><span class="label-hint">API key</span>{% if profile.credential %}<strong>{{ profile.credential.label }}</strong><p class="hint mono">{{ profile.credential.key_hint }}</p><p class="hint"><a href="/ai/credentials/{{ profile.credential.id }}">Set RPM / RPD limits</a></p>{% else %}<strong>Automatic rotation</strong><p class="hint">Across {{ profile.provider_key }} keys</p>{% endif %}</div>
     </div>
     {% if profile_model and profile_model.capabilities %}
     <div><span class="label-hint">Detected capabilities</span><div class="ai-cap-chips">{% for cap in profile_model.capabilities %}<span class="badge" title="{{ cap }}">{{ cap }}</span>{% endfor %}</div></div>
     {% endif %}
     {% set serving = profile.config or {} %}
     {% if serving %}
-    <div class="info-state">{{ icon('info') }} {% if serving.get('mode', 'provider_all') == 'provider_all' %}Serving <strong>everything {{ profile.provider_key }} provides</strong> for this model{% else %}Provider-derived serving configuration with custom overrides{% endif %}: {{ (serving.get('reported') or [])|length }} provider-reported field{{ '' if (serving.get('reported') or [])|length == 1 else 's' }} applied, {{ (serving.get('unreported') or [])|length }} not reported by the provider. Every request can use any declared capability, modality, operation, parameter or variant; RPM/RPD limits live on the account's quota page.</div>
+    <div class="info-state">{{ icon('info') }} {% if serving.get('mode', 'provider_all') == 'provider_all' %}Serving <strong>everything {{ profile.provider_key }} provides</strong> for this model{% else %}Provider-derived serving configuration with custom overrides{% endif %}: {{ (serving.get('reported') or [])|length }} provider-reported field{{ '' if (serving.get('reported') or [])|length == 1 else 's' }} applied, {{ (serving.get('unreported') or [])|length }} not reported by the provider. Every request can use any declared capability, modality, operation, parameter or variant; RPM/RPD limits are optional administrative settings below.</div>
     <details class="disclosure">
       <summary>Provider-reported serving settings <span class="hint">({{ (serving.get('capabilities') or [])|length }} capabilities · {{ (serving.get('endpoints') or [])|length }} operations · {{ (serving.get('parameters') or [])|length }} parameters)</span></summary>
       <div class="disclosure-body stack">
@@ -976,26 +896,19 @@
 </section>
 
 <section class="card" aria-labelledby="ai-profile-settings-title">
-  <div class="card-head"><div><h2 id="ai-profile-settings-title">Profile settings</h2><p class="hint">Changing the model re-detects the use case automatically unless you pick one.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-settings-title">Profile settings</h2><p class="hint">Provider, credential, model and usage limits. Model metadata is discovered automatically and shown read-only above.</p></div></div>
   <div class="card-body stack">
     <form method="post" action="/ai/profiles/{{ profile.id }}/update" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-pd-name">Name</label><input class="input" id="ai-pd-name" name="name" value="{{ profile.name }}" required maxlength="120"></div>
-        <div class="field"><label for="ai-pd-model">Model</label><select class="input" id="ai-pd-model" name="model_id" required>{% for model in models if model.provider_key == profile.provider_key %}<option value="{{ model.id }}" {% if model.id == profile.model_id %}selected{% endif %}>{{ model.name }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-pd-usecase">Use case</label><select class="input" id="ai-pd-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}" {% if key == profile.use_case %}selected{% endif %}>{{ info.label }}</option>{% endfor %}</select><span class="hint">Auto-detected from the model; override only if needed.</span></div>
-        <div class="field"><span class="label-hint">Context window</span>
-          <div class="check-row ai-wz-context-modes">
-            <label class="check"><input type="radio" name="context_mode" value="flexible" {% if profile.context_mode != 'custom' %}checked{% endif %}> Flexible — adapt to the model</label>
-            <label class="check"><input type="radio" name="context_mode" value="custom" {% if profile.context_mode == 'custom' %}checked{% endif %}> Set my own</label>
-          </div>
-        </div>
-        <div class="field" id="ai-pd-custom-context" {% if profile.context_mode != 'custom' %}hidden{% endif %}><label for="ai-pd-context">Custom context window (tokens)</label><input class="input" id="ai-pd-context" name="context_window" type="number" min="1" value="{{ profile.context_window or '' }}"></div>
+        <div class="field"><label for="ai-pd-name">Profile name</label><input class="input" id="ai-pd-name" name="name" value="{{ profile.name }}" required maxlength="120"></div>
+        <div class="field"><label for="ai-pd-model">Model ID</label><select class="input" id="ai-pd-model" name="model_id" required>{% for model in models if model.provider_key == profile.provider_key %}<option value="{{ model.id }}" {% if model.id == profile.model_id %}selected{% endif %}>{{ model.model_id }} · {{ model.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-pd-credential">API credential</label><select class="input" id="ai-pd-credential" name="credential_id"><option value="" {% if not profile.credential_id %}selected{% endif %}>Automatic — rotate across the provider's keys</option>{% for cred in credentials if cred.provider_key == profile.provider_key %}<option value="{{ cred.id }}" {% if cred.id == profile.credential_id %}selected{% endif %}>{{ cred.label }} ({{ cred.key_hint }})</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-pd-rotation">Auto-selection</label><select class="input" id="ai-pd-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == profile.credential_rotation %}selected{% endif %}>{{ rotation }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-pd-variant">Model variant</label><input class="input" id="ai-pd-variant" name="variant" value="{{ profile.variant }}" placeholder="e.g. high or thinking"></div>
-        <div class="field"><label for="ai-pd-baseurl">Base URL override</label><input class="input" id="ai-pd-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank uses the provider's URL"></div>
+        <div class="field"><label for="ai-pd-baseurl">API base URL override</label><input class="input" id="ai-pd-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank uses the provider's URL"></div>
         <div class="field"><label for="ai-pd-priority">Routing priority</label><input class="input" id="ai-pd-priority" name="priority" type="number" value="{{ profile.priority }}"></div>
+        <div class="field"><label for="ai-pd-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="∞"><span class="hint">{% if profile.credential_id %}For the selected API credential and model; blank = unlimited.{% else %}Pin an API credential above to set limits for its quota pair, or set them on the account page.{% endif %}</span></div>
+        <div class="field"><label for="ai-pd-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="∞"><span class="hint">Maximum requests per UTC day; blank = unlimited.</span></div>
         <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if profile.enabled %}checked{% endif %}> Profile enabled</label></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('check') }} Save profile</button>

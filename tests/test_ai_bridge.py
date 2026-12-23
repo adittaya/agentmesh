@@ -515,3 +515,164 @@ def test_bridge_requires_platform_api_key(client: TestClient, monkeypatch: pytes
     )
     assert authorized.status_code == 200
     assert authorized.json() == {"ok": True}
+
+
+def test_bridge_gemini_helium_xhigh_and_unknown_fields_passthrough_verbatim(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Golden rule: provider-valid future/unknown fields must pass through byte-for-byte."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    calls = _mock_bridge(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            content=b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"providerOnly":{"kept":true}}',
+            headers={"content-type": "application/json", "x-goog-request-id": "req-123"},
+        ),
+    )
+
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+        "generationConfig": {
+            "thinkingConfig": {
+                "thinkingLevel": "XHIGH",
+                "includeThoughts": True,
+                "futureBudgetHint": 999,
+            },
+            "temperature": 0.2,
+            "maxOutputTokens": 128,
+            "responseMimeType": "application/json",
+            "unknownGenerationKnob": {"nested": [1, "two", False, None]},
+        },
+        "systemInstruction": {"parts": [{"text": "be precise"}]},
+        "safetySettings": [{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}],
+        "toolConfig": {"functionCallingConfig": {"mode": "AUTO", "experimentalFlag": True}},
+        "unknownTopLevelFutureField": {"alpha": 1},
+    }
+    raw_body = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+
+    response = client.post(
+        "/v1/bridge/gemini/models/gemini-helium:generateContent?alt=json&$future=1",
+        content=raw_body,
+        headers={"content-type": "application/json", "x-client-feature": "preview-2026"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-goog-request-id"] == "req-123"
+    assert (
+        response.content
+        == b'{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"providerOnly":{"kept":true}}'
+    )
+    assert len(calls) == 1
+    sent = calls[0]
+    assert sent.method == "POST"
+    assert (
+        str(sent.url)
+        == "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent?alt=json&$future=1"
+    )
+    assert json.loads(sent.content) == body
+    assert sent.content == raw_body
+    assert sent.headers["x-goog-api-key"] == "gemini-secret"
+    assert "authorization" not in {k.lower() for k in sent.headers}
+    assert sent.headers["x-client-feature"] == "preview-2026"
+
+
+def test_bridge_unknown_model_and_unparseable_body_still_forward_quota_best_effort(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery/catalog must never block forwarding; quota inference is best-effort only."""
+
+    _signin(client)
+    credential_id = client.portal.call(lambda: _add_key("openai", "sk-openai"))
+    calls = _mock_bridge(monkeypatch, lambda req: httpx.Response(200, json={"forwarded": True}))
+
+    # Unknown model, unknown fields, and a body that is not valid JSON all must be forwarded.
+    resp_unknown = client.post(
+        "/v1/bridge/openai/v1/responses",
+        json={"model": "totally-unknown-future-model", "mystery": {"x": [1, 2, 3]}},
+    )
+    assert resp_unknown.status_code == 200
+    assert len(calls) == 1
+    assert json.loads(calls[-1].content)["model"] == "totally-unknown-future-model"
+
+    resp_unparseable = client.post(
+        "/v1/bridge/openai/v1/responses",
+        content=b"not json at all {{{",
+        headers={"content-type": "application/json"},
+    )
+    assert resp_unparseable.status_code == 200
+    assert len(calls) == 2
+    assert calls[-1].content == b"not json at all {{{"
+
+    # A known (credential, model) pair still reserves configured quota.
+    model_id = client.portal.call(lambda: _add_manual_model("openai", "known-model"))
+
+    async def _quota() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.set_quota(
+                db,
+                provider_key="openai",
+                credential_id=credential_id,
+                model_id=model_id,
+                rpm_limit=1,
+                rpd_limit=None,
+            )
+
+    client.portal.call(_quota)
+    first = client.post("/v1/bridge/openai/v1/chat/completions", json={"model": "known-model", "messages": []})
+    assert first.status_code == 200
+    blocked = client.post("/v1/bridge/openai/v1/chat/completions", json={"model": "known-model", "messages": []})
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "quota_exhausted"
+    # Different unknown model on the same key is not the same quota pair, so it still forwards.
+    other = client.post("/v1/bridge/openai/v1/chat/completions", json={"model": "other-model", "messages": []})
+    assert other.status_code == 200
+
+
+def test_bridge_arbitrary_method_query_streaming_and_unknown_capability_not_blocked(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unrecognized endpoints/capabilities/methods must not be blocked; bytes stream through."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("openai", "sk-openai"))
+
+    async def _sse(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PATCH"
+        assert str(request.url) == "https://api.openai.com/v1/future/endpoint?foo=1&foo=2&bar=%7B%7D"
+        assert json.loads(request.content)["unknown_capability_flag"] is True
+
+        async def _chunks():
+            yield b"event: delta\n"
+            yield b'data: {"x":1}\n\n'
+            yield b'data: {"future": "field"}\n\n'
+            yield b"data: [DONE]\n\n"
+
+        return httpx.Response(
+            200,
+            content=_chunks(),
+            headers={"content-type": "text/event-stream", "x-provider-stream-id": "s1"},
+        )
+
+    calls = _mock_bridge(monkeypatch, _sse)
+    with client.stream(
+        "PATCH",
+        "/v1/bridge/openai/future/endpoint?foo=1&foo=2&bar=%7B%7D",
+        json={"unknown_capability_flag": True, "nested": {"future": [1]}},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["x-provider-stream-id"] == "s1"
+        body = b"".join(response.iter_raw())
+    assert body == b'event: delta\ndata: {"x":1}\n\ndata: {"future": "field"}\n\ndata: [DONE]\n\n'
+    assert len(calls) == 1
+
+    # DELETE with no body and unrecognized path also forwards.
+    calls2 = _mock_bridge(monkeypatch, lambda req: httpx.Response(204, headers={"x-deleted": "yes"}))
+    delete = client.request("DELETE", "/v1/bridge/openai/unknown/resource/123?force=true")
+    assert delete.status_code == 204
+    assert delete.headers["x-deleted"] == "yes"
+    assert len(calls2) == 1
+    assert calls2[0].method == "DELETE"
+    assert str(calls2[0].url) == "https://api.openai.com/v1/unknown/resource/123?force=true"

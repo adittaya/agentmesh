@@ -46,7 +46,6 @@
   var wzCPath = document.querySelector('[data-ai-wz-cpath]');
   var wzCAuth = document.querySelector('[data-ai-wz-cauth]');
   var wzCScheme = document.querySelector('[data-ai-wz-cscheme]');
-  var wzCOps = document.querySelector('[data-ai-wz-cops]');
 
   function wzSlug(value) {
     return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
@@ -77,7 +76,6 @@
         if (wzCPath && cfg.models_path) wzCPath.value = cfg.models_path;
         if (wzCAuth && cfg.auth_header) wzCAuth.value = cfg.auth_header;
         if (wzCScheme) wzCScheme.value = cfg.auth_scheme || '';
-        if (wzCOps && cfg.operations && cfg.operations.length) wzCOps.value = cfg.operations.join(', ');
         if (wzCDetected) {
           var label = cfg.adapter === 'gemini' ? 'Gemini' : (cfg.adapter === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible');
           wzCDetected.textContent = cfg.known
@@ -90,8 +88,8 @@
   }
   if (wzCBase) { wzCBase.addEventListener('input', wzInfer); wzCBase.addEventListener('blur', wzInfer); }
 
-  // Step 4: picking a model enables the Next button. The full configuration
-  // (use case, variant, context) is reviewed and edited on step 5.
+  // Step 4: picking a model enables the Next button. Step 5 reviews the
+  // discovered metadata and lets the administrator set optional RPM/RPD limits.
   // Progressive enhancement: the button is enabled in HTML so the step still
   // works if scripts are blocked; JS disables it until a model is picked.
   var modelIdInput = document.getElementById('ai-wz-model-id');
@@ -112,23 +110,4 @@
   });
   if (nextBtn && !hasSelected) nextBtn.disabled = true;
 
-  // Step 5: "Serve everything the provider provides" is the default; only
-  // opening "Customize" reveals the optional field overrides.
-  var serveRadios = document.querySelectorAll('[data-ai-wz-serve-mode]');
-  var customServing = document.querySelector('[data-ai-wz-custom-serving]');
-  function syncServingMode() {
-    if (!customServing) return;
-    var selected = Array.prototype.find.call(serveRadios, function (radio) { return radio.checked; });
-    customServing.open = !!(selected && selected.value === 'custom');
-  }
-  serveRadios.forEach(function (radio) { radio.addEventListener('change', syncServingMode); });
-  syncServingMode();
-
-  // Step 5: the custom context window only applies in "Set my own" mode.
-  var customContext = document.getElementById('ai-wz-custom-context');
-  document.querySelectorAll('input[name="context_mode"]').forEach(function (radio) {
-    radio.addEventListener('change', function () {
-      if (customContext) customContext.hidden = !(radio.value === 'custom' && radio.checked);
-    });
-  });
 })();

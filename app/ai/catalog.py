@@ -213,6 +213,9 @@ def public_model(record: AIModel) -> dict[str, Any]:
         "input_cost_per_million": record.input_cost_per_million,
         "output_cost_per_million": record.output_cost_per_million,
         "enabled": bool(record.enabled),
+        # Verbatim provider payload — never rewritten, so serving configs and
+        # detail views preserve future/unrecognised provider fields as received.
+        "metadata": loads(record.metadata_json, {}),
         "source": record.source,
         "discovered_at": record.discovered_at.isoformat() if record.discovered_at else None,
     })

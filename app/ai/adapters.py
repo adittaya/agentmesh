@@ -219,17 +219,8 @@ def _openai_messages(messages: list[dict[str, Any]], prompt: str) -> list[dict[s
 
 
 def _openai_options(options: dict[str, Any]) -> dict[str, Any]:
-    allowed = {
-        "temperature",
-        "max_tokens",
-        "top_p",
-        "frequency_penalty",
-        "presence_penalty",
-        "reasoning_effort",
-        "seed",
-        "stop",
-    }
-    return {key: value for key, value in (options or {}).items() if key in allowed}
+    """Forward all request options verbatim; the provider decides validity."""
+    return {key: value for key, value in (options or {}).items() if value is not None}
 
 
 def _openai_response(data: dict[str, Any], *, operation: str, model: str, spec: ProviderSpec) -> ProviderResponse:
@@ -467,19 +458,38 @@ def _gemini_parts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return parts
 
 
+_GEMINI_HANDLED_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "generationConfig",
+        "thinkingConfig",
+        "thinking_level",
+        "reasoning_effort",
+        "thinking_summaries",
+        "response_schema",
+        "responseSchema",
+        "response_format",
+        "systemInstruction",
+        "messages",
+        "prompt",
+        "stream",
+        "tools",
+        "model",
+    }
+)
+
+
 def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
     """Translate request options into native ``generationConfig`` fields.
 
-    Preserves official provider-declared request configuration — including
-    ``generationConfig.thinkingConfig.thinkingLevel`` (the Gemini 4 reasoning
-    effort selector), thought summaries, structured output schemas, native
-    limits and any verbatim ``generationConfig`` / ``thinkingConfig`` object —
-    without imposing platform-side restrictions. Undeclared OpenAI fields
-    (``frequency_penalty``, ``presence_penalty``, ``cached_content``) are dropped
-    rather than forwarded to a provider that does not declare them.
+    Known aliases are normalized (``thinking_level``, ``reasoning_effort``,
+    ``thinking_summaries``, ``response_format``, etc.) and native
+    ``generationConfig`` / ``thinkingConfig`` objects are preserved verbatim —
+    including ``thinkingConfig.thinkingLevel: "XHIGH"``. Every other option is
+    forwarded unchanged so the provider, not a platform allowlist or discovery
+    metadata, decides validity.
     """
 
-    config: dict[str, Any] = {}
+    options = options or {}
     simple = {
         "temperature": "temperature",
         "topP": "topP",
@@ -491,6 +501,13 @@ def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
         "max_tokens": "maxOutputTokens",
         "max_completion_tokens": "maxOutputTokens",
         "includeThoughts": "thinkingConfig.includeThoughts",
+    }
+    # Pass through every unrecognized/future option verbatim, excluding keys
+    # translated below or handled elsewhere in the Gemini request body.
+    config: dict[str, Any] = {
+        key: value
+        for key, value in options.items()
+        if key not in _GEMINI_HANDLED_OPTION_KEYS and key not in simple and value is not None
     }
     for key, target in simple.items():
         if options.get(key) is not None:
@@ -590,8 +607,11 @@ async def _call_gemini(
         generation_config = _gemini_generation_config(options)
         if generation_config:
             body["generationConfig"] = generation_config
-        if isinstance(options.get("systemInstruction"), str) and options["systemInstruction"]:
-            body["systemInstruction"] = {"parts": [{"text": options["systemInstruction"]}]}
+        system_instruction = options.get("systemInstruction")
+        if isinstance(system_instruction, str) and system_instruction:
+            body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+        elif isinstance(system_instruction, dict):
+            body["systemInstruction"] = system_instruction
         tools = _gemini_tools(payload.get("tools"))
         if tools:
             body["tools"] = tools
@@ -691,13 +711,19 @@ async def _call_anthropic(
             + [f"[{i}] {str(doc)[:2000]}" for i, doc in enumerate(documents)]
         )
         payload = {"prompt": prompt, "options": {"temperature": 0}}
+    options = payload.get("options") or {}
     body: dict[str, Any] = {
         "model": _model_id(model),
-        "max_tokens": int((payload.get("options") or {}).get("max_tokens") or 1024),
+        "max_tokens": int(options.get("max_tokens") or 1024),
         "messages": _anthropic_content(payload),
     }
-    if (payload.get("options") or {}).get("temperature") is not None:
-        body["temperature"] = float(payload["options"]["temperature"])
+    # Forward unrecognized/future options verbatim; the provider decides validity.
+    handled = {"max_tokens", "temperature", "messages", "model", "tools"}
+    for key, value in options.items():
+        if key not in handled and value is not None:
+            body[key] = value
+    if options.get("temperature") is not None:
+        body["temperature"] = float(options["temperature"])
     tools = payload.get("tools")
     if isinstance(tools, list) and tools:
         converted: list[dict[str, Any]] = []

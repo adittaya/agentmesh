@@ -30,7 +30,7 @@
       {% elif step == 'model' %}
       Your catalog is reused whenever the provider already has models — scanning only runs when you ask for it.
       {% else %}
-      Check everything below, adjust the serving configuration, then create. Each row is editable.
+      Check everything below, optionally set RPM/RPD limits for this account and model, then create. Each row is editable.
       {% endif %}
     </p>
   </div>
@@ -96,7 +96,6 @@
               <div class="field"><label for="ai-wz-cpath">Model list path</label><input class="input" id="ai-wz-cpath" name="custom_models_path" value="/models" data-ai-wz-cpath></div>
               <div class="field"><label for="ai-wz-cauth">Auth header</label><input class="input" id="ai-wz-cauth" name="custom_auth_header" value="Authorization" data-ai-wz-cauth></div>
               <div class="field"><label for="ai-wz-cscheme">Auth scheme prefix</label><input class="input" id="ai-wz-cscheme" name="custom_auth_scheme" value="Bearer" data-ai-wz-cscheme></div>
-              <div class="field"><label for="ai-wz-cops">Operations</label><input class="input" id="ai-wz-cops" name="custom_operations" value="chat, complete, tool_call" data-ai-wz-cops><span class="hint">Comma-separated.</span></div>
             </div>
             <details class="disclosure">
               <summary>Customize provider id <span class="hint">(optional)</span></summary>
@@ -250,31 +249,14 @@
     </div>
   </section>
 
-  <section class="card" aria-labelledby="ai-wz-config-title">
-    <div class="card-head"><div><h2 id="ai-wz-config-title">Serving configuration</h2><p class="hint">Everything below is derived from what {{ provider_name }} actually reports for this model. By default the profile serves all of it — no use-case narrowing and no artificial limits. RPM/RPD limits are not set here; they belong to each account's quota page.</p></div></div>
-    <div class="card-body stack">
-      <div class="check-row ai-wz-serving-modes">
-        <label class="check"><input type="radio" name="serve_mode" value="provider_all" checked data-ai-wz-serve-mode> <strong>Serve everything the provider provides</strong> <span class="hint">All provider-declared capabilities, modalities, operations, parameters, variants and native limits.</span></label>
-        <label class="check"><input type="radio" name="serve_mode" value="custom" data-ai-wz-serve-mode> Customize serving settings <span class="hint">Override individual fields below; everything else still follows the provider.</span></label>
+  <section class="card" aria-labelledby="ai-wz-limits-title">
+    <div class="card-head"><div><h2 id="ai-wz-limits-title">Usage limits (optional)</h2><p class="hint">RPM and RPD are administrative limits for <strong>{{ account.label }}</strong> on <span class="mono">{{ model.model_id }}</span>. Leave blank for unlimited; the provider's own limits still apply.</p></div></div>
+    <div class="card-body">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-wz-rpm">RPM limit</label><input class="input" id="ai-wz-rpm" name="rpm_limit" type="number" min="1" value="{{ quota.rpm_limit if quota and quota.rpm_limit else '' }}" placeholder="∞"><span class="hint">Maximum requests per minute on this account for this model.</span></div>
+        <div class="field"><label for="ai-wz-rpd">RPD limit</label><input class="input" id="ai-wz-rpd" name="rpd_limit" type="number" min="1" value="{{ quota.rpd_limit if quota and quota.rpd_limit else '' }}" placeholder="∞"><span class="hint">Maximum requests per UTC day on this account for this model.</span></div>
       </div>
-      <details class="disclosure" data-ai-wz-custom-serving>
-        <summary>Adjust individual settings <span class="hint">(optional)</span></summary>
-        <div class="disclosure-body">
-          <div class="form-grid two">
-            <div class="field"><label for="ai-wz-usecase">Use case <span class="hint">(discovery label only)</span></label><select class="input" id="ai-wz-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}" {{ 'selected' if model.suggested_use_case == key }}>{{ info.label }}</option>{% endfor %}</select><span class="hint">Tags the profile for browsing; never restricts what the model serves.</span></div>
-            <div class="field"><label for="ai-wz-variant">Model variant</label><select class="input" id="ai-wz-variant" name="variant"><option value="">None — provider default</option>{% for variant in model.variants %}<option value="{{ variant.id }}">{{ variant.label or variant.id }}</option>{% endfor %}</select><span class="hint">{% if model.variants %}{{ model.variants|length }} provider-listed variant{{ '' if model.variants|length == 1 else 's' }}; all remain available on each request.{% else %}This provider lists no variants for this model.{% endif %}</span></div>
-            <div class="field"><span class="label-hint">Context window</span>
-              <div class="check-row ai-wz-context-modes">
-                <label class="check"><input type="radio" name="context_mode" value="flexible" checked> Flexible — adapt to the model</label>
-                <label class="check"><input type="radio" name="context_mode" value="custom"> Set my own</label>
-              </div>
-              <span class="hint" id="ai-wz-native-context">{% if model.context_window %}The model reports a {{ '{:,}'.format(model.context_window) }}-token window.{% else %}The provider did not report a context window.{% endif %}</span>
-            </div>
-            <div class="field" id="ai-wz-custom-context" hidden><label for="ai-wz-context">Custom context window (tokens)</label><input class="input" id="ai-wz-context" name="context_window" type="number" min="1" value="{{ model.context_window or '' }}"></div>
-            <div class="field" id="ai-wz-custom-output"><label for="ai-wz-max-output">Custom max output (tokens)</label><input class="input" id="ai-wz-max-output" name="max_output_tokens" type="number" min="1" value="{{ model.max_output_tokens or '' }}"><span class="hint">Leave blank to use the provider's native limit{% if model.max_output_tokens %} ({{ '{:,}'.format(model.max_output_tokens) }} tokens){% endif %}.</span></div>
-          </div>
-        </div>
-      </details>
+      <p class="hint">Model metadata below is discovered automatically and shown read-only — Serve everything the provider provides.</p>
     </div>
   </section>
 

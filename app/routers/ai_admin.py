@@ -35,8 +35,8 @@ from app.ai.routing import (
     check_credential,
     execute,
 )
-from app.ai.serving import resolve_serving_config
 from app.database import get_db
+from app.project_context import get_project_id
 from app.security import decrypt_secret, require_api_scope, require_site_auth, validate_csrf
 from app.templating import flash, get_base_url, render
 
@@ -57,18 +57,6 @@ def _guard(request: Request, token: str) -> None:
 def _redirect(request: Request, path: str) -> RedirectResponse:
     return RedirectResponse(url=path, status_code=303)
 
-
-def _split_list(value: str | list[str] | None) -> list[str]:
-    """Accept either a comma-separated string or a repeated form field."""
-
-    if value is None:
-        return []
-    if isinstance(value, list):
-        items: list[str] = []
-        for entry in value:
-            items.extend(part.strip() for part in str(entry).split(","))
-        return [item for item in items if item]
-    return [part.strip() for part in str(value).split(",") if part.strip()]
 
 
 async def _page(
@@ -177,6 +165,20 @@ async def _page(
         }
         for row in custom_provider_rows
     ]
+
+    profile_quota = None
+    if section == "profile-detail":
+        profile_id = str(extra.get("profile_id") or "")
+        selected_profile = next((item for item in profiles if item["id"] == profile_id), None)
+        if selected_profile and selected_profile.get("credential_id") and selected_profile.get("model_id"):
+            for q in quota_rows:
+                if (
+                    q["credential_id"] == selected_profile["credential_id"]
+                    and q["model_id"] == selected_profile["model_id"]
+                ):
+                    profile_quota = q
+                    break
+
     return render(
         request,
         "ai.html",
@@ -185,9 +187,6 @@ async def _page(
         section=section,
         active_tab=_SECTION_TAB.get(section, section),
         sections=SECTIONS,
-        model_capability_sections={
-            item["id"]: capability_sections(item["capabilities"]) for item in models
-        },
         instances=[catalog.public_instance(item) for item in instances],
         instance=catalog.public_instance(selected_instance) if selected_instance else None,
         assignments=assignments,
@@ -201,6 +200,7 @@ async def _page(
         aliases=aliases,
         profiles=profiles,
         quota_monitoring=quota_monitoring,
+        profile_quota=profile_quota,
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
         capability_categories=CAPABILITY_CATEGORIES,
@@ -503,9 +503,6 @@ async def ai_create_custom_provider(
     models_path: Annotated[str, Form()] = "",
     auth_header: Annotated[str, Form()] = "",
     auth_scheme: Annotated[str, Form()] = "",
-    operations: Annotated[str, Form()] = "",
-    default_capabilities: Annotated[str, Form()] = "",
-    streaming: Annotated[str, Form()] = "on",
     notes: Annotated[str, Form()] = "",
     key_label: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
@@ -524,7 +521,6 @@ async def ai_create_custom_provider(
     resolved_adapter = (adapter or "").strip() or inferred["adapter"]
     resolved_path = (models_path or "").strip() or inferred["models_path"]
     resolved_auth_header = (auth_header or "").strip() or inferred["auth_header"]
-    resolved_operations = _split_list(operations) or list(inferred["operations"])
     try:
         record = await catalog.save_custom_provider(
             db,
@@ -535,9 +531,9 @@ async def ai_create_custom_provider(
             models_path=resolved_path,
             auth_header=resolved_auth_header,
             auth_scheme=auth_scheme,
-            operations=resolved_operations,
-            default_capabilities=_split_list(default_capabilities),
-            streaming=streaming in {"on", "true", "1"},
+            operations=list(inferred["operations"]),
+            default_capabilities=[],
+            streaming=True,
             notes=notes,
         )
     except ValueError as exc:
@@ -586,14 +582,19 @@ async def ai_update_custom_provider(
     models_path: Annotated[str, Form()] = "/models",
     auth_header: Annotated[str, Form()] = "Authorization",
     auth_scheme: Annotated[str, Form()] = "Bearer",
-    operations: Annotated[str, Form()] = "",
-    default_capabilities: Annotated[str, Form()] = "",
-    streaming: Annotated[str, Form()] = "",
     enabled: Annotated[str, Form()] = "",
     notes: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
+        existing = await db.get(catalog.AICustomProvider, provider_id)
+        if existing is None or existing.project_id != get_project_id(db):
+            raise ValueError("Custom provider not found.")
+        inferred = infer_provider_config(base_url, name)
+        operations = catalog.loads(existing.operations_json, [])
+        if not operations:
+            operations = list(inferred["operations"])
+        default_capabilities = catalog.loads(existing.default_capabilities_json, [])
         record = await catalog.save_custom_provider(
             db,
             existing_id=provider_id,
@@ -604,9 +605,9 @@ async def ai_update_custom_provider(
             models_path=models_path,
             auth_header=auth_header,
             auth_scheme=auth_scheme,
-            operations=_split_list(operations),
-            default_capabilities=_split_list(default_capabilities),
-            streaming=streaming in {"on", "true", "1"},
+            operations=operations,
+            default_capabilities=default_capabilities,
+            streaming=bool(existing.streaming),
             enabled=enabled in {"on", "true", "1"},
             notes=notes,
         )
@@ -797,18 +798,14 @@ async def ai_add_manual_model(
     provider_key: Annotated[str, Form()],
     model_id: Annotated[str, Form()],
     display_name: Annotated[str, Form()] = "",
-    context_window: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
-        window = int(context_window) if context_window.strip() else None
-        await catalog.add_manual_model(
-            db, provider_key, model_id, display_name, [], context_window=window
-        )
+        await catalog.add_manual_model(db, provider_key, model_id, display_name, [])
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
-        flash(request, "Model added. Set its capabilities in Capability Categories.")
+        flash(request, "Model added to the catalog.")
     return _redirect(request, "/ai/catalog")
 
 
@@ -1010,10 +1007,11 @@ async def ai_create_profile(
     model_id: Annotated[str, Form()],
     credential_id: Annotated[str, Form()] = "",
     credential_rotation: Annotated[str, Form()] = "round_robin",
-    variant: Annotated[str, Form()] = "",
     base_url_override: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "100",
     slug: Annotated[str, Form()] = "",
+    rpm_limit: Annotated[str, Form()] = "",
+    rpd_limit: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
@@ -1026,11 +1024,20 @@ async def ai_create_profile(
             credential_rotation=(
                 credential_rotation if credential_rotation in CREDENTIAL_ROTATIONS else "round_robin"
             ),
-            variant=variant,
+            variant="",
             base_url_override=base_url_override,
             priority=int(priority or 100),
             slug=slug,
         )
+        if record.credential_id and (rpm_limit.strip() or rpd_limit.strip()):
+            await limits.set_quota(
+                db,
+                provider_key=record.provider_key,
+                credential_id=record.credential_id,
+                model_id=record.model_id,
+                rpm_limit=_parse_limit(rpm_limit),
+                rpd_limit=_parse_limit(rpd_limit),
+            )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
@@ -1048,23 +1055,15 @@ async def ai_update_profile(
     model_id: Annotated[str, Form()] = "",
     credential_id: Annotated[str, Form()] = "",
     credential_rotation: Annotated[str, Form()] = "round_robin",
-    variant: Annotated[str, Form()] = "",
-    use_case: Annotated[str, Form()] = "",
-    context_mode: Annotated[str, Form()] = "flexible",
-    context_window: Annotated[str, Form()] = "",
     base_url_override: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "100",
     enabled: Annotated[str, Form()] = "",
+    rpm_limit: Annotated[str, Form()] = "",
+    rpd_limit: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
-        window: int | None = None
-        if context_window.strip():
-            try:
-                window = int(context_window)
-            except ValueError:
-                window = None
-        await catalog.update_profile(
+        record = await catalog.update_profile(
             db,
             profile_id,
             name=name,
@@ -1073,14 +1072,33 @@ async def ai_update_profile(
             credential_rotation=(
                 credential_rotation if credential_rotation in CREDENTIAL_ROTATIONS else "round_robin"
             ),
-            variant=variant,
-            use_case=use_case or None,
-            context_mode=context_mode,
-            context_window=window,
+            variant="",
             base_url_override=base_url_override,
             priority=int(priority or 100),
             enabled=enabled in {"on", "true", "1"},
         )
+        if record and record.credential_id and record.model_id:
+            credential = await catalog.get_credential(db, record.credential_id)
+            model = await catalog.get_model(db, record.model_id)
+            if (
+                credential
+                and model
+                and credential.provider_key == record.provider_key
+                and model.provider_key == record.provider_key
+            ):
+                has_limit_input = bool(rpm_limit.strip() or rpd_limit.strip())
+                existing_quota = await limits.get_quota(db, record.credential_id, record.model_id)
+                # Opt-in: don't create a quota row for blank/unlimited input.
+                # If a row already exists and admin cleared both fields, update it to unlimited.
+                if has_limit_input or existing_quota is not None:
+                    await limits.set_quota(
+                        db,
+                        provider_key=record.provider_key,
+                        credential_id=record.credential_id,
+                        model_id=record.model_id,
+                        rpm_limit=_parse_limit(rpm_limit),
+                        rpd_limit=_parse_limit(rpd_limit),
+                    )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
@@ -1334,7 +1352,6 @@ async def ai_profile_wizard_pick_provider(
     custom_adapter: Annotated[str, Form()] = "",
     custom_auth_header: Annotated[str, Form()] = "",
     custom_auth_scheme: Annotated[str, Form()] = "",
-    custom_operations: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     wizard = _wizard_gate(request, "name")
@@ -1360,7 +1377,9 @@ async def ai_profile_wizard_pick_provider(
                 models_path=(custom_models_path or "").strip() or inferred["models_path"],
                 auth_header=(custom_auth_header or "").strip() or inferred["auth_header"],
                 auth_scheme=custom_auth_scheme,
-                operations=_split_list(custom_operations) or list(inferred["operations"]),
+                operations=list(inferred["operations"]),
+                default_capabilities=[],
+                streaming=True,
             )
             resolved_key = record.provider_key
         else:
@@ -1553,6 +1572,11 @@ async def ai_profile_wizard_review(request: Request, db: DbDep):
         request.session.pop(_WIZARD_SESSION_KEY, None)
         flash(request, "Part of that selection is no longer available. Let's start again.", "error")
         return _redirect(request, "/ai/profiles/new")
+    quota = None
+    for q in await limits.list_quotas(db, credential_id=wizard["credential_id"]):
+        if q["model_id"] == wizard["model_id"]:
+            quota = q
+            break
     return render(
         request,
         "ai_profile_wizard.html",
@@ -1566,6 +1590,7 @@ async def ai_profile_wizard_review(request: Request, db: DbDep):
                 **catalog.public_model(model_row),
                 "metadata": catalog.loads(model_row.metadata_json, {}),
             },
+            quota=quota,
         ),
     )
 
@@ -1575,12 +1600,8 @@ async def ai_profile_wizard_confirm(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
-    use_case: Annotated[str, Form()] = "",
-    context_mode: Annotated[str, Form()] = "flexible",
-    context_window: Annotated[str, Form()] = "",
-    variant: Annotated[str, Form()] = "",
-    serve_mode: Annotated[str, Form()] = "provider_all",
-    max_output_tokens: Annotated[str, Form()] = "",
+    rpm_limit: Annotated[str, Form()] = "",
+    rpd_limit: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     wizard = _wizard_gate(request, "model_id")
@@ -1588,31 +1609,6 @@ async def ai_profile_wizard_confirm(
     if redirect:
         return redirect
     try:
-        window = (
-            int(context_window)
-            if context_window.strip() and context_mode == "custom"
-            else None
-        )
-        output_limit = int(max_output_tokens) if max_output_tokens.strip() else None
-        model_row = await catalog.get_model(db, wizard["model_id"])
-        # Store everything the provider reported; only explicitly chosen custom
-        # settings are recorded as overrides.
-        serving_config = resolve_serving_config(
-            (
-                {
-                    **catalog.public_model(model_row),
-                    "metadata": catalog.loads(model_row.metadata_json, {}),
-                }
-                if model_row
-                else {}
-            ),
-            mode=serve_mode,
-            use_case=use_case,
-            variant=variant,
-            context_mode=context_mode,
-            context_window=window,
-            max_output_tokens=output_limit,
-        )
         record = await catalog.create_profile(
             db,
             provider_key=wizard["provider_key"],
@@ -1620,12 +1616,16 @@ async def ai_profile_wizard_confirm(
             slug=wizard.get("slug", ""),
             model_id=wizard["model_id"],
             credential_id=wizard.get("credential_id"),
-            use_case=use_case,
-            context_mode=context_mode,
-            context_window=window,
-            variant=variant,
-            config=serving_config,
         )
+        if record.credential_id and (rpm_limit.strip() or rpd_limit.strip()):
+            await limits.set_quota(
+                db,
+                provider_key=record.provider_key,
+                credential_id=record.credential_id,
+                model_id=record.model_id,
+                rpm_limit=_parse_limit(rpm_limit),
+                rpd_limit=_parse_limit(rpd_limit),
+            )
     except (ValueError, TypeError) as exc:
         # Keep the session so the administrator can fix the selection.
         flash(request, str(exc), "error")

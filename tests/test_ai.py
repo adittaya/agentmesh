@@ -779,8 +779,6 @@ def test_custom_provider_lifecycle_and_dropdowns(client: TestClient) -> None:
             "models_path": "/models",
             "auth_header": "x-api-key",
             "auth_scheme": "",
-            "operations": "chat, complete, embed",
-            "streaming": "on",
             "notes": "internal",
         },
         follow_redirects=False,
@@ -838,7 +836,6 @@ def test_custom_provider_is_project_isolated(client: TestClient) -> None:
             "provider_key": "solo",
             "name": "Solo",
             "base_url": "https://solo.example/v1",
-            "operations": "chat",
         },
         follow_redirects=False,
     )
@@ -874,7 +871,6 @@ def test_custom_provider_discovery_captures_variants(
             "models_path": "/models",
             "auth_header": "Authorization",
             "auth_scheme": "Bearer",
-            "operations": "chat",
         },
         follow_redirects=False,
     )
@@ -2092,16 +2088,17 @@ def test_wizard_five_step_flow_creates_profile_with_existing_account(
     assert "/ai/profiles/new/provider" in review.text  # edit links
     assert "/ai/profiles/new/account" in review.text
     assert "/ai/profiles/new/model" in review.text
-    assert "RPM/RPD limits are not set here" in review.text
+    assert "Usage limits (optional)" in review.text
+    assert "RPM/RPD limits are not set here" not in review.text
+    assert "Serving configuration" not in review.text
+    assert "Adjust individual settings" not in review.text
 
     confirm = client.post(
         "/ai/profiles/new/confirm",
         data={
             "csrf_token": _csrf(client, "/ai/profiles/new/review"),
-            "use_case": "",
-            "context_mode": "flexible",
-            "context_window": "",
-            "variant": "",
+            "rpm_limit": "",
+            "rpd_limit": "",
         },
         follow_redirects=False,
     )
@@ -2312,10 +2309,8 @@ def test_wizard_confirm_creates_profile_with_detected_use_case(
         "/ai/profiles/new/confirm",
         data={
             "csrf_token": _csrf(client, "/ai/profiles/new/review"),
-            "use_case": "",  # let the system detect it
-            "context_mode": "flexible",
-            "context_window": "",
-            "variant": "",
+            "rpm_limit": "",
+            "rpd_limit": "",
         },
         follow_redirects=False,
     )
@@ -2501,6 +2496,9 @@ def test_wizard_step5_serves_everything_provider_provides(
     review = client.get("/ai/profiles/new/review")
     assert review.status_code == 200
     assert "Serve everything the provider provides" in review.text
+    assert "Usage limits (optional)" in review.text
+    assert "Serving configuration" not in review.text
+    assert "Adjust individual settings" not in review.text
     assert "What Google Gemini actually provides" in review.text
     assert "generateContent" in review.text
     assert "temperature" in review.text
@@ -2514,11 +2512,8 @@ def test_wizard_step5_serves_everything_provider_provides(
         "/ai/profiles/new/confirm",
         data={
             "csrf_token": _csrf(client, "/ai/profiles/new/review"),
-            "serve_mode": "provider_all",
-            "use_case": "",
-            "context_mode": "flexible",
-            "variant": "",
-            "max_output_tokens": "",
+            "rpm_limit": "",
+            "rpd_limit": "",
         },
         follow_redirects=False,
     )
@@ -2743,31 +2738,29 @@ def test_profile_pages_surface_use_case_and_cta(client: TestClient) -> None:
                 provider_key="openrouter",
                 name="Surface",
                 model_id=model_id,
-                context_mode="custom",
-                context_window=16000,
             )
             return row.id
 
     profile_id = client.portal.call(_create)
 
     # The profiles list leads with the Create-profile CTA and shows the
-    # detected use case plus the pinned context window.
+    # discovered context window (never a manually pinned one).
     listing = client.get("/ai/profiles")
     assert listing.status_code == 200
     assert 'href="/ai/profiles/new"' in listing.text
     assert "Create profile" in listing.text
-    assert "16,000 ctx" in listing.text
+    assert "32,000 ctx" in listing.text
 
     # The catalog shows the detected use case for each model.
     catalog_page = client.get("/ai/catalog")
     assert catalog_page.status_code == 200
     assert "Video generation" in catalog_page.text
 
-    # The detail page summarises use case, context and the add-key form.
+    # The detail page summarises use case, discovered context and the add-key form.
     detail = client.get(f"/ai/profiles/detail/{profile_id}")
     assert detail.status_code == 200
     assert "General" in detail.text  # text.chat-only model infers general
-    assert "16,000 tokens" in detail.text
+    assert "32,000 tokens" in detail.text
     assert "Add an API key" in detail.text
 
 
@@ -4172,14 +4165,18 @@ def test_gemini_native_thinking_config_forwarded_to_provider(
 
     from app.ai.adapters import _gemini_generation_config, call_provider
 
+    # Known native aliases are normalized; unknown/future options pass through
+    # verbatim so the provider — not a platform allowlist — decides validity.
     assert _gemini_generation_config({"thinking_level": "xhigh", "frequency_penalty": 1}) == {
-        "thinkingConfig": {"thinkingLevel": "XHIGH"}
+        "thinkingConfig": {"thinkingLevel": "XHIGH"},
+        "frequency_penalty": 1,
     }
     assert _gemini_generation_config({"reasoning_effort": "low"}) == {
         "thinkingConfig": {"thinkingLevel": "LOW"}
     }
     assert _gemini_generation_config({"thinking_summaries": "auto", "presence_penalty": 1}) == {
-        "thinkingConfig": {"includeThoughts": True}
+        "thinkingConfig": {"includeThoughts": True},
+        "presence_penalty": 1,
     }
     assert _gemini_generation_config({"generationConfig": {"thinkingConfig": {"thinkingLevel": "MEDIUM"}}}) == {
         "thinkingConfig": {"thinkingLevel": "MEDIUM"}
@@ -4214,6 +4211,8 @@ def test_gemini_native_thinking_config_forwarded_to_provider(
     assert captured[0]["body"]["generationConfig"] == {
         "thinkingConfig": {"thinkingLevel": "XHIGH", "includeThoughts": True},
         "responseSchema": {"type": "OBJECT"},
+        "frequency_penalty": 0.5,
+        "presence_penalty": 0.5,
     }
 
 
@@ -4319,8 +4318,8 @@ def test_official_provider_docs_rendered_across_ai_ui(
         "/ai/profiles/new/confirm",
         data={
             "csrf_token": _csrf(client, "/ai/profiles/new/review"),
-            "serve_mode": "provider_all",
-            "context_mode": "flexible",
+            "rpm_limit": "",
+            "rpd_limit": "",
         },
         follow_redirects=False,
     )
@@ -4336,3 +4335,300 @@ def test_official_provider_docs_rendered_across_ai_ui(
     assert profile_page.status_code == 200
     assert "Reasoning efforts" in profile_page.text
     assert "Official provider-documentation details" in profile_page.text
+
+
+# ── Simplified AI forms / quotas / read-only model detail (contract) ────────
+
+
+def _assert_no_forbidden_fields(text: str, forbidden: list[str]) -> None:
+    for field in forbidden:
+        assert f'name="{field}"' not in text, field
+        assert f"name='{field}'" not in text, field
+
+
+async def _quota_for(credential_id: str, model_id: str) -> dict[str, Any] | None:
+    async with AsyncSessionLocal() as db:
+        row = await limits.get_quota(db, credential_id, model_id)
+        if row is None:
+            return None
+        return {
+            "rpm_limit": row.rpm_limit,
+            "rpd_limit": row.rpd_limit,
+            "rpm_usage": row.rpm_usage,
+            "rpd_usage": row.rpd_usage,
+            "enabled": row.enabled,
+        }
+
+
+def test_profile_create_form_stores_quota_and_omits_manual_fields(client: TestClient) -> None:
+    _signin(client)
+    cred_id = client.portal.call(lambda: _add_key("openrouter", "quota-create-key", "Quota key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "quota-create-model", ["text.chat"]))
+
+    # Profile create is now a wizard entry; the actual create form lives on /ai/profiles.
+    profiles_page = client.get("/ai/profiles")
+    assert profiles_page.status_code == 200
+    _assert_no_forbidden_fields(
+        profiles_page.text,
+        [
+            "variant",
+            "use_case",
+            "context_mode",
+            "context_window",
+            "max_output_tokens",
+            "capability_overrides",
+            "serve_mode",
+        ],
+    )
+    assert 'name="rpm_limit"' in profiles_page.text
+    assert 'name="rpd_limit"' in profiles_page.text
+
+    response = client.post(
+        "/ai/profiles",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles"),
+            "provider_key": "openrouter",
+            "name": "Quota profile",
+            "model_id": model_id,
+            "credential_id": cred_id,
+            "credential_rotation": "round_robin",
+            "base_url_override": "",
+            "priority": "100",
+            "slug": "",
+            "rpm_limit": "60",
+            "rpd_limit": "1000",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+    quota = client.portal.call(lambda: _quota_for(cred_id, model_id))
+    assert quota == {
+        "rpm_limit": 60,
+        "rpd_limit": 1000,
+        "rpm_usage": 0,
+        "rpd_usage": 0,
+        "enabled": True,
+    }
+
+    # Blank limits create no quota row (opt-in unlimited).
+    cred2 = client.portal.call(lambda: _add_key("openrouter", "quota-create-key-2", "Quota key 2"))
+    model2 = client.portal.call(lambda: _add_model("openrouter", "quota-create-model-2", ["text.chat"]))
+    response2 = client.post(
+        "/ai/profiles",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles"),
+            "provider_key": "openrouter",
+            "name": "Unlimited profile",
+            "model_id": model2,
+            "credential_id": cred2,
+            "credential_rotation": "round_robin",
+            "base_url_override": "",
+            "priority": "100",
+            "slug": "",
+            "rpm_limit": "",
+            "rpd_limit": "",
+        },
+        follow_redirects=False,
+    )
+    assert response2.status_code == 303
+    assert client.portal.call(lambda: _quota_for(cred2, model2)) is None
+
+
+def test_wizard_confirm_stores_quota_and_blank_leaves_unlimited(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _fake_discovery(monkeypatch)
+    cred_id = client.portal.call(lambda: _add_key("gemini", "wizard-quota-key", "Wizard key"))
+    client.portal.call(lambda: _add_model("gemini", "veo-3-video", ["video.generation"], name="Veo 3 Video"))
+
+    async def _model_row_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_models(db, "gemini")
+            return next(row.id for row in rows if row.provider_model_id == "veo-3-video")
+
+    model_id = client.portal.call(_model_row_id)
+
+    # Run through wizard with limits.
+    client.post("/ai/profiles/new", data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Quota Wizard"}, follow_redirects=False)
+    client.post("/ai/profiles/new/provider", data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"}, follow_redirects=False)
+    client.post("/ai/profiles/new/account", data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "credential_id": cred_id}, follow_redirects=False)
+    client.post("/ai/profiles/new/model", data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id}, follow_redirects=False)
+    review = client.get("/ai/profiles/new/review")
+    assert review.status_code == 200
+    assert 'name="rpm_limit"' in review.text
+    assert 'name="rpd_limit"' in review.text
+    _assert_no_forbidden_fields(review.text, ["use_case", "context_mode", "context_window", "variant", "serve_mode", "max_output_tokens"])
+
+    confirm = client.post(
+        "/ai/profiles/new/confirm",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/review"), "rpm_limit": "30", "rpd_limit": "500"},
+        follow_redirects=False,
+    )
+    assert confirm.status_code == 303
+    quota = client.portal.call(lambda: _quota_for(cred_id, model_id))
+    assert quota is not None
+    assert quota["rpm_limit"] == 30
+    assert quota["rpd_limit"] == 500
+
+    # Blank limits leave unlimited.
+    cred2 = client.portal.call(lambda: _add_key("gemini", "wizard-quota-key-2", "Wizard key 2"))
+    client.post("/ai/profiles/new", data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Unlimited Wizard"}, follow_redirects=False)
+    client.post("/ai/profiles/new/provider", data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"}, follow_redirects=False)
+    client.post("/ai/profiles/new/account", data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "credential_id": cred2}, follow_redirects=False)
+    client.post("/ai/profiles/new/model", data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id}, follow_redirects=False)
+    confirm2 = client.post(
+        "/ai/profiles/new/confirm",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/review"), "rpm_limit": "", "rpd_limit": ""},
+        follow_redirects=False,
+    )
+    assert confirm2.status_code == 303
+    assert client.portal.call(lambda: _quota_for(cred2, model_id)) is None
+
+
+def test_profile_detail_update_updates_quota_without_manual_fields(client: TestClient) -> None:
+    _signin(client)
+    cred_id = client.portal.call(lambda: _add_key("openrouter", "upd-quota-key", "Upd key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "upd-quota-model", ["text.chat"], name="Upd model", context=32000))
+
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(db, provider_key="openrouter", name="Upd profile", model_id=model_id, credential_id=cred_id)
+            return row.id
+
+    profile_id = client.portal.call(_create)
+    detail = client.get(f"/ai/profiles/detail/{profile_id}")
+    assert detail.status_code == 200
+    _assert_no_forbidden_fields(detail.text, ["variant", "use_case", "context_mode", "context_window", "max_output_tokens", "serve_mode"])
+    assert 'name="rpm_limit"' in detail.text
+    assert 'name="rpd_limit"' in detail.text
+    assert "Set RPM / RPD limits" in detail.text
+    assert "32,000" in detail.text  # discovered context window surfaced read-only
+
+    response = client.post(
+        f"/ai/profiles/{profile_id}/update",
+        data={
+            "csrf_token": _csrf(client, f"/ai/profiles/detail/{profile_id}"),
+            "name": "Upd profile",
+            "model_id": model_id,
+            "credential_id": cred_id,
+            "credential_rotation": "round_robin",
+            "base_url_override": "",
+            "priority": "100",
+            "rpm_limit": "12",
+            "rpd_limit": "34",
+            "enabled": "on",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    quota = client.portal.call(lambda: _quota_for(cred_id, model_id))
+    assert quota is not None
+    assert quota["rpm_limit"] == 12
+    assert quota["rpd_limit"] == 34
+
+    # Update again with blank limits keeps no new quota row semantics handled server-side;
+    # we at least ensure the endpoint accepts the simplified form.
+    response2 = client.post(
+        f"/ai/profiles/{profile_id}/update",
+        data={
+            "csrf_token": _csrf(client, f"/ai/profiles/detail/{profile_id}"),
+            "name": "Upd profile",
+            "model_id": model_id,
+            "credential_id": cred_id,
+            "credential_rotation": "round_robin",
+            "base_url_override": "",
+            "priority": "100",
+            "rpm_limit": "",
+            "rpd_limit": "",
+            "enabled": "on",
+        },
+        follow_redirects=False,
+    )
+    assert response2.status_code == 303
+
+
+def test_simplified_forms_absent_of_forbidden_fields(client: TestClient) -> None:
+    _signin(client)
+    cred_id = client.portal.call(lambda: _add_key("openrouter", "simple-key", "Simple key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "simple-model", ["text.chat", "tool_calling.function"], name="Simple model", context=8192))
+
+    # Custom provider add form
+    providers_page = client.get("/ai/providers")
+    assert providers_page.status_code == 200
+    _assert_no_forbidden_fields(providers_page.text, ["operations", "default_capabilities", "streaming", "capabilities"])
+
+    # Manual model add form
+    catalog_page = client.get("/ai/catalog")
+    assert catalog_page.status_code == 200
+    _assert_no_forbidden_fields(catalog_page.text, ["context_window", "capabilities", "capability_states"])
+
+    # Profile create form (on profiles page)
+    profiles_page = client.get("/ai/profiles")
+    assert profiles_page.status_code == 200
+    _assert_no_forbidden_fields(profiles_page.text, ["variant", "use_case", "context_mode", "context_window", "max_output_tokens", "serve_mode"])
+
+    # Wizard step 2 (provider) and step 5 (review) should not expose manual config fields.
+    client.post("/ai/profiles/new", data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Simple wizard"}, follow_redirects=False)
+    provider_step = client.get("/ai/profiles/new/provider")
+    assert provider_step.status_code == 200
+    _assert_no_forbidden_fields(provider_step.text, ["context_window", "max_output_tokens", "variant", "serve_mode", "capabilities"])
+
+    client.post("/ai/profiles/new/provider", data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "openrouter"}, follow_redirects=False)
+    client.post("/ai/profiles/new/account", data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "credential_id": cred_id}, follow_redirects=False)
+    client.post("/ai/profiles/new/model", data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id}, follow_redirects=False)
+    review = client.get("/ai/profiles/new/review")
+    assert review.status_code == 200
+    _assert_no_forbidden_fields(review.text, ["use_case", "context_mode", "context_window", "variant", "serve_mode", "max_output_tokens"])
+    assert "Usage limits (optional)" in review.text
+
+    # Profile detail update form
+    async def _create() -> str:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.create_profile(db, provider_key="openrouter", name="Simple detail", model_id=model_id, credential_id=cred_id)
+            return row.id
+
+    profile_id = client.portal.call(_create)
+    detail = client.get(f"/ai/profiles/detail/{profile_id}")
+    assert detail.status_code == 200
+    _assert_no_forbidden_fields(detail.text, ["variant", "use_case", "context_mode", "context_window", "max_output_tokens", "serve_mode"])
+
+
+def test_model_detail_is_read_only_and_shows_discovered_metadata(client: TestClient) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "readonly-key"))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "readonly-model", ["text.chat", "vision.understanding"], name="Readonly model", context=32000))
+
+    async def _enrich() -> None:
+        async with AsyncSessionLocal() as db:
+            row = await catalog.get_model(db, model_id)
+            assert row is not None
+            row.variants_json = catalog.dumps([{"id": "high", "label": "High", "kind": "reasoning", "params": {}}])
+            row.reasoning_json = catalog.dumps({"supported": True, "mode": "effort", "efforts": ["low", "high"], "default_effort": "high"})
+            row.parameters_json = catalog.dumps([{"name": "temperature", "source": "provider_api"}])
+            row.max_output_tokens = 4096
+            row.metadata_json = catalog.dumps({"source": "test"})
+            await db.commit()
+
+    client.portal.call(_enrich)
+    page = client.get(f"/ai/models/{model_id}")
+    assert page.status_code == 200
+    # Read-only: no capability override/save forms.
+    _assert_no_forbidden_fields(page.text, ["capability_overrides", "override", "use_case", "context_mode", "context_window", "max_output_tokens", "serve_mode"])
+    assert "Save overrides" not in page.text
+    assert "Refresh model" in page.text
+    assert "Rescan provider" in page.text
+    # Discovered metadata shown.
+    assert "Readonly model" in page.text or "readonly-model" in page.text
+    assert "32,000" in page.text
+    assert "4,096" in page.text
+    assert "temperature" in page.text
+    assert "high" in page.text
+
+    # Unknown metadata should not be invented; unknown model should show not-reported markers.
+    unknown_id = client.portal.call(lambda: _add_model("openrouter", "unknown-meta-model", ["text.chat"], name="Unknown meta"))
+    unknown_page = client.get(f"/ai/models/{unknown_id}")
+    assert unknown_page.status_code == 200
+    # At least one not-reported marker should appear for missing metadata.
+    assert ("Not reported" in unknown_page.text) or ("Unknown" in unknown_page.text)

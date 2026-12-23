@@ -1,0 +1,306 @@
+"""Fidelity tests: /v1 gateway and adapters must forward unknown/future fields."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.ai import catalog
+from app.ai.adapters import _gemini_generation_config, _openai_options
+from app.database import AsyncSessionLocal
+
+_RealClient = httpx.AsyncClient
+
+
+def _csrf(client: TestClient, path: str) -> str:
+    page = client.get(path)
+    assert page.status_code == 200, page.text
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert match
+    return match.group(1)
+
+
+def _signin(client: TestClient) -> None:
+    client.cookies.clear()
+    response = client.post(
+        "/signup",
+        data={
+            "csrf_token": _csrf(client, "/signup"),
+            "email": "gateway-owner@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+
+async def _add_key(provider: str, secret: str) -> str:
+    async with AsyncSessionLocal() as db:
+        row = await catalog.add_credential(db, provider, "Key", secret, 100)
+        return row.id
+
+
+async def _add_model(provider: str, model_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        row = await catalog.add_manual_model(
+            db, provider, model_id, model_id, ["text.chat"], context_window=8192
+        )
+        return row.id
+
+
+def _mock_provider(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    """Route adapter httpx calls through an in-memory transport."""
+    calls: list[httpx.Request] = []
+
+    async def _wrapped(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        result = handler(request)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    monkeypatch.setattr(
+        "app.ai.adapters.httpx.AsyncClient",
+        lambda **kwargs: _RealClient(transport=httpx.MockTransport(_wrapped), **kwargs),
+    )
+    return calls
+
+
+def test_gateway_forwards_unknown_fields_and_native_xhigh_verbatim(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Gemini generationConfig (XHIGH) and future fields reach the provider intact."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "gw-gemini-xhigh"))
+
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}},
+        ),
+    )
+
+    native_config = {
+        "thinkingConfig": {
+            "thinkingLevel": "XHIGH",
+            "includeThoughts": True,
+            "futureBudgetHint": 999,
+        },
+        "temperature": 0.2,
+        "maxOutputTokens": 128,
+        "responseMimeType": "application/json",
+        "unknownGenerationKnob": {"nested": [1, "two", False, None]},
+    }
+    unknown_top_level = {
+        "logprobs": True,
+        "top_logprobs": 5,
+        "n": 2,
+        "tool_choice": "auto",
+        "parallel_tool_calls": False,
+        "modalities": ["text"],
+        "service_tier": "flex",
+        "metadata": {"tenant": "alpha"},
+        "store": False,
+        "user": "u-123",
+        "stream_options": {"include_usage": True},
+        "futureTopLevelKnob": {"alpha": [1, 2, 3]},
+    }
+    extra_body = {
+        "generationConfig": native_config,
+        "futureExtraBodyKey": "provider-decides",
+    }
+
+    resp = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gw-gemini-xhigh",
+            "messages": [{"role": "user", "content": "hello"}],
+            **unknown_top_level,
+            "extra_body": extra_body,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["choices"][0]["message"]["content"] == "ok"
+    assert len(calls) == 1
+    assert calls[0].url.path.endswith("/models/gw-gemini-xhigh:generateContent")
+    sent = json.loads(calls[0].content)
+    assert sent["generationConfig"] == {
+        **native_config,
+        **{key: value for key, value in unknown_top_level.items()},
+        "futureExtraBodyKey": "provider-decides",
+    }
+    assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
+    assert sent["generationConfig"]["unknownGenerationKnob"] == native_config["unknownGenerationKnob"]
+
+
+def test_gateway_forwards_all_options_to_openai_compatible_provider(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAI-compatible upstream receives known, unknown and extra_body fields."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("openrouter", "sk-openrouter"))
+    client.portal.call(lambda: _add_model("openrouter", "gw-oa-passthrough"))
+
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={
+                "id": "cmpl-1",
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 2},
+            },
+        ),
+    )
+
+    body = {
+        "model": "gw-oa-passthrough",
+        "messages": [{"role": "user", "content": "hello"}],
+        "temperature": 0.4,
+        "max_completion_tokens": 4096,
+        "top_k": 40,
+        "response_format": {"type": "json_object"},
+        "tool_choice": "required",
+        "parallel_tool_calls": False,
+        "logprobs": True,
+        "n": 3,
+        "user": "u-9",
+        "store": True,
+        "metadata": {"trace": "abc"},
+        "futureCustomOption": {"k": [1, None]},
+        "extra_body": {"futureExtraOption": {"nested": True}, "prediction": {"type": "content"}},
+    }
+    resp = client.post("/v1/chat/completions", json=body)
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+    assert calls[0].url.path == "/api/v1/chat/completions"
+    sent = json.loads(calls[0].content)
+    assert sent["model"] == "gw-oa-passthrough"
+    assert sent["messages"] == body["messages"]
+    assert sent["stream"] is False
+    for key, value in body.items():
+        if key not in {"model", "messages", "extra_body"}:
+            assert sent[key] == value, key
+    assert sent["futureExtraOption"] == {"nested": True}
+    assert sent["prediction"] == {"type": "content"}
+
+
+def test_adapters_preserve_unknown_and_future_options_without_validation() -> None:
+    """Option builders forward unknown fields and XHIGH without enum checks."""
+
+    options = {
+        "temperature": 0.5,
+        "max_completion_tokens": 8192,
+        "top_k": 40,
+        "response_format": {"type": "json_object"},
+        "tool_choice": "required",
+        "parallel_tool_calls": False,
+        "logprobs": True,
+        "n": 3,
+        "user": "u-1",
+        "store": True,
+        "futureCustomOption": {"future": [1, "two", None]},
+    }
+    assert _openai_options(options) == options
+
+    # Normalization for known keys stays intact, while unknown keys pass through.
+    config = _gemini_generation_config(
+        {
+            "thinking_level": "xhigh",
+            "thinking_summaries": "auto",
+            "frequency_penalty": 0.5,
+            "presence_penalty": 0.5,
+            "futureGeminiKnob": "kept",
+            "generationConfig": {
+                "thinkingConfig": {"thinkingLevel": "XHIGH", "futureBudgetHint": 42},
+                "unknownGenerationKnob": {"nested": [1, False]},
+            },
+        }
+    )
+    assert config["thinkingConfig"] == {"thinkingLevel": "XHIGH", "futureBudgetHint": 42}
+    assert config["frequency_penalty"] == 0.5
+    assert config["presence_penalty"] == 0.5
+    assert config["futureGeminiKnob"] == "kept"
+    assert config["unknownGenerationKnob"] == {"nested": [1, False]}
+
+    # Unrecognized thinking levels are not enum-checked by the platform.
+    assert _gemini_generation_config({"thinking_level": "ULTRA_FUTURE"}) == {
+        "thinkingConfig": {"thinkingLevel": "ULTRA_FUTURE"}
+    }
+
+
+def test_gateway_never_checks_discovery_metadata_before_forwarding(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery metadata is informational; streaming/error behavior is unchanged."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "gw-no-discovery"))
+
+    def _forbid(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discovery metadata must not validate request fields")
+
+    monkeypatch.setattr("app.ai.discovery.discover_models", _forbid)
+    monkeypatch.setattr("app.ai.serving.provider_serving_config", _forbid)
+
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}},
+        ),
+    )
+    resp = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gw-no-discovery",
+            "messages": [{"role": "user", "content": "hello"}],
+            "extra_body": {
+                "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}},
+                "undocumentedFutureField": {"v": 1},
+            },
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+    assert json.loads(calls[0].content)["generationConfig"] == {
+        "thinkingConfig": {"thinkingLevel": "XHIGH"},
+        "undocumentedFutureField": {"v": 1},
+    }
+
+    # Existing streaming rejection and upstream error envelope remain intact.
+    stream_resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gw-no-discovery", "messages": [], "stream": True},
+    )
+    assert stream_resp.status_code == 400
+    assert stream_resp.json()["error"]["code"] == "streaming_unsupported"
+
+    fail_calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(400, json={"error": {"message": "provider rejected"}}),
+    )
+    error_resp = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gw-no-discovery",
+            "messages": [{"role": "user", "content": "hello"}],
+            "unknownField": "forwarded",
+        },
+    )
+    assert error_resp.status_code == 502
+    assert error_resp.json()["error"]["type"] == "upstream_error"
+    assert len(fail_calls) == 1
+    assert json.loads(fail_calls[0].content)["generationConfig"]["unknownField"] == "forwarded"
