@@ -198,6 +198,17 @@ capabilities come from live provider metadata plus administrator overrides —
 never from model names. Tools are advertised only when an enabled model has the
 capability; unsupported operations are rejected, never emulated.
 
+API credentials do not have a priority list. The provider's keys are rotated
+by least-recent use, preferring keys with remaining provider-advertised RPM/RPD
+budget for the requested model. These model limits are advisory rotation hints;
+the provider's response remains authoritative. If a hinted model gets a
+key-scoped quota rejection, the gateway makes one immediate confirmation call
+on that same key. A second rejection parks that key until the next UTC daily
+reset, when it becomes eligible again automatically. An accepted confirmation
+clears the cooldown. Account-wide limits are not bypassed by rotating keys.
+Model and profile routing priorities still control implementation selection;
+they do not order API credentials.
+
 **Capability intelligence engine** (`app/ai/discovery.py` + `app/ai/scanner.py`
 + `app/ai/capabilities.py`). Discovery runs a five-stage pipeline: discovery →
 enrichment → capability normalization → verification → synchronization. Each
@@ -278,10 +289,15 @@ a result instead of an error. The pieces are separate modules but integrated:
   server, timeout, network or permanent — decides whether the limit is
   key-scoped or account/project-wide, and computes the pause.
 - **Key rotation (`select_credential` / `apply_quota_state`)** picks eligible
-  keys (round-robin/least-used, priority or health), skips disabled, invalid and
-  cooling-down keys, and pauses a key only as long as its limit needs. On
-  Postgres keys are read with a row lock so concurrent workers cannot both claim
-  the same key.
+  keys by least-recent use or health, skips disabled, invalid and cooling-down
+  keys, and prefers accounts with remaining provider-advertised RPM/RPD budget
+  for the model. There is no API-key priority order. For a model with RPM/RPD
+  hints, a key-scoped quota rejection gets one immediate confirmation call on
+  the same key. If the provider rejects it again, the key is parked until the
+  next UTC midnight and then becomes eligible automatically; if the provider
+  accepts it, normal use continues. With no model hints, the provider's normal
+  cooldown and `Retry-After` handling applies. On Postgres keys are read with a
+  row lock so concurrent workers cannot both claim the same key.
 - **Retry (`execute`)** retries transient, non-key failures (overload, 5xx,
   timeout, network) on the same key with exponential backoff, jitter and an
   overall deadline; honors `Retry-After`; rotates to another key for key-scoped
@@ -450,6 +466,11 @@ npx wrangler@4 pages deploy cloudflare/pages \
   --project-name agentmesh --branch main
 ```
 
+Render is configured to auto-deploy from `main`; pushing the backend commit
+starts its deploy. Keep disposable build output and caches under `/tmp` to
+preserve workspace disk space. Keep source and configuration changes in the
+repository.
+
 Useful `make` targets: `test`, `node-test`, `lint`, `mcp-e2e`, `d1-export`,
 `d1-migrate`, `d1-migrations`, `https`.
 
@@ -457,7 +478,7 @@ Verification to run after changes:
 
 ```bash
 node --check cloudflare/pages/_worker.js
-node --test cloudflare/pages/test/
+node --test cloudflare/pages/test/*.test.mjs
 python -m pytest tests/ -q
 ```
 
