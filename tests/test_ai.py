@@ -2166,15 +2166,41 @@ def test_wizard_step_one_custom_provider_creates_connection(
     assert acct.headers["location"] == "/ai/profiles/new/model"
 
 
+def test_effective_urls_are_absolute_for_builtin_providers(client: TestClient) -> None:
+    """A built-in provider with no override row must still yield an absolute
+    discovery URL — not a bare '/models' path (httpx UnsupportedProtocol)."""
+
+    async def _urls() -> tuple[str, str]:
+        async with AsyncSessionLocal() as db:
+            return await catalog.effective_urls(db, "gemini")
+
+    base_url, discovery_url = client.portal.call(_urls)
+    assert base_url.startswith("https://")
+    assert discovery_url == "https://generativelanguage.googleapis.com/v1beta/models"
+
+    # Defensive: a relative discovery_url saved in an override is resolved
+    # against the base URL rather than handed to httpx as-is.
+    from app.ai.discovery import adapter_for
+    from app.ai.registry import PROVIDERS
+
+    resolved = adapter_for("gemini").url(
+        PROVIDERS["gemini"],
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        discovery_url="/models",
+    )
+    assert resolved == "https://generativelanguage.googleapis.com/v1beta/models"
+
+
 def test_wizard_scan_runs_on_demand_and_shows_detected_use_cases(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Step 4 reuses the catalog when present, and scans on explicit request."""
     _signin(client)
-    calls = {"count": 0}
+    calls = {"count": 0, "urls": []}
 
     async def _counting(spec, api_key, *, base_url="", discovery_url=""):
         calls["count"] += 1
+        calls["urls"].append((base_url, discovery_url))
         return [
             {
                 "provider_key": spec.key,
@@ -2232,6 +2258,9 @@ def test_wizard_scan_runs_on_demand_and_shows_detected_use_cases(
     )
     assert scan.status_code == 303
     assert calls["count"] == 1
+    # Regression: the scan must pass an absolute discovery URL, never a bare
+    # relative path (which caused httpx UnsupportedProtocol on Gemini).
+    assert calls["urls"][0][1].startswith("https://")
 
     page = client.get("/ai/profiles/new/model")
     assert "Veo 3 Video" in page.text

@@ -657,7 +657,14 @@ class DiscoveryAdapter:
     cursor_param: str = "after_id"
 
     def url(self, spec: ProviderSpec, base_url: str, discovery_url: str) -> str:
-        return (discovery_url or f"{(base_url or spec.base_url).rstrip('/')}{spec.models_path}").strip()
+        base = (base_url or spec.base_url).rstrip("/")
+        value = (discovery_url or f"{base}{spec.models_path}").strip()
+        # A relative discovery URL (e.g. "/models" saved in a provider
+        # override) must be resolved against the base URL; httpx rejects
+        # schemeless URLs with UnsupportedProtocol.
+        if value.startswith("/"):
+            value = f"{base}{value}"
+        return value
 
     async def fetch_raw_models(
         self,

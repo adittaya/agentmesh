@@ -311,19 +311,27 @@ async def get_provider_config(db: AsyncSession, provider_key: str) -> AIProvider
 
 
 async def effective_urls(db: AsyncSession, provider_key: str) -> tuple[str, str]:
-    spec = await resolve_provider(db, provider_key)
+    """Return the absolute (base_url, discovery_url) for *provider_key*.
+
+    Discovery adapters treat ``discovery_url`` as an absolute URL, so the
+    provider's ``models_path`` is always joined onto the effective base URL —
+    including for built-in providers with no saved override row.
+    """
+
+    key = normalized_provider_key(provider_key)
+    spec = await resolve_provider(db, key)
     if spec is None:
         return "", ""
-    if get_provider(provider_key) is None:
+    if get_provider(key) is None:
         # Custom providers have no override row; their own endpoints are final.
         return spec.base_url, f"{spec.base_url.rstrip('/')}{spec.models_path}"
-    config = await get_provider_config(db, provider_key)
-    if config is None:
-        return spec.base_url, spec.models_path
-    return (
-        config.base_url.strip() or spec.base_url,
-        config.discovery_url.strip() or f"{(config.base_url.strip() or spec.base_url).rstrip('/')}{spec.models_path}",
+    config = await get_provider_config(db, key)
+    base_url = (config.base_url.strip() if config else "") or spec.base_url
+    discovery_url = (
+        (config.discovery_url.strip() if config else "")
+        or f"{base_url.rstrip('/')}{spec.models_path}"
     )
+    return base_url, discovery_url
 
 
 # ── Custom providers ────────────────────────────────────────────────────────
