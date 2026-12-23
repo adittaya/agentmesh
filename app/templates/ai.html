@@ -111,11 +111,11 @@
 </section>
 {% endif %}
 
-{# ── MCP Instances ─────────────────────────────────────────────────────── #}
-{% if section in ['endpoints', 'universal', 'endpoint-detail'] %}
-{% if section in ['endpoints', 'universal'] %}
+{# ── MCP Instances (Integrations) ───────────────────────────────────────── #}
+{% if section in ['integrations', 'endpoint-detail'] %}
+{% if section == 'integrations' %}
 <section class="card" aria-labelledby="ai-instance-create-title">
-  <div class="card-head"><div><h2 id="ai-instance-create-title">{% if section == 'universal' %}Create a universal MCP{% else %}Create an MCP endpoint{% endif %}</h2><p class="hint">{% if section == 'universal' %}A universal MCP routes across the providers you select, grouped under logical aliases.{% else %}A provider-based MCP is locked to one provider and serves that provider's model profiles.{% endif %}</p></div><span class="tier-label">New</span></div>
+  <div class="card-head"><div><h2 id="ai-instance-create-title">Create an MCP endpoint</h2><p class="hint">A provider-based MCP is locked to one provider and serves that provider's model profiles; a universal MCP routes across the providers you select. Choose the type in the form.</p></div><span class="tier-label">New</span></div>
   <div class="card-body">
     <form method="post" action="/ai/instances" class="stack ai-instance-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -176,8 +176,7 @@
     {% endfor %}
   </div>
   <p class="search-empty" data-search-empty hidden>No endpoints match your search or filter.</p>
-  {% set type_empty = 'universal MCPs' if section == 'universal' else 'MCP endpoints' %}
-  {% if not instances|selectattr('type', 'equalto', 'universal' if section == 'universal' else 'provider')|list %}<div class="empty">{{ icon('server', 'icon') }}<strong>No {{ type_empty }} yet</strong><p>Create one above to expose real models to agents.</p></div>{% endif %}
+  {% if not instances %}<div class="empty">{{ icon('server', 'icon') }}<strong>No MCP endpoints yet</strong><p>Create one above to expose real models to agents.</p></div>{% endif %}
 </section>
 {% endif %}
 
@@ -973,8 +972,8 @@
 {% endif %}
 {% endif %}
 
-{# ── Universal Model Mapping (shown under the Universal Models tab) ─────── #}
-{% if section == 'universal' %}
+{# ── Universal Model Mapping (Integrations section) ─────────────────────── #}
+{% if section == 'integrations' %}
 <section class="card" aria-labelledby="ai-alias-create-title">
   <div class="card-head"><div><h2 id="ai-alias-create-title">Stable logical model ids</h2><p class="hint">Agents request one alias; routing picks a physical implementation according to the universal MCP's policy.</p></div></div>
   <div class="card-body">
@@ -1024,8 +1023,22 @@
 </section>
 {% endif %}
 
-{# ── Routing and Failover ──────────────────────────────────────────────── #}
-{% if section == 'settings' %}
+{# ── Platform Gateway (Gateway & Routing) ──────────────────────────────── #}
+{% if section == 'gateway' %}
+<section class="card" aria-labelledby="ai-gateway-title">
+  <div class="card-head"><div><h2 id="ai-gateway-title">Your platform API</h2><p class="hint">This is AgentMesh's own gateway — not an upstream provider. Point any OpenAI-compatible client here, authenticate with a platform API key, and request a model by its id. The gateway routes each request to an account that has quota.</p></div></div>
+  <div class="card-body stack">
+    <div class="form-grid two">
+      <div class="field"><span class="label-hint">Platform API base URL</span><div class="copy-field"><code class="mono">{{ mcp_base }}/v1</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1" data-copy-label="Base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div></div>
+      <div class="field"><span class="label-hint">Authentication</span><div class="copy-field"><code class="mono">Authorization: Bearer &lt;your API key&gt;</code></div><p class="hint">Use a platform API key (AI gateway scope). Create one under Access keys.</p></div>
+    </div>
+    <div>
+      <span class="label-hint">OpenAI-compatible integration</span>
+      <p class="hint">Set your client's base URL to <code class="mono">{{ mcp_base }}/v1</code>, authenticate with a platform API key, and pass a model id from the <a href="/ai/catalog">Model Catalog</a> (copy it from any model's page). Chat completions and the model list are supported.</p>
+    </div>
+    <div class="action-row"><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Browse models</a><a class="btn btn-sm" href="/keys">{{ icon('key') }} API keys</a></div>
+  </div>
+</section>
 <section class="card" aria-labelledby="ai-routing-title">
   <div class="card-head"><div><h2 id="ai-routing-title">Routing policies</h2><p class="hint">Set the policy on each MCP instance. Universal MCPs may fail over across providers; provider instances are permanently isolated.</p></div></div>
   <div class="card-body">
@@ -1035,8 +1048,10 @@
     </div>
   </div>
 </section>
+{% endif %}
+{% if section == 'integrations' %}
 <section class="card" aria-labelledby="ai-routing-instances-title">
-  <div class="card-head"><div><h2 id="ai-routing-instances-title">Instance policies</h2></div></div>
+  <div class="card-head"><div><h2 id="ai-routing-instances-title">Instance routing policies</h2><p class="hint">Per-endpoint routing configuration. Provider endpoints stay isolated to their provider; universal endpoints may fail over across providers.</p></div></div>
   <div class="table-wrap"><table class="data-table"><caption class="sr-only">Routing configuration by MCP instance</caption><thead><tr><th scope="col">Instance</th><th scope="col">Type</th><th scope="col">Policy</th><th scope="col">Key rotation</th><th scope="col">Attempts</th><th scope="col">Failover</th><th scope="col"></th></tr></thead><tbody>
     {% for item in instances %}<tr><td data-label="Instance"><strong>{{ item.name }}</strong><p class="hint mono">{{ item.path }}</p></td><td data-label="Type">{{ item.type }}</td><td data-label="Policy">{{ item.routing_policy }}</td><td data-label="Rotation">{{ item.config.get('credential_rotation', 'round_robin') }}</td><td data-label="Attempts">{{ item.config.get('max_attempts', 3) }}</td><td data-label="Failover">{{ 'on' if item.config.get('allow_cross_provider_failover', true) else 'off' }}</td><td data-label="Actions"><a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Edit</a></td></tr>
     {% else %}<tr><td colspan="7"><div class="empty">{{ icon('server', 'icon') }}<strong>No instances configured</strong></div></td></tr>{% endfor %}
@@ -1044,8 +1059,8 @@
 </section>
 {% endif %}
 
-{# ── Usage Analytics ───────────────────────────────────────────────────── #}
-{% if section == 'settings' %}
+{# ── Usage Analytics (Analytics section) ──────────────────────────────── #}
+{% if section == 'analytics' %}
 <section class="card" aria-labelledby="ai-analytics-title">
   <div class="card-head"><div><h2 id="ai-analytics-title">Usage analytics</h2><p class="hint">Real per-project execution records from the routing engine.</p></div><span class="tier-label">{{ summary.total }} attempts</span></div>
   <div class="card-body"><div class="metric-grid"><div class="metric-card"><span class="metric-label">Success</span><strong class="metric-value">{{ summary.success }}</strong></div><div class="metric-card"><span class="metric-label">Failures</span><strong class="metric-value">{{ summary.failed }}</strong></div><div class="metric-card"><span class="metric-label">Avg latency</span><strong class="metric-value">{{ summary.avg_latency_ms }}<small> ms</small></strong></div></div></div>
@@ -1059,8 +1074,8 @@
 </section>
 {% endif %}
 
-{# ── Health Monitoring ─────────────────────────────────────────────────── #}
-{% if section == 'settings' %}
+{# ── Health Monitoring (Analytics section) ────────────────────────────── #}
+{% if section == 'analytics' %}
 {% set state_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
 <section class="card" aria-labelledby="ai-key-health-title">
   <div class="card-head"><div><h2 id="ai-key-health-title">API key health</h2><p class="hint">Live state of every stored key. Throttled or quota-limited keys are paused automatically and restored when their limit resets; invalid keys wait for an administrator.</p></div><form method="post" action="/ai/health/check"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-primary">{{ icon('refresh') }} Check all keys</button></form></div>
@@ -1091,8 +1106,8 @@
 <section class="card" aria-labelledby="ai-instance-health-title"><div class="card-head"><div><h2 id="ai-instance-health-title">Instance health</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Instance</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last checked</th></tr></thead><tbody>{% for item in instances %}<tr><td data-label="Instance">{{ item.name }}</td><td data-label="Type">{{ item.type }}</td><td data-label="Status"><span class="status-label status-{{ 'ok' if item.health_status == 'healthy' else 'warn' }}">{{ item.health_status }}</span></td><td data-label="Checked">{{ item.last_checked_at or 'never' }}</td></tr>{% else %}<tr><td colspan="4">No instances configured.</td></tr>{% endfor %}</tbody></table></div></section>
 {% endif %}
 
-{# ── Error Logs ────────────────────────────────────────────────────────── #}
-{% if section == 'settings' %}
+{# ── Error Logs (Analytics section) ────────────────────────────────────── #}
+{% if section == 'analytics' %}
 <section class="card" aria-labelledby="ai-errors-title"><div class="card-head"><div><h2 id="ai-errors-title">Error logs</h2><p class="hint">Deduplicated operational failures with occurrence counts.</p></div></div>
   <div class="table-wrap"><table class="data-table"><caption class="sr-only">AI error log</caption><thead><tr><th scope="col">When</th><th scope="col">Provider</th><th scope="col">Stage</th><th scope="col">Code</th><th scope="col">Message</th><th scope="col">HTTP</th><th scope="col">Count</th></tr></thead><tbody>
     {% for row in errors %}<tr><td data-label="When"><span class="hint">{{ row.created_at }}</span></td><td data-label="Provider">{{ row.provider_key }}</td><td data-label="Stage">{{ row.stage }}</td><td data-label="Code"><span class="mono">{{ row.code }}</span></td><td data-label="Message">{{ row.message }}</td><td data-label="HTTP">{{ row.status_code or '—' }}</td><td data-label="Count">{{ row.occurrences }}</td></tr>

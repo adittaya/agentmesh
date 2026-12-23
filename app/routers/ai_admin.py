@@ -219,31 +219,33 @@ async def _page(
 # The seven primary navigation areas. Advanced configuration lives inside the
 # relevant detail pages or expandable panels rather than as top-level tabs.
 SECTIONS: list[dict[str, str]] = [
-    {"key": "overview", "label": "Overview", "path": "/ai", "hint": "Setup flow and health at a glance"},
-    {"key": "providers", "label": "Providers", "path": "/ai/providers", "hint": "Connections, keys and scanning"},
-    {"key": "catalog", "label": "Model Catalog", "path": "/ai/catalog", "hint": "Discovered models and categories"},
-    {"key": "profiles", "label": "Model Profiles", "path": "/ai/profiles", "hint": "Reusable model configurations"},
-    {"key": "endpoints", "label": "MCP Endpoints", "path": "/ai/endpoints", "hint": "Provider-based endpoints"},
-    {"key": "universal", "label": "Universal Models", "path": "/ai/universal", "hint": "Cross-provider endpoints"},
-    {"key": "settings", "label": "Settings", "path": "/ai/settings", "hint": "Routing, analytics and logs"},
+    {"key": "overview", "label": "Overview", "path": "/ai", "hint": "Operational dashboard"},
+    {"key": "providers", "label": "Providers & Accounts", "path": "/ai/providers", "hint": "Providers, accounts and scanning"},
+    {"key": "catalog", "label": "Model Catalog", "path": "/ai/catalog", "hint": "Discovered models"},
+    {"key": "profiles", "label": "Profiles", "path": "/ai/profiles", "hint": "Reusable model configurations"},
+    {"key": "gateway", "label": "Gateway & Routing", "path": "/ai/gateway", "hint": "Your platform API and routing"},
+    {"key": "analytics", "label": "Analytics", "path": "/ai/analytics", "hint": "Usage, health and errors"},
+    {"key": "integrations", "label": "Integrations (MCP)", "path": "/ai/integrations", "hint": "MCP endpoints and aliases"},
+    {"key": "settings", "label": "Settings", "path": "/ai/settings", "hint": "Defaults and security"},
 ]
 
-# Maps legacy section keys (still used by some detail views and old links) onto
-# the tab that should highlight, so deep links keep their context.
+# Maps section keys used by detail views and legacy links onto the primary tab
+# that should highlight, so deep links keep their navigation context.
 _SECTION_TAB = {
     "provider-detail": "providers",
     "profile-detail": "profiles",
-    "endpoint-detail": "endpoints",
-    "instances": "endpoints",
-    "provider-instances": "endpoints",
-    "universal-instances": "universal",
+    "endpoint-detail": "integrations",
+    "instances": "integrations",
+    "provider-instances": "integrations",
+    "universal-instances": "integrations",
+    "endpoints": "integrations",
+    "universal": "integrations",
     "credentials": "providers",
     "capabilities": "catalog",
-    "mappings": "universal",
-    "routing": "settings",
-    "analytics": "settings",
-    "health": "settings",
-    "errors": "settings",
+    "mappings": "integrations",
+    "routing": "gateway",
+    "health": "analytics",
+    "errors": "analytics",
 }
 
 
@@ -286,9 +288,25 @@ async def ai_profile_detail(request: Request, profile_id: str, db: DbDep):
     return await _page(request, db, "profile-detail", profile_id=profile_id)
 
 
+@dashboard_router.get("/ai/integrations")
+async def ai_integrations(request: Request, db: DbDep):
+    return await _page(request, db, "integrations")
+
+
+@dashboard_router.get("/ai/gateway")
+async def ai_gateway(request: Request, db: DbDep):
+    return await _page(request, db, "gateway")
+
+
+@dashboard_router.get("/ai/analytics")
+async def ai_analytics(request: Request, db: DbDep):
+    return await _page(request, db, "analytics")
+
+
 @dashboard_router.get("/ai/endpoints")
-async def ai_endpoints(request: Request, db: DbDep):
-    return await _page(request, db, "endpoints")
+async def ai_endpoints(request: Request):
+    # MCP management merged into the Integrations section.
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/endpoints/detail/{instance_id}")
@@ -302,8 +320,9 @@ async def ai_endpoint_detail(request: Request, instance_id: str, db: DbDep):
 
 
 @dashboard_router.get("/ai/universal")
-async def ai_universal(request: Request, db: DbDep):
-    return await _page(request, db, "universal")
+async def ai_universal(request: Request):
+    # Universal MCPs live in the same Integrations section now.
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/settings")
@@ -316,17 +335,17 @@ async def ai_settings(request: Request, db: DbDep):
 
 @dashboard_router.get("/ai/instances")
 async def ai_legacy_instances(request: Request):
-    return RedirectResponse("/ai/endpoints", status_code=303)
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/instances/provider")
 async def ai_legacy_provider_instances(request: Request):
-    return RedirectResponse("/ai/endpoints", status_code=303)
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/instances/universal")
 async def ai_legacy_universal_instances(request: Request):
-    return RedirectResponse("/ai/universal", status_code=303)
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/instances/detail/{instance_id}")
@@ -346,27 +365,22 @@ async def ai_legacy_capabilities(request: Request):
 
 @dashboard_router.get("/ai/mappings")
 async def ai_legacy_mappings(request: Request):
-    return RedirectResponse("/ai/universal", status_code=303)
+    return RedirectResponse("/ai/integrations", status_code=303)
 
 
 @dashboard_router.get("/ai/routing")
 async def ai_legacy_routing(request: Request):
-    return RedirectResponse("/ai/settings", status_code=303)
-
-
-@dashboard_router.get("/ai/analytics")
-async def ai_legacy_analytics(request: Request):
-    return RedirectResponse("/ai/settings", status_code=303)
+    return RedirectResponse("/ai/gateway", status_code=303)
 
 
 @dashboard_router.get("/ai/health")
 async def ai_legacy_health(request: Request):
-    return RedirectResponse("/ai/settings", status_code=303)
+    return RedirectResponse("/ai/analytics", status_code=303)
 
 
 @dashboard_router.get("/ai/errors")
 async def ai_legacy_errors(request: Request):
-    return RedirectResponse("/ai/settings", status_code=303)
+    return RedirectResponse("/ai/analytics", status_code=303)
 
 
 # ── Providers, credentials and discovery ───────────────────────────────────

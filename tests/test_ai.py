@@ -1677,34 +1677,50 @@ def test_profile_provider_isolation_enforced(client: TestClient) -> None:
 
 def test_restructured_navigation_pages_render(client: TestClient) -> None:
     _signin(client)
+    # The eight primary sections of the restructured AI navigation.
     paths = [
         "/ai",
         "/ai/providers",
         "/ai/catalog",
         "/ai/profiles",
-        "/ai/endpoints",
-        "/ai/universal",
+        "/ai/gateway",
+        "/ai/analytics",
+        "/ai/integrations",
         "/ai/settings",
     ]
     for path in paths:
         response = client.get(path)
         assert response.status_code == 200, f"{path}: {response.text[:300]}"
         assert 'class="ai-tabs"' in response.text
+    # The nav itself exposes all eight sections.
+    home = client.get("/ai").text
+    for label in (
+        "Overview",
+        "Providers &amp; Accounts",
+        "Model Catalog",
+        "Profiles",
+        "Gateway &amp; Routing",
+        "Analytics",
+        "Integrations (MCP)",
+        "Settings",
+    ):
+        assert label in home, f"nav missing {label}"
 
 
 def test_legacy_ai_urls_redirect(client: TestClient) -> None:
     _signin(client)
     expectations = [
-        ("/ai/instances", "/ai/endpoints"),
-        ("/ai/instances/provider", "/ai/endpoints"),
-        ("/ai/instances/universal", "/ai/universal"),
+        ("/ai/instances", "/ai/integrations"),
+        ("/ai/instances/provider", "/ai/integrations"),
+        ("/ai/instances/universal", "/ai/integrations"),
+        ("/ai/endpoints", "/ai/integrations"),
+        ("/ai/universal", "/ai/integrations"),
         ("/ai/credentials", "/ai/providers"),
         ("/ai/capabilities", "/ai/catalog"),
-        ("/ai/mappings", "/ai/universal"),
-        ("/ai/routing", "/ai/settings"),
-        ("/ai/analytics", "/ai/settings"),
-        ("/ai/health", "/ai/settings"),
-        ("/ai/errors", "/ai/settings"),
+        ("/ai/mappings", "/ai/integrations"),
+        ("/ai/routing", "/ai/gateway"),
+        ("/ai/health", "/ai/analytics"),
+        ("/ai/errors", "/ai/analytics"),
     ]
     for old, new in expectations:
         response = client.get(old, follow_redirects=False)
