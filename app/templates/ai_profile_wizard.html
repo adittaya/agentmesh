@@ -11,37 +11,77 @@
 {% block content %}
 <header class="page-head">
   <div>
-    <p class="eyebrow">Step {{ 1 if step == 'details' else 2 }} of 2</p>
-    <h1>{% if step == 'details' %}Create a profile{% else %}Choose a model{% endif %}</h1>
+    <p class="eyebrow">Step {{ step_num }} of 5</p>
+    <h1>
+      {% if step == 'info' %}Create a profile
+      {% elif step == 'provider' %}Select a provider
+      {% elif step == 'account' %}Connect an account
+      {% elif step == 'model' %}Discover &amp; select a model
+      {% else %}Review &amp; create{% endif %}
+    </h1>
     <p class="page-subtitle">
-      {% if step == 'details' %}
-      Name it, pick a provider and add your first API key. You will scan and choose a model next.
+      {% if step == 'info' %}
+      Start with a name — every later step builds on it. Nothing is created until the final review.
+      {% elif step == 'provider' %}
+      Pick a built-in provider, reuse one you have already added, or define a custom endpoint.
+      {% elif step == 'account' %}
+      Accounts are the API keys requests run through. The one you choose here also scans the provider's models in the next step.
+      {% elif step == 'model' %}
+      Your catalog is reused whenever the provider already has models — scanning only runs when you ask for it.
       {% else %}
-      Tap a model to configure it — the system already detected what it can do.
+      Check everything below, adjust the serving configuration, then create. Each row is editable.
       {% endif %}
     </p>
   </div>
 </header>
 
-{% if step == 'details' %}
-<section class="card" aria-labelledby="ai-wz-details-title">
-  <div class="card-head"><div><h2 id="ai-wz-details-title">Provider and first key</h2><p class="hint">Built-in providers need nothing but your key. Choose a custom provider to point AgentMesh at your own endpoint.</p></div></div>
+<ol class="ai-wz-stepper" aria-label="Profile creation progress">
+  {% for item in wizard_steps %}
+  <li class="ai-wz-step {{ 'is-done' if item.num < step_num else '' }}{{ ' is-current' if item.num == step_num else '' }}" {% if item.num == step_num %}aria-current="step"{% endif %}>
+    <span class="ai-wz-step-dot">{{ icon('check', 'icon icon-xs') if item.num < step_num else item.num }}</span>
+    <span class="ai-wz-step-label">{{ item.label }}</span>
+  </li>
+  {% endfor %}
+</ol>
+
+{% if step == 'info' %}
+{# ── Step 1 · Profile Information ─────────────────────────────────────── #}
+<section class="card" aria-labelledby="ai-wz-info-title">
+  <div class="card-head"><div><h2 id="ai-wz-info-title">Profile information</h2><p class="hint">The name is how you will recognise this configuration. The profile id is generated from it automatically.</p></div></div>
   <div class="card-body">
-    <form method="post" action="/ai/profiles/new" class="stack">
+    <form method="post" action="/ai/profiles/new" class="stack" id="ai-wz-info-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Main Gemini" data-ai-wz-name><span class="hint" data-ai-wz-slug-preview>Profile id is generated from this name.</span></div>
-        <div class="field"><label for="ai-wz-provider">Provider</label><select class="input" id="ai-wz-provider" name="provider_key" data-ai-wz-provider required>
-          {% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}
-          <option value="__custom__">Custom provider…</option>
-        </select></div>
+        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Main Gemini" value="{{ wizard.get('name', '') }}" data-ai-wz-name><span class="hint" data-ai-wz-slug-preview>Profile id is generated from this name.</span></div>
       </div>
       <details class="disclosure">
         <summary>Customize profile id <span class="hint">(optional)</span></summary>
         <div class="disclosure-body">
-          <div class="field"><label for="ai-wz-slug">Profile id</label><input class="input" id="ai-wz-slug" name="slug" maxlength="80" placeholder="auto-generated from the name" data-ai-wz-slug><span class="hint">Leave blank to derive it from the name. A number is added automatically if the name is already taken.</span></div>
+          <div class="field"><label for="ai-wz-slug">Profile id</label><input class="input" id="ai-wz-slug" name="slug" maxlength="80" placeholder="auto-generated from the name" value="{{ wizard.get('slug', '') }}" data-ai-wz-slug><span class="hint">Leave blank to derive it from the name. A number is added automatically if the name is already taken.</span></div>
         </div>
       </details>
+    </form>
+    <div class="action-row">
+      <button type="submit" class="btn btn-primary" form="ai-wz-info-form">Next {{ icon('arrow-right') }}</button>
+      <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+    </div>
+  </div>
+</section>
+
+{% elif step == 'provider' %}
+{# ── Step 2 · Select Provider ─────────────────────────────────────────── #}
+<section class="card" aria-labelledby="ai-wz-provider-title">
+  <div class="card-head"><div><h2 id="ai-wz-provider-title">Select a provider</h2><p class="hint">Built-in providers need nothing but your key in the next step. Existing custom providers are listed here — picking one never creates a duplicate.</p></div></div>
+  <div class="card-body">
+    <form method="post" action="/ai/profiles/new/provider" class="stack" id="ai-wz-provider-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-wz-provider">Provider</label><select class="input" id="ai-wz-provider" name="provider_key" data-ai-wz-provider required>
+          {% for spec in provider_options %}<option value="{{ spec.key }}" {{ 'selected' if wizard.get('provider_key') == spec.key }}>{{ spec.name }}</option>{% endfor %}
+          <option value="__custom__">Custom provider…</option>
+        </select>
+        <span class="hint">Choose “Custom provider…” to point AgentMesh at your own OpenAI-compatible endpoint.</span></div>
+      </div>
       <div data-ai-wz-custom hidden>
         <div class="form-grid two">
           <div class="field"><label for="ai-wz-cname">Provider display name</label><input class="input" id="ai-wz-cname" name="custom_provider_name" placeholder="My gateway"><span class="hint" data-ai-wz-cid-preview>The provider id is generated from this name.</span></div>
@@ -60,81 +100,211 @@
             <details class="disclosure">
               <summary>Customize provider id <span class="hint">(optional)</span></summary>
               <div class="disclosure-body">
-                <div class="field"><label for="ai-wz-ckey">Provider id</label><input class="input" id="ai-wz-ckey" name="custom_provider_key" placeholder="auto-generated from the name" data-ai-wz-ckey><span class="hint">Leave blank to derive it from the display name.</span></div>
+                <div class="field"><label for="ai-wz-ckey">Provider id</label><input class="input" id="ai-wz-ckey" name="custom_provider_key" placeholder="auto-generated from the name" data-ai-wz-ckey><span class="hint">Leave blank to derive it from the display name. An id that already exists is rejected — select the existing provider instead.</span></div>
               </div>
             </details>
           </div>
         </details>
       </div>
-      <div class="form-grid two">
-        <div class="field"><label for="ai-wz-klabel">API key label</label><input class="input" id="ai-wz-klabel" name="key_label" placeholder="Production account" required></div>
-        <div class="field"><label for="ai-wz-key">API key</label><input class="input" id="ai-wz-key" name="api_key" type="password" autocomplete="off" required><span class="hint">Encrypted immediately. Add more keys later from the profile page.</span></div>
-      </div>
-      <div class="action-row">
-        <button type="submit" class="btn btn-primary">{{ icon('refresh') }} Scan models</button>
-        <a class="btn" href="/ai/profiles">Cancel</a>
-      </div>
     </form>
+    <div class="action-row">
+      <a class="btn" href="/ai/profiles/new">{{ icon('arrow-left') }} Back</a>
+      <button type="submit" class="btn btn-primary" form="ai-wz-provider-form">Next {{ icon('arrow-right') }}</button>
+      <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+    </div>
   </div>
 </section>
-{% else %}
-{% if scan_error %}
-<section class="card"><div class="card-body"><p class="field-error">{{ icon('alert') }} The scan failed: {{ scan_error }}</p><a class="btn btn-sm" href="/ai/profiles/new">{{ icon('arrow-right') }} Try again</a></div></section>
-{% endif %}
 
-<form method="post" action="/ai/profiles/new/confirm" class="stack" id="ai-wz-confirm">
+{% elif step == 'account' %}
+{# ── Step 3 · Connect Account ─────────────────────────────────────────── #}
+<section class="card" aria-labelledby="ai-wz-account-title">
+  <div class="card-head"><div><h2 id="ai-wz-account-title">Connect an account for {{ provider_name }}</h2><p class="hint">Each account is an independent API key. Requests rotate across them and fail over when one is throttled. Keys are encrypted at rest and never shown again.</p></div><span class="tier-label">{{ icon('key') }} {{ accounts|length }} existing</span></div>
+  <div class="card-body">
+    <form method="post" action="/ai/profiles/new/account" class="stack" id="ai-wz-account-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if accounts %}
+      <div>
+        <span class="label-hint">Existing accounts</span>
+        <div class="list ai-wz-models">
+          {% for acct in accounts %}
+          <label class="ai-wz-model">
+            <input type="radio" name="credential_id" value="{{ acct.id }}" class="ai-wz-model-radio" {{ 'checked' if wizard.get('credential_id') == acct.id }}>
+            <span class="ai-wz-model-body">
+              <strong>{{ acct.label }}</strong>
+              <span class="hint mono">{{ acct.key_hint }}</span>
+              <span class="badge badge-{{ 'active' if acct.health_state == 'active' else 'expired' }}">{{ acct.health_state|replace('_', ' ') }}</span>
+              <span class="hint">priority {{ acct.priority }}</span>
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      <div>
+        <span class="label-hint">{{ 'Or add a new account' if accounts else 'Add an account' }}</span>
+        <div class="form-grid two">
+          <div class="field"><label for="ai-wz-klabel">Account name</label><input class="input" id="ai-wz-klabel" name="key_label" placeholder="Production account"></div>
+          <div class="field"><label for="ai-wz-key">API key</label><input class="input" id="ai-wz-key" name="api_key" type="password" autocomplete="off" {{ 'required' if not accounts }}><span class="hint">{% if accounts %}Filling this in uses the new key instead of the selected account. Re-adding an already-stored key is rejected, so accounts never duplicate.{% else %}Required — model scanning in the next step needs a key.{% endif %}</span></div>
+        </div>
+      </div>
+    </form>
+    <div class="action-row">
+      <a class="btn" href="/ai/profiles/new/provider">{{ icon('arrow-left') }} Back</a>
+      <button type="submit" class="btn btn-primary" form="ai-wz-account-form">Next {{ icon('arrow-right') }}</button>
+      <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+    </div>
+  </div>
+</section>
+
+{% elif step == 'model' %}
+{# ── Step 4 · Discover & Select Model ─────────────────────────────────── #}
+{% if models %}
+<form method="post" action="/ai/profiles/new/model" class="stack" id="ai-wz-model-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <input type="hidden" name="model_id" id="ai-wz-model-id" value="">
-
+  <input type="hidden" name="model_id" id="ai-wz-model-id" value="{{ wizard.get('model_id', '') }}">
   <section class="card" aria-labelledby="ai-wz-models-title">
-    <div class="card-head"><div><h2 id="ai-wz-models-title">Scanned models</h2><p class="hint">{{ wizard.provider_key }} · {{ models|length }} model{{ '' if models|length == 1 else 's' }}. The badge is the use case the system detected.</p></div></div>
+    <div class="card-head"><div><h2 id="ai-wz-models-title">Choose a model</h2><p class="hint">{{ provider_name }} · {{ models|length }} model{{ '' if models|length == 1 else 's' }} already in your catalog — reusing them, no rescan needed. The badge is the use case the system detected.</p></div></div>
     <div class="list ai-wz-models">
       {% for model in models %}
-      <label class="ai-wz-model" data-ai-wz-model data-model-id="{{ model.id }}" data-model='{{ model|tojson }}'>
-        <input type="radio" name="_select" value="{{ model.id }}" class="ai-wz-model-radio">
+      <label class="ai-wz-model" data-ai-wz-model data-model-id="{{ model.id }}">
+        <input type="radio" name="_select" value="{{ model.id }}" class="ai-wz-model-radio" {{ 'checked' if wizard.get('model_id') == model.id }}>
         <span class="ai-wz-model-body">
           <strong>{{ model.name }}</strong>
           <span class="hint mono">{{ model.model_id }}</span>
-          <span class="badge badge-ai-variant">{% if model.suggested_use_case in use_cases %}{{ use_cases[model.suggested_use_case].label }}{% else %}{{ model.suggested_use_case }}{% endif %}</span>
+          <span class="badge badge-ai-variant">{% if model.suggested_use_case in use_cases %}{{ use_cases[model.suggested_use_case].label }}{% else %}{{ model.suggested_use_case or 'General' }}{% endif %}</span>
+          {% if model.context_window %}<span class="hint">{{ '{:,}'.format(model.context_window) }}-token context</span>{% endif %}
         </span>
       </label>
-      {% else %}
-      <div class="empty">{{ icon('database', 'icon') }}<strong>No models found</strong><p>This provider returned no models for the key you added.</p></div>
       {% endfor %}
     </div>
   </section>
+</form>
+<div class="action-row">
+  <a class="btn" href="/ai/profiles/new/account">{{ icon('arrow-left') }} Back</a>
+  <form method="post" action="/ai/profiles/new/scan" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn" title="Pull the provider's current model list again with the connected account">{{ icon('refresh') }} Rescan models</button></form>
+  <button type="submit" class="btn btn-primary" form="ai-wz-model-form" id="ai-wz-next" disabled>Next {{ icon('arrow-right') }}</button>
+  <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+</div>
+{% else %}
+<section class="card" aria-labelledby="ai-wz-scan-title">
+  <div class="card-head"><div><h2 id="ai-wz-scan-title">Scan {{ provider_name }}'s models</h2><p class="hint">This provider has no models in the catalog yet. Scanning pulls its live model list using the account you connected{% if account_label %} ({{ account_label }}){% endif %}.</p></div></div>
+  <div class="card-body stack">
+    <div class="empty">{{ icon('database', 'icon') }}<strong>No models discovered yet</strong><p>Run a scan to populate the catalog, then pick the model this profile should serve.</p></div>
+    <div class="action-row">
+      <a class="btn" href="/ai/profiles/new/account">{{ icon('arrow-left') }} Back</a>
+      <form method="post" action="/ai/profiles/new/scan" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-primary">{{ icon('refresh') }} Scan models</button></form>
+      <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+    </div>
+  </div>
+</section>
+{% endif %}
 
-  <section class="card" id="ai-wz-config" hidden aria-labelledby="ai-wz-config-title">
-    <div class="card-head"><div><h2 id="ai-wz-config-title">Configure <span id="ai-wz-config-name"></span></h2><p class="hint">Everything here was detected from the model. Adjust only what you need.</p></div></div>
+{% else %}
+{# ── Step 5 · Review & Create ─────────────────────────────────────────── #}
+<form method="post" action="/ai/profiles/new/confirm" class="stack" id="ai-wz-confirm-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <section class="card" aria-labelledby="ai-wz-review-title">
+    <div class="card-head"><div><h2 id="ai-wz-review-title">Review your selections</h2><p class="hint">Nothing has been created yet. Jump back to any step to change a selection.</p></div></div>
+    <div class="card-body">
+      <div class="ai-wz-review">
+        <div class="ai-wz-review-row">
+          <div class="ai-wz-review-copy">
+            <span class="label-hint">Profile</span>
+            <strong>{{ wizard.get('name') }}</strong>
+            {% if wizard.get('slug') %}<span class="hint mono">{{ wizard.get('slug') }}</span>{% endif %}
+          </div>
+          <a class="btn btn-sm" href="/ai/profiles/new">{{ icon('edit') }} Edit</a>
+        </div>
+        <div class="ai-wz-review-row">
+          <div class="ai-wz-review-copy">
+            <span class="label-hint">Provider</span>
+            <strong>{{ provider_name }}</strong>
+            <span class="hint mono">{{ wizard.get('provider_key') }}</span>
+          </div>
+          <a class="btn btn-sm" href="/ai/profiles/new/provider">{{ icon('edit') }} Edit</a>
+        </div>
+        <div class="ai-wz-review-row">
+          <div class="ai-wz-review-copy">
+            <span class="label-hint">Account</span>
+            <strong>{{ account.label }}</strong>
+            <span class="hint mono">{{ account.key_hint }}</span>
+            <span class="badge badge-{{ 'active' if account.health_state == 'active' else 'expired' }}">{{ account.health_state|replace('_', ' ') }}</span>
+          </div>
+          <a class="btn btn-sm" href="/ai/profiles/new/account">{{ icon('edit') }} Edit</a>
+        </div>
+        <div class="ai-wz-review-row">
+          <div class="ai-wz-review-copy">
+            <span class="label-hint">Model</span>
+            <strong>{{ model.name }}</strong>
+            <span class="hint mono">{{ model.model_id }}</span>
+            <span class="badge badge-ai-variant">{% if model.suggested_use_case in use_cases %}{{ use_cases[model.suggested_use_case].label }}{% else %}{{ model.suggested_use_case or 'General' }}{% endif %}</span>
+            {% if model.context_window %}<span class="hint">{{ '{:,}'.format(model.context_window) }}-token context</span>{% endif %}
+            {% if model.capabilities %}
+            <div class="ai-cap-chips">{% for cap in model.capabilities %}<span class="badge">{{ cap }}</span>{% endfor %}</div>
+            {% endif %}
+          </div>
+          <a class="btn btn-sm" href="/ai/profiles/new/model">{{ icon('edit') }} Edit</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="ai-wz-config-title">
+    <div class="card-head"><div><h2 id="ai-wz-config-title">Serving configuration</h2><p class="hint">Detected from the model — adjust only what you need. RPM/RPD limits are not set here; they belong to each account's quota page.</p></div></div>
     <div class="card-body stack">
-      <div><span class="hint label-hint">Capabilities</span><div class="ai-cap-chips" id="ai-wz-caps"></div></div>
       <div class="form-grid two">
-        <div class="field"><label for="ai-wz-usecase">Use case</label><select class="input" id="ai-wz-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}">{{ info.label }}</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-wz-variant">Model variant</label><select class="input" id="ai-wz-variant" name="variant"><option value="">None</option></select></div>
+        <div class="field"><label for="ai-wz-usecase">Use case</label><select class="input" id="ai-wz-usecase" name="use_case">{% for key, info in use_cases.items() %}<option value="{{ key }}" {{ 'selected' if model.suggested_use_case == key }}>{{ info.label }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-wz-variant">Model variant</label><select class="input" id="ai-wz-variant" name="variant"><option value="">None</option>{% for variant in model.variants %}<option value="{{ variant.id }}">{{ variant.label or variant.id }}</option>{% endfor %}</select></div>
         <div class="field"><span class="label-hint">Context window</span>
           <div class="check-row ai-wz-context-modes">
             <label class="check"><input type="radio" name="context_mode" value="flexible" checked> Flexible — adapt to the model</label>
             <label class="check"><input type="radio" name="context_mode" value="custom"> Set my own</label>
           </div>
-          <span class="hint" id="ai-wz-native-context"></span>
+          <span class="hint" id="ai-wz-native-context">{% if model.context_window %}The model reports a {{ '{:,}'.format(model.context_window) }}-token window.{% else %}The provider did not report a context window.{% endif %}</span>
         </div>
-        <div class="field" id="ai-wz-custom-context" hidden><label for="ai-wz-context">Custom context window (tokens)</label><input class="input" id="ai-wz-context" name="context_window" type="number" min="1"></div>
+        <div class="field" id="ai-wz-custom-context" hidden><label for="ai-wz-context">Custom context window (tokens)</label><input class="input" id="ai-wz-context" name="context_window" type="number" min="1" value="{{ model.context_window or '' }}"></div>
       </div>
     </div>
   </section>
-
-  <div class="action-row">
-    <button type="submit" class="btn btn-primary" id="ai-wz-create" disabled>{{ icon('check') }} Create profile</button>
-    <a class="btn" href="/ai/profiles">Cancel</a>
-  </div>
 </form>
+<div class="action-row">
+  <a class="btn" href="/ai/profiles/new/model">{{ icon('arrow-left') }} Back</a>
+  <button type="submit" class="btn btn-primary" form="ai-wz-confirm-form">{{ icon('check') }} Create profile</button>
+  <form method="post" action="/ai/profiles/new/cancel" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn">Cancel</button></form>
+</div>
 {% endif %}
 {% endblock %}
 
 {% block scripts %}
 <script>
 (function () {
-  // Step 1: reveal the custom-provider fields only when Custom is chosen.
+  // Step 1: live preview of the profile id the name will produce (clash-aware,
+  // so a duplicate name shows "main-gemini-2" rather than surprising later).
+  var wzName = document.querySelector('[data-ai-wz-name]');
+  var wzSlugPreview = document.querySelector('[data-ai-wz-slug-preview]');
+  var wzSlugInput = document.querySelector('[data-ai-wz-slug]');
+  var wzSlugTimer = null;
+  function wzPreviewSlug() {
+    if (!wzSlugPreview) return;
+    var value = wzName ? wzName.value.trim() : '';
+    if (!value) { wzSlugPreview.textContent = 'Profile id is generated from this name.'; return; }
+    if (wzSlugTimer) clearTimeout(wzSlugTimer);
+    wzSlugTimer = setTimeout(function () {
+      fetch('/ai/profiles/suggest-slug?name=' + encodeURIComponent(value))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.slug) {
+            wzSlugPreview.textContent = 'Profile id will be: ' + data.slug;
+            if (wzSlugInput && !wzSlugInput.value) wzSlugInput.placeholder = data.slug;
+          }
+        })
+        .catch(function () { /* best-effort */ });
+    }, 350);
+  }
+  if (wzName) wzName.addEventListener('input', wzPreviewSlug);
+  wzPreviewSlug();
+
+  // Step 2: reveal the custom-provider fields only when Custom is chosen.
   var providerSelect = document.querySelector('[data-ai-wz-provider]');
   var customFields = document.querySelector('[data-ai-wz-custom]');
   function syncCustom() {
@@ -143,7 +313,7 @@
   }
   if (providerSelect) { providerSelect.addEventListener('change', syncCustom); syncCustom(); }
 
-  // Step 1 (custom): derive the provider id from the display name and
+  // Step 2 (custom): derive the provider id from the display name and
   // auto-fill the connection settings from the base URL.
   var wzCName = document.querySelector('[data-ai-wz-cname]');
   var wzCBase = document.querySelector('[data-ai-wz-cbase]');
@@ -198,84 +368,25 @@
   }
   if (wzCBase) { wzCBase.addEventListener('input', wzInfer); wzCBase.addEventListener('blur', wzInfer); }
 
-  // Step 1: live preview of the profile id the name will produce (clash-aware,
-  // so a duplicate name shows "main-gemini-2" rather than surprising later).
-  var wzName = document.querySelector('[data-ai-wz-name]');
-  var wzSlugPreview = document.querySelector('[data-ai-wz-slug-preview]');
-  var wzSlugInput = document.querySelector('[data-ai-wz-slug]');
-  var wzSlugTimer = null;
-  function wzPreviewSlug() {
-    if (!wzSlugPreview) return;
-    var value = wzName ? wzName.value.trim() : '';
-    if (!value) { wzSlugPreview.textContent = 'Profile id is generated from this name.'; return; }
-    if (wzSlugTimer) clearTimeout(wzSlugTimer);
-    wzSlugTimer = setTimeout(function () {
-      fetch('/ai/profiles/suggest-slug?name=' + encodeURIComponent(value))
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (data && data.slug) {
-            wzSlugPreview.textContent = 'Profile id will be: ' + data.slug;
-            if (wzSlugInput && !wzSlugInput.value) wzSlugInput.placeholder = data.slug;
-          }
-        })
-        .catch(function () { /* best-effort */ });
-    }, 350);
-  }
-  if (wzName) wzName.addEventListener('input', wzPreviewSlug);
-  wzPreviewSlug();
-
-  // Step 2: picking a model reveals its detected configuration.
+  // Step 4: picking a model enables the Next button. The full configuration
+  // (use case, variant, context) is reviewed and edited on step 5.
   var modelIdInput = document.getElementById('ai-wz-model-id');
-  var configCard = document.getElementById('ai-wz-config');
-  var configName = document.getElementById('ai-wz-config-name');
-  var capsEl = document.getElementById('ai-wz-caps');
-  var useCaseSelect = document.getElementById('ai-wz-usecase');
-  var variantSelect = document.getElementById('ai-wz-variant');
-  var nativeContext = document.getElementById('ai-wz-native-context');
-  var customContext = document.getElementById('ai-wz-custom-context');
-  var createBtn = document.getElementById('ai-wz-create');
-  if (!modelIdInput || !configCard) return;
-
-  function selectModel(label) {
-    var data;
-    try { data = JSON.parse(label.dataset.model); } catch (err) { return; }
-    modelIdInput.value = data.id;
-    if (configName) configName.textContent = data.name || '';
-    if (capsEl) {
-      capsEl.innerHTML = '';
-      (data.capabilities || []).forEach(function (cap) {
-        var chip = document.createElement('span');
-        chip.className = 'badge';
-        chip.textContent = cap;
-        capsEl.appendChild(chip);
-      });
-    }
-    if (useCaseSelect && data.suggested_use_case) useCaseSelect.value = data.suggested_use_case;
-    if (variantSelect) {
-      variantSelect.innerHTML = '<option value="">None</option>';
-      (data.variants || []).forEach(function (variant) {
-        var option = document.createElement('option');
-        option.value = variant.id;
-        option.textContent = variant.label || variant.id;
-        variantSelect.appendChild(option);
-      });
-    }
-    if (nativeContext) {
-      nativeContext.textContent = data.context_window
-        ? 'The model reports a ' + Number(data.context_window).toLocaleString() + '-token window.'
-        : 'The provider did not report a context window.';
-    }
-    configCard.hidden = false;
-    if (createBtn) createBtn.disabled = false;
+  var nextBtn = document.getElementById('ai-wz-next');
+  function syncModel(label) {
+    if (modelIdInput) modelIdInput.value = label.dataset.modelId || '';
+    if (nextBtn) nextBtn.disabled = false;
     document.querySelectorAll('[data-ai-wz-model]').forEach(function (item) {
       item.classList.toggle('is-selected', item === label);
     });
   }
-
   document.querySelectorAll('[data-ai-wz-model]').forEach(function (label) {
-    label.addEventListener('click', function () { selectModel(label); });
+    label.addEventListener('click', function () { syncModel(label); });
+    var radio = label.querySelector('input[type="radio"]');
+    if (radio && radio.checked) syncModel(label);
   });
 
+  // Step 5: the custom context window only applies in "Set my own" mode.
+  var customContext = document.getElementById('ai-wz-custom-context');
   document.querySelectorAll('input[name="context_mode"]').forEach(function (radio) {
     radio.addEventListener('change', function () {
       if (customContext) customContext.hidden = !(radio.value === 'custom' && radio.checked);

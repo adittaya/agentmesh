@@ -1175,15 +1175,46 @@ async def ai_complete_profile_setup(
 
 
 # ── Guided profile creation wizard ──────────────────────────────────────────
+#
+# Five steps, in this exact order:
+#   1 Profile Information    — name (+ optional custom id)
+#   2 Select Provider        — built-in, an existing custom provider, or a
+#                              new custom endpoint
+#   3 Connect Account        — pick an existing account or add a new key.
+#                              This comes before discovery because scanning
+#                              needs a key.
+#   4 Discover & Select Model — the existing catalog is reused whenever the
+#                              provider already has models; scanning is an
+#                              explicit action that only runs when needed.
+#   5 Review & Create        — every selection is editable before creating.
+#
+# Progress lives in the session as {name, slug, provider_key, credential_id,
+# model_id}. Each GET re-derives its data from the database, so Back is a
+# plain link, and nothing is written until the account step (provider +
+# credential) or the final confirm (the profile itself).
 
 _WIZARD_SESSION_KEY = "_ai_profile_wizard"
 
+_WIZARD_STEPS: list[dict[str, Any]] = [
+    {"num": 1, "key": "info", "label": "Profile info", "path": "/ai/profiles/new"},
+    {"num": 2, "key": "provider", "label": "Provider", "path": "/ai/profiles/new/provider"},
+    {"num": 3, "key": "account", "label": "Account", "path": "/ai/profiles/new/account"},
+    {"num": 4, "key": "model", "label": "Model", "path": "/ai/profiles/new/model"},
+    {"num": 5, "key": "review", "label": "Review", "path": "/ai/profiles/new/review"},
+]
 
-def _wizard_context(request: Request, *, step: str, **extra: Any) -> dict[str, Any]:
+# Maps each step onto the session field that proves it is complete.
+_WIZARD_STEP_FIELDS = {"info": "name", "provider": "provider_key", "account": "credential_id", "model": "model_id"}
+
+
+def _wizard_context(request: Request, *, step_key: str, **extra: Any) -> dict[str, Any]:
+    step_num = next(item["num"] for item in _WIZARD_STEPS if item["key"] == step_key)
     context: dict[str, Any] = {
         "current_page": "ai",
         "mcp_base": get_base_url(request),
-        "step": step,
+        "step": step_key,
+        "step_num": step_num,
+        "wizard_steps": _WIZARD_STEPS,
         "sections": SECTIONS,
         "active_tab": "profiles",
         "use_cases": USE_CASES,
@@ -1202,27 +1233,96 @@ async def _wizard_provider_options(db: AsyncSession) -> list[dict[str, str]]:
     return options
 
 
+def _wizard_session(request: Request) -> dict[str, Any] | None:
+    return request.session.get(_WIZARD_SESSION_KEY)
+
+
+def _wizard_gate(request: Request, *required: str) -> dict[str, Any] | None:
+    """Return the session wizard once every *required* field is filled."""
+
+    wizard = _wizard_session(request)
+    if wizard and all(wizard.get(field) for field in required):
+        return wizard
+    return None
+
+
+def _wizard_first_missing(wizard: dict[str, Any] | None) -> str:
+    """The first step the wizard has not completed yet."""
+
+    wizard = wizard or {}
+    for item in _WIZARD_STEPS:
+        field = _WIZARD_STEP_FIELDS.get(item["key"])
+        if field and not wizard.get(field):
+            return item["path"]
+    return _WIZARD_STEPS[-1]["path"]
+
+
+def _wizard_redirect(request: Request, wizard: dict[str, Any] | None) -> RedirectResponse | None:
+    """Send an out-of-order visitor back to the first unfinished step."""
+
+    if wizard:
+        return None
+    flash(request, "Let's finish the earlier steps first.", "error")
+    return _redirect(request, _wizard_first_missing(_wizard_session(request)))
+
+
 @dashboard_router.get("/ai/profiles/new")
 async def ai_profile_wizard(request: Request, db: DbDep):
+    """Step 1 — profile information."""
+
     return render(
         request,
         "ai_profile_wizard.html",
-        **_wizard_context(
-            request, step="details", provider_options=await _wizard_provider_options(db)
-        ),
+        **_wizard_context(request, step_key="info", wizard=_wizard_session(request) or {}),
     )
 
 
 @dashboard_router.post("/ai/profiles/new")
-async def ai_profile_wizard_start(
+async def ai_profile_wizard_info(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
     name: Annotated[str, Form()],
-    provider_key: Annotated[str, Form()],
-    key_label: Annotated[str, Form()] = "",
-    api_key: Annotated[str, Form()] = "",
     slug: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    name = (name or "").strip()
+    if not name:
+        flash(request, "Give the profile a name to continue.", "error")
+        return _redirect(request, "/ai/profiles/new")
+    wizard = _wizard_session(request) or {}
+    wizard["name"] = name[:120]
+    wizard["slug"] = (slug or "").strip()[:80]
+    request.session[_WIZARD_SESSION_KEY] = wizard
+    return _redirect(request, "/ai/profiles/new/provider")
+
+
+@dashboard_router.get("/ai/profiles/new/provider")
+async def ai_profile_wizard_provider(request: Request, db: DbDep):
+    """Step 2 — select a provider (built-in, existing custom, or new)."""
+
+    wizard = _wizard_gate(request, "name")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    return render(
+        request,
+        "ai_profile_wizard.html",
+        **_wizard_context(
+            request,
+            step_key="provider",
+            wizard=wizard,
+            provider_options=await _wizard_provider_options(db),
+        ),
+    )
+
+
+@dashboard_router.post("/ai/profiles/new/provider")
+async def ai_profile_wizard_pick_provider(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    provider_key: Annotated[str, Form()],
     custom_provider_key: Annotated[str, Form()] = "",
     custom_provider_name: Annotated[str, Form()] = "",
     custom_base_url: Annotated[str, Form()] = "",
@@ -1233,12 +1333,18 @@ async def ai_profile_wizard_start(
     custom_operations: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
+    wizard = _wizard_gate(request, "name")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
     try:
         if provider_key == "__custom__":
             # The custom provider id is optional: derive it from the display
             # name (or the profile name), and fill any blank technical field
-            # from the configuration inferred for the base URL.
-            display = (custom_provider_name or "").strip() or (name or "").strip()
+            # from the configuration inferred for the base URL. An id that
+            # already exists is rejected, so the flow can never create a
+            # duplicate provider — pick the existing one from the dropdown.
+            display = (custom_provider_name or "").strip() or wizard["name"].strip()
             derived_id = (custom_provider_key or "").strip() or catalog.normalize_provider_key(display)
             inferred = infer_provider_config(custom_base_url, display)
             record = await catalog.save_custom_provider(
@@ -1257,51 +1363,202 @@ async def ai_profile_wizard_start(
             resolved_key = catalog.normalized_provider_key(provider_key)
             if await catalog.resolve_provider(db, resolved_key) is None:
                 raise ValueError("Unknown provider.")
-        credential = await catalog.add_credential(db, resolved_key, key_label, api_key)
-        request.session[_WIZARD_SESSION_KEY] = {
-            "name": (name or "").strip()[:120],
-            "slug": (slug or "").strip()[:80],
-            "provider_key": resolved_key,
-            "credential_id": credential.id,
-        }
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
-        return _redirect(request, "/ai/profiles/new")
-    return _redirect(request, "/ai/profiles/new/select")
+        return _redirect(request, "/ai/profiles/new/provider")
+    if wizard.get("provider_key") != resolved_key:
+        # A different provider means the connected account and the chosen
+        # model no longer apply; drop them so providers can never be mixed.
+        wizard.pop("credential_id", None)
+        wizard.pop("model_id", None)
+    wizard["provider_key"] = resolved_key
+    request.session[_WIZARD_SESSION_KEY] = wizard
+    return _redirect(request, "/ai/profiles/new/account")
 
 
-@dashboard_router.get("/ai/profiles/new/select")
-async def ai_profile_wizard_select(request: Request, db: DbDep):
-    wizard = request.session.get(_WIZARD_SESSION_KEY)
-    if not wizard:
-        flash(request, "Let's start by creating a profile.", "error")
-        return _redirect(request, "/ai/profiles/new")
-    spec = await catalog.resolve_provider(db, wizard["provider_key"])
-    credential = await catalog.get_credential(db, wizard["credential_id"])
-    models: list[dict[str, Any]] = []
-    scan_error = ""
-    if spec is not None and credential is not None:
-        base_url, discovery_url = await catalog.effective_urls(db, wizard["provider_key"])
-        try:
-            discovered = await discover_models(
-                spec,
-                decrypt_secret(credential.secret_encrypted),
-                base_url=base_url,
-                discovery_url=discovery_url,
-            )
-            await catalog.upsert_discovered_models(db, wizard["provider_key"], discovered)
-            # public_model already carries the detected use case per model.
-            models = [
-                catalog.public_model(row)
-                for row in await catalog.list_models(db, wizard["provider_key"])
-            ]
-        except Exception as exc:  # surfaced to the admin, not swallowed
-            scan_error = str(exc)
+@dashboard_router.get("/ai/profiles/new/account")
+async def ai_profile_wizard_account(request: Request, db: DbDep):
+    """Step 3 — connect an account (existing, or a new key)."""
+
+    wizard = _wizard_gate(request, "provider_key")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    spec = await catalog.resolve_provider(db, provider_key)
+    accounts = [
+        catalog.public_credential(row)
+        for row in await catalog.list_credentials(db, provider_key)
+    ]
     return render(
         request,
         "ai_profile_wizard.html",
         **_wizard_context(
-            request, step="select", wizard=wizard, models=models, scan_error=scan_error
+            request,
+            step_key="account",
+            wizard=wizard,
+            provider_name=spec.name if spec else provider_key,
+            accounts=accounts,
+        ),
+    )
+
+
+@dashboard_router.post("/ai/profiles/new/account")
+async def ai_profile_wizard_connect_account(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    credential_id: Annotated[str, Form()] = "",
+    key_label: Annotated[str, Form()] = "",
+    api_key: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    wizard = _wizard_gate(request, "provider_key")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    try:
+        if (api_key or "").strip():
+            # A new key: add_credential checks the provider's fingerprint
+            # index, so re-adding an already-stored key can never duplicate.
+            record = await catalog.add_credential(
+                db, provider_key, key_label or "Account", api_key
+            )
+            wizard["credential_id"] = record.id
+        elif credential_id:
+            record = await catalog.get_credential(db, credential_id)
+            if record is None or record.provider_key != provider_key:
+                raise ValueError("That account does not belong to this provider.")
+            wizard["credential_id"] = record.id
+        else:
+            raise ValueError("Choose an existing account or add a new API key.")
+    except (ValueError, TypeError) as exc:
+        flash(request, str(exc), "error")
+        return _redirect(request, "/ai/profiles/new/account")
+    request.session[_WIZARD_SESSION_KEY] = wizard
+    return _redirect(request, "/ai/profiles/new/model")
+
+
+@dashboard_router.get("/ai/profiles/new/model")
+async def ai_profile_wizard_model(request: Request, db: DbDep):
+    """Step 4 — discover & select a model, reusing the catalog when possible."""
+
+    wizard = _wizard_gate(request, "credential_id")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    spec = await catalog.resolve_provider(db, provider_key)
+    credential_row = await catalog.get_credential(db, wizard["credential_id"])
+    # Reuse the catalog whenever the provider already has models — no scan is
+    # run here. Scanning is an explicit POST below, used only when needed.
+    models = [
+        catalog.public_model(row)
+        for row in await catalog.list_models(db, provider_key)
+    ]
+    return render(
+        request,
+        "ai_profile_wizard.html",
+        **_wizard_context(
+            request,
+            step_key="model",
+            wizard=wizard,
+            models=models,
+            provider_name=spec.name if spec else provider_key,
+            account_label=credential_row.label if credential_row else "",
+        ),
+    )
+
+
+@dashboard_router.post("/ai/profiles/new/scan")
+async def ai_profile_wizard_scan(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    """Run discovery for the selected provider with the connected account."""
+
+    _guard(request, csrf_token)
+    wizard = _wizard_gate(request, "credential_id")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    try:
+        spec = await catalog.resolve_provider(db, provider_key)
+        credential = await catalog.get_credential(db, wizard["credential_id"])
+        if spec is None or credential is None:
+            raise ValueError("The selected provider or account is no longer available.")
+        base_url, discovery_url = await catalog.effective_urls(db, provider_key)
+        discovered = await discover_models(
+            spec,
+            decrypt_secret(credential.secret_encrypted),
+            base_url=base_url,
+            discovery_url=discovery_url,
+        )
+        await catalog.upsert_discovered_models(db, provider_key, discovered)
+    except Exception as exc:  # surfaced to the admin, not swallowed
+        flash(request, f"The scan failed: {exc}", "error")
+        return _redirect(request, "/ai/profiles/new/model")
+    return _redirect(request, "/ai/profiles/new/model")
+
+
+@dashboard_router.post("/ai/profiles/new/model")
+async def ai_profile_wizard_pick_model(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    model_id: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    wizard = _wizard_gate(request, "credential_id")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    # The visible radio is named "_select" for JS styling; the hidden field
+    # carries the canonical model_id. Accept either so no-JS submissions work.
+    picked = (model_id or "").strip()
+    if not picked:
+        form = await request.form()
+        picked = str(form.get("_select") or "").strip()
+    model = await catalog.get_model(db, picked) if picked else None
+    if model is None or model.provider_key != provider_key:
+        flash(request, "Choose one of the listed models.", "error")
+        return _redirect(request, "/ai/profiles/new/model")
+    wizard["model_id"] = model.id
+    request.session[_WIZARD_SESSION_KEY] = wizard
+    return _redirect(request, "/ai/profiles/new/review")
+
+
+@dashboard_router.get("/ai/profiles/new/review")
+async def ai_profile_wizard_review(request: Request, db: DbDep):
+    """Step 5 — review every selection and configure serving options."""
+
+    wizard = _wizard_gate(request, "model_id")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
+    provider_key = wizard["provider_key"]
+    spec = await catalog.resolve_provider(db, provider_key)
+    credential_row = await catalog.get_credential(db, wizard["credential_id"])
+    model_row = await catalog.get_model(db, wizard["model_id"])
+    if spec is None or credential_row is None or model_row is None:
+        # Something behind the selections went missing; restart the flow.
+        request.session.pop(_WIZARD_SESSION_KEY, None)
+        flash(request, "Part of that selection is no longer available. Let's start again.", "error")
+        return _redirect(request, "/ai/profiles/new")
+    return render(
+        request,
+        "ai_profile_wizard.html",
+        **_wizard_context(
+            request,
+            step_key="review",
+            wizard=wizard,
+            provider_name=spec.name,
+            account=catalog.public_credential(credential_row),
+            model=catalog.public_model(model_row),
         ),
     )
 
@@ -1311,17 +1568,16 @@ async def ai_profile_wizard_confirm(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
-    model_id: Annotated[str, Form()],
     use_case: Annotated[str, Form()] = "",
     context_mode: Annotated[str, Form()] = "flexible",
     context_window: Annotated[str, Form()] = "",
     variant: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
-    wizard = request.session.pop(_WIZARD_SESSION_KEY, None)
-    if not wizard:
-        flash(request, "That session expired. Let's start again.", "error")
-        return _redirect(request, "/ai/profiles/new")
+    wizard = _wizard_gate(request, "model_id")
+    redirect = _wizard_redirect(request, wizard)
+    if redirect:
+        return redirect
     try:
         window = (
             int(context_window)
@@ -1333,18 +1589,33 @@ async def ai_profile_wizard_confirm(
             provider_key=wizard["provider_key"],
             name=wizard["name"],
             slug=wizard.get("slug", ""),
-            model_id=model_id,
-            credential_id=wizard["credential_id"],
+            model_id=wizard["model_id"],
+            credential_id=wizard.get("credential_id"),
             use_case=use_case,
             context_mode=context_mode,
             context_window=window,
             variant=variant,
         )
     except (ValueError, TypeError) as exc:
+        # Keep the session so the administrator can fix the selection.
         flash(request, str(exc), "error")
-        return _redirect(request, "/ai/profiles/new/select")
+        return _redirect(request, "/ai/profiles/new/review")
+    request.session.pop(_WIZARD_SESSION_KEY, None)
     flash(request, f"Profile '{record.name}' is ready.")
     return _redirect(request, f"/ai/profiles/detail/{record.id}")
+
+
+@dashboard_router.post("/ai/profiles/new/cancel")
+async def ai_profile_wizard_cancel(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    """Discard the in-progress wizard and return to the profiles list."""
+
+    _guard(request, csrf_token)
+    request.session.pop(_WIZARD_SESSION_KEY, None)
+    return _redirect(request, "/ai/profiles")
 
 
 # ── Attach profiles to MCP endpoints ────────────────────────────────────────

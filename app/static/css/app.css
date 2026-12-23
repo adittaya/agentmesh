@@ -5165,6 +5165,117 @@ details.ai-duplicate > summary::marker {
   }
 }
 
+/* ── Guided wizard: progress stepper and review summary ─────────────────── */
+.ai-wz-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 20px;
+  padding: 0;
+}
+
+.ai-wz-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ai-wz-step-dot {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--surface-3);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-wz-step-dot .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-wz-step.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ai-wz-step.is-current .ai-wz-step-dot {
+  background: var(--accent);
+  color: var(--accent-contrast, #fff);
+}
+
+.ai-wz-step.is-done {
+  color: var(--text);
+}
+
+.ai-wz-step.is-done .ai-wz-step-dot {
+  background: var(--success);
+  color: #fff;
+}
+
+.ai-wz-review {
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-wz-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.ai-wz-review-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.ai-wz-review-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.ai-wz-review-copy .label-hint {
+  flex-basis: 100%;
+  margin-bottom: 0;
+}
+
+@media (max-width: 759px) {
+  .ai-wz-step {
+    flex: 1 1 calc(50% - 8px);
+    min-width: 0;
+  }
+
+  .ai-wz-step-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ai-wz-review-row .btn {
+    margin-left: auto;
+  }
+}
+
 /* ── Profile-centric management: CTA, summary and use-case badge ────────── */
 .ai-profile-cta-body {
   display: flex;

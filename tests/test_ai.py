@@ -2009,108 +2009,65 @@ def _fake_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.routers.ai_admin.discover_models", _discover)
 
 
-def test_wizard_step_one_creates_provider_key_and_session(client: TestClient) -> None:
-    _signin(client)
-    token = _csrf(client, "/ai/profiles/new")
-    response = client.post(
-        "/ai/profiles/new",
-        data={
-            "csrf_token": token,
-            "name": "Main Veo",
-            "provider_key": "gemini",
-            "key_label": "Production account",
-            "api_key": "wizard-key-1",
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/ai/profiles/new/select"
-
-    async def _state() -> tuple[int, str]:
-        async with AsyncSessionLocal() as db:
-            creds = await catalog.list_credentials(db, "gemini")
-            return len(creds), decrypt_secret(creds[0].secret_encrypted)
-
-    count, secret = client.portal.call(_state)
-    assert count == 1
-    assert secret == "wizard-key-1"
-
-
-def test_wizard_step_one_custom_provider_creates_connection(
-    client: TestClient,
-) -> None:
-    _signin(client)
-    token = _csrf(client, "/ai/profiles/new")
-    response = client.post(
-        "/ai/profiles/new",
-        data={
-            "csrf_token": token,
-            "name": "Gateway profile",
-            "provider_key": "__custom__",
-            "custom_provider_key": "my-gateway",
-            "custom_provider_name": "My gateway",
-            "custom_base_url": "https://gateway.example/v1",
-            "key_label": "Gateway key",
-            "api_key": "gw-key",
-        },
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
-    assert response.headers["location"] == "/ai/profiles/new/select"
-
-    async def _has_custom() -> bool:
-        async with AsyncSessionLocal() as db:
-            return await catalog.get_custom_provider(db, "my-gateway") is not None
-
-    assert client.portal.call(_has_custom) is True
-
-
-def test_wizard_select_scans_and_shows_detected_use_cases(
+def test_wizard_five_step_flow_creates_profile_with_existing_account(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """5-step wizard: info -> provider -> account (existing) -> model -> review/create."""
     _signin(client)
     _fake_discovery(monkeypatch)
-    token = _csrf(client, "/ai/profiles/new")
-    client.post(
+    # Pre-seed an existing account + scanned catalog so the wizard must reuse
+    # both (no duplicate account, no forced rescan).
+    client.portal.call(lambda: _add_key("gemini", "existing-key", "Prod account"))
+    client.portal.call(
+        lambda: _add_model(
+            "gemini", "chat-fast", ["text.chat", "tool_calling.function"], name="Fast Chat", context=128000
+        )
+    )
+    client.portal.call(lambda: _add_model("gemini", "veo-3-video", ["video.generation"], name="Veo 3 Video"))
+
+    # 1. Profile information.
+    info = client.post(
         "/ai/profiles/new",
-        data={
-            "csrf_token": token,
-            "name": "Scan flow",
-            "provider_key": "gemini",
-            "key_label": "Key",
-            "api_key": "scan-key",
-        },
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Main Veo"},
         follow_redirects=False,
     )
-    page = client.get("/ai/profiles/new/select")
-    assert page.status_code == 200
-    # Both scanned models are listed with their detected use case.
-    assert "Veo 3 Video" in page.text
-    assert "Fast Chat" in page.text
-    assert "Video generation" in page.text
-    assert "Coding" in page.text
-    # The native context window is surfaced for the adaptive default.
-    assert "128,000" in page.text or "128000" in page.text
+    assert info.status_code == 303
+    assert info.headers["location"] == "/ai/profiles/new/provider"
 
-
-def test_wizard_confirm_creates_profile_with_detected_use_case(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _signin(client)
-    _fake_discovery(monkeypatch)
-    token = _csrf(client, "/ai/profiles/new")
-    client.post(
-        "/ai/profiles/new",
-        data={
-            "csrf_token": token,
-            "name": "Veo profile",
-            "provider_key": "gemini",
-            "key_label": "Key",
-            "api_key": "confirm-key",
-        },
+    # 2. Select provider.
+    prov = client.post(
+        "/ai/profiles/new/provider",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"},
         follow_redirects=False,
     )
-    client.get("/ai/profiles/new/select")
+    assert prov.status_code == 303
+    assert prov.headers["location"] == "/ai/profiles/new/account"
+
+    # 3. Connect account — pick the existing one (no new key entered).
+    account_page = client.get("/ai/profiles/new/account")
+    assert account_page.status_code == 200
+    assert "Prod account" in account_page.text
+    # pick the first listed account id
+    async def _cred_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_credentials(db, "gemini")
+            return rows[0].id
+
+    cred_id = client.portal.call(_cred_id)
+    acct = client.post(
+        "/ai/profiles/new/account",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "credential_id": cred_id},
+        follow_redirects=False,
+    )
+    assert acct.status_code == 303
+    assert acct.headers["location"] == "/ai/profiles/new/model"
+
+    # 4. Discover & select model — catalog already exists, so no scan was needed.
+    model_page = client.get("/ai/profiles/new/model")
+    assert model_page.status_code == 200
+    assert "Veo 3 Video" in model_page.text
+    assert "Fast Chat" in model_page.text
+    assert "already in your catalog" in model_page.text
 
     async def _model_row_id() -> str:
         async with AsyncSessionLocal() as db:
@@ -2118,11 +2075,214 @@ def test_wizard_confirm_creates_profile_with_detected_use_case(
             return next(row.id for row in rows if row.provider_model_id == "veo-3-video")
 
     model_id = client.portal.call(_model_row_id)
+    pick = client.post(
+        "/ai/profiles/new/model",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id},
+        follow_redirects=False,
+    )
+    assert pick.status_code == 303
+    assert pick.headers["location"] == "/ai/profiles/new/review"
+
+    # 5. Review & create — shows the selections and allows editing.
+    review = client.get("/ai/profiles/new/review")
+    assert review.status_code == 200
+    assert "Main Veo" in review.text
+    assert "Prod account" in review.text
+    assert "Veo 3 Video" in review.text
+    assert "/ai/profiles/new/provider" in review.text  # edit links
+    assert "/ai/profiles/new/account" in review.text
+    assert "/ai/profiles/new/model" in review.text
+    assert "RPM/RPD limits are not set here" in review.text
+
+    confirm = client.post(
+        "/ai/profiles/new/confirm",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles/new/review"),
+            "use_case": "",
+            "context_mode": "flexible",
+            "context_window": "",
+            "variant": "",
+        },
+        follow_redirects=False,
+    )
+    assert confirm.status_code == 303
+    assert confirm.headers["location"].startswith("/ai/profiles/detail/")
+
+    async def _state() -> tuple[int, str, str, str | None]:
+        async with AsyncSessionLocal() as db:
+            creds = await catalog.list_credentials(db, "gemini")
+            row = await catalog.get_profile_by_slug(db, "main-veo")
+            assert row is not None
+            return len(creds), row.use_case, row.context_mode, row.credential_id
+
+    cred_count, use_case, mode, pinned = client.portal.call(_state)
+    assert cred_count == 1  # reused the existing account — no duplicate
+    assert use_case == "video_generation"
+    assert mode == "flexible"
+    assert pinned == cred_id
+
+
+def test_wizard_step_one_custom_provider_creates_connection(
+    client: TestClient,
+) -> None:
+    """5-step wizard supports a new custom provider (created at step 2) + new key (step 3)."""
+    _signin(client)
+    client.post(
+        "/ai/profiles/new",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Gateway profile"},
+        follow_redirects=False,
+    )
+    prov = client.post(
+        "/ai/profiles/new/provider",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles/new/provider"),
+            "provider_key": "__custom__",
+            "custom_provider_key": "my-gateway",
+            "custom_provider_name": "My gateway",
+            "custom_base_url": "https://gateway.example/v1",
+        },
+        follow_redirects=False,
+    )
+    assert prov.status_code == 303
+    assert prov.headers["location"] == "/ai/profiles/new/account"
+
+    async def _has_custom() -> bool:
+        async with AsyncSessionLocal() as db:
+            return await catalog.get_custom_provider(db, "my-gateway") is not None
+
+    assert client.portal.call(_has_custom) is True
+
+    # Step 3: add a new key for the custom provider.
+    acct = client.post(
+        "/ai/profiles/new/account",
+        data={
+            "csrf_token": _csrf(client, "/ai/profiles/new/account"),
+            "key_label": "Gateway key",
+            "api_key": "gw-key",
+        },
+        follow_redirects=False,
+    )
+    assert acct.status_code == 303
+    assert acct.headers["location"] == "/ai/profiles/new/model"
+
+
+def test_wizard_scan_runs_on_demand_and_shows_detected_use_cases(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 4 reuses the catalog when present, and scans on explicit request."""
+    _signin(client)
+    calls = {"count": 0}
+
+    async def _counting(spec, api_key, *, base_url="", discovery_url=""):
+        calls["count"] += 1
+        return [
+            {
+                "provider_key": spec.key,
+                "provider_model_id": "veo-3-video",
+                "display_name": "Veo 3 Video",
+                "capabilities": ["video.generation"],
+                "variants": [],
+                "metadata": {},
+                "context_window": None,
+                "input_cost_per_million": None,
+                "output_cost_per_million": None,
+            },
+            {
+                "provider_key": spec.key,
+                "provider_model_id": "chat-fast",
+                "display_name": "Fast Chat",
+                "capabilities": ["text.chat", "tool_calling.function"],
+                "variants": [{"id": "high", "label": "High", "params": {}}],
+                "metadata": {},
+                "context_window": 128000,
+                "input_cost_per_million": 0.0,
+                "output_cost_per_million": 0.0,
+            },
+        ]
+
+    monkeypatch.setattr("app.routers.ai_admin.discover_models", _counting)
+
+    client.post(
+        "/ai/profiles/new",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Scan flow"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/provider",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/account",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "key_label": "Key", "api_key": "scan-key"},
+        follow_redirects=False,
+    )
+
+    # No scan yet — model step offers to scan (empty catalog).
+    page = client.get("/ai/profiles/new/model")
+    assert page.status_code == 200
+    assert "Scan models" in page.text
+    assert calls["count"] == 0
+
+    # Explicit scan.
+    scan = client.post(
+        "/ai/profiles/new/scan",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model")},
+        follow_redirects=False,
+    )
+    assert scan.status_code == 303
+    assert calls["count"] == 1
+
+    page = client.get("/ai/profiles/new/model")
+    assert "Veo 3 Video" in page.text
+    assert "Fast Chat" in page.text
+    assert "Video generation" in page.text
+    assert "Coding" in page.text
+    assert "128,000" in page.text or "128000" in page.text
+
+    # Revisiting the model step reuses the catalog — no extra scan.
+    client.get("/ai/profiles/new/model")
+    assert calls["count"] == 1
+
+
+def test_wizard_confirm_creates_profile_with_detected_use_case(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Full 5-step happy path (new account, scan, pick, confirm)."""
+    _signin(client)
+    _fake_discovery(monkeypatch)
+    client.post(
+        "/ai/profiles/new",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new"), "name": "Veo profile"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/provider",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/provider"), "provider_key": "gemini"},
+        follow_redirects=False,
+    )
+    client.post(
+        "/ai/profiles/new/account",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/account"), "key_label": "Key", "api_key": "confirm-key"},
+        follow_redirects=False,
+    )
+    client.post("/ai/profiles/new/scan", data={"csrf_token": _csrf(client, "/ai/profiles/new/model")}, follow_redirects=False)
+
+    async def _model_row_id() -> str:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_models(db, "gemini")
+            return next(row.id for row in rows if row.provider_model_id == "veo-3-video")
+
+    model_id = client.portal.call(_model_row_id)
+    client.post(
+        "/ai/profiles/new/model",
+        data={"csrf_token": _csrf(client, "/ai/profiles/new/model"), "model_id": model_id},
+        follow_redirects=False,
+    )
     response = client.post(
         "/ai/profiles/new/confirm",
         data={
-            "csrf_token": _csrf(client, "/ai/profiles"),
-            "model_id": model_id,
+            "csrf_token": _csrf(client, "/ai/profiles/new/review"),
             "use_case": "",  # let the system detect it
             "context_mode": "flexible",
             "context_window": "",
@@ -2143,9 +2303,8 @@ def test_wizard_confirm_creates_profile_with_detected_use_case(
     assert use_case == "video_generation"
     assert mode == "flexible"
     assert window is None
-    assert credential_id is not None  # pinned to the wizard's first key
+    assert credential_id is not None  # pinned to the wizard's account
 
-    # The profile page shows the detected use case and an Add API key form.
     detail = client.get(response.headers["location"])
     assert detail.status_code == 200
     assert "Video generation" in detail.text
