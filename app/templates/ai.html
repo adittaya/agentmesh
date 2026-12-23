@@ -471,6 +471,7 @@
     </div>
     <div class="ai-detail-head-actions">
       <span class="badge badge-{{ 'active' if provider.enabled else 'expired' }}">{{ 'Enabled' if provider.enabled else 'Disabled' }}</span>
+      <span class="status-label status-{{ 'ok' if provider.model_count else 'warn' }}">{{ 'Models scanned' if provider.model_count else 'Not scanned yet' }}</span>
       <a class="btn btn-sm" href="/ai/providers">{{ icon('arrow-right') }} All providers</a>
     </div>
   </div>
@@ -479,29 +480,29 @@
       <form method="post" action="/ai/providers/{{ provider.key }}/discover" class="ai-inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="mode" value="full">
-        <button type="submit" class="btn btn-primary" {% if not provider.credential_count %}disabled title="Add a key first"{% endif %}>{{ icon('refresh') }} Scan All Models</button>
+        <button type="submit" class="btn btn-primary" {% if not provider.credential_count %}disabled title="Add an account first"{% endif %}>{{ icon('refresh') }} Scan All Models</button>
       </form>
       <form method="post" action="/ai/providers/{{ provider.key }}/discover" class="ai-inline-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="mode" value="incremental">
-        <button type="submit" class="btn" {% if not provider.credential_count %}disabled title="Add a key first"{% endif %}>{{ icon('activity') }} Incremental sync</button>
+        <button type="submit" class="btn" {% if not provider.credential_count %}disabled title="Add an account first"{% endif %}>{{ icon('activity') }} Incremental sync</button>
       </form>
-      <span class="hint">{{ provider.credential_count }} key{{ '' if provider.credential_count == 1 else 's' }} · {{ provider.model_count }} model{{ '' if provider.model_count == 1 else 's' }} discovered</span>
+      <span class="hint">{{ provider.credential_count }} account{{ '' if provider.credential_count == 1 else 's' }} · {{ provider.model_count }} model{{ '' if provider.model_count == 1 else 's' }} discovered</span>
     </div>
   </div>
 </section>
 
 <section class="card" aria-labelledby="ai-provider-detail-keys-title">
-  <div class="card-head"><div><h2 id="ai-provider-detail-keys-title">API credentials</h2><p class="hint">Add as many keys as you like — they rotate automatically and fail over when one is throttled. Encrypted at rest and never shown again.</p></div><span class="tier-label">{{ icon('key') }} + Add API key</span></div>
+  <div class="card-head"><div><h2 id="ai-provider-detail-keys-title">Accounts</h2><p class="hint">Each account is an independent upstream provider account and API key. Add as many as you like — they rotate automatically and fail over when one is throttled. Keys are encrypted at rest and never shown again.</p></div><span class="tier-label">{{ icon('key') }} {{ provider.credential_count }} account{{ '' if provider.credential_count == 1 else 's' }}</span></div>
   <div class="card-body">
     <form method="post" action="/ai/providers/{{ provider.key }}/credentials" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-pk-label">Label</label><input class="input" id="ai-pk-label" name="label" placeholder="Production Account" required></div>
+        <div class="field"><label for="ai-pk-label">Account name</label><input class="input" id="ai-pk-label" name="label" placeholder="Production account" required></div>
         <div class="field"><label for="ai-pk-key">API key</label><input class="input" id="ai-pk-key" name="api_key" type="password" autocomplete="off" required></div>
         <div class="field"><label for="ai-pk-priority">Priority (higher first)</label><input class="input" id="ai-pk-priority" name="priority" type="number" value="100"></div>
       </div>
-      <button type="submit" class="btn btn-primary">{{ icon('key') }} Add API key</button>
+      <button type="submit" class="btn btn-primary">{{ icon('key') }} Add account</button>
     </form>
   </div>
   <div class="list">
