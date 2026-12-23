@@ -861,7 +861,13 @@
       </div>
       <div class="list-actions ai-list-actions">
         <a class="btn btn-sm" href="/ai/profiles/detail/{{ profile.id }}">{{ icon('edit') }} {{ 'Set up' if not profile.model_id else 'Edit' }}</a>
-        {% if profile.model_id %}<button type="button" class="btn btn-sm" data-copy="{{ profile_api_base }}" data-copy-label="Profile base URL copied.">{{ icon('copy') }} Copy base URL</button>{% endif %}
+        {% if profile.model_id %}
+        <button type="button" class="btn btn-sm" data-copy="{{ profile_api_base }}" data-copy-label="Profile base URL copied.">{{ icon('copy') }} Copy base URL</button>
+        {% if profile.enabled %}<form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="ai-inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn btn-sm btn-primary" aria-label="Generate API key for {{ profile.name }}" title="Generate an API key for this profile">{{ icon('key') }} Generate API key</button>
+        </form>{% endif %}
+        {% endif %}
         {% if profile.provider_key %}<a class="btn btn-sm" href="/ai/providers/{{ profile.provider_key }}#ai-provider-detail-keys-title">{{ icon('key') }} Add API key</a>{% endif %}
         <form method="post" action="/ai/profiles/{{ profile.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if profile.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if profile.enabled else 'Enable' }}</button></form>
         <details class="disclosure ai-duplicate"><summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary><form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-duplicate-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ profile.name }} (copy)"></label><button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Duplicate</button></form></details>
