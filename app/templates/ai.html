@@ -1080,6 +1080,47 @@
     <div class="action-row"><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Browse models</a><a class="btn btn-sm" href="/keys">{{ icon('key') }} API keys</a></div>
   </div>
 </section>
+
+<section class="card" aria-labelledby="ai-gateway-models-title">
+  <div class="card-head"><div><h2 id="ai-gateway-models-title">Available models</h2><p class="hint">Request any enabled model by its id through your gateway base URL. Copy an id and pass it as <code>model</code> in an OpenAI-compatible request.</p></div><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Catalog</a></div>
+  <div class="card-body">
+    {% set gateway_models = models|selectattr('enabled')|list %}
+    {% if gateway_models %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Models available through the gateway</caption>
+        <thead><tr><th scope="col">Model</th><th scope="col">Model id</th><th scope="col">Provider</th><th scope="col">Context</th><th scope="col"></th></tr></thead>
+        <tbody>
+          {% for model in gateway_models %}
+          <tr>
+            <td data-label="Model"><strong>{{ model.name }}</strong></td>
+            <td data-label="Model id"><span class="mono">{{ model.model_id }}</span></td>
+            <td data-label="Provider"><span class="badge">{{ model.provider_key }}</span></td>
+            <td data-label="Context">{{ '{:,}'.format(model.context_window) if model.context_window else '—' }}</td>
+            <td data-label="Copy"><button type="button" class="btn btn-sm" data-copy="{{ model.model_id }}" data-copy-label="Model id copied.">{{ icon('copy', 'icon icon-sm') }} Copy id</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">{{ icon('database', 'icon') }}<strong>No models available yet</strong><p>Scan a provider to discover models, then enable them to serve through the gateway.</p><a class="btn btn-sm btn-primary" href="/ai/providers">Scan providers</a></div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-gateway-failover-title">
+  <div class="card-head"><div><h2 id="ai-gateway-failover-title">Routing &amp; failover</h2><p class="hint">Live account availability the gateway routes across.</p></div></div>
+  <div class="card-body stack">
+    <div class="metric-grid">
+      <div class="metric-card"><span class="metric-label">Accounts available</span><strong class="metric-value">{{ key_health.active }}</strong><span class="hint">of {{ credentials|length }} keys</span></div>
+      <div class="metric-card"><span class="metric-label">Throttled / paused</span><strong class="metric-value">{{ key_health.rate_limited + key_health.quota_exhausted }}</strong><span class="hint">auto-restores or fails over</span></div>
+      <div class="metric-card"><span class="metric-label">Invalid keys</span><strong class="metric-value">{{ key_health.invalid }}</strong><span class="hint">need attention</span></div>
+    </div>
+    <p class="info-state">{{ icon('info') }} Every request is routed to an upstream account that has RPM/RPD quota for the requested model. If an account is exhausted or throttled, the gateway automatically uses another. Both your per-account quotas and the provider's own limits are respected — the platform adds no artificial caps.</p>
+  </div>
+</section>
+
 <section class="card" aria-labelledby="ai-routing-title">
   <div class="card-head"><div><h2 id="ai-routing-title">Routing policies</h2><p class="hint">Set the policy on each MCP instance. Universal MCPs may fail over across providers; provider instances are permanently isolated.</p></div></div>
   <div class="card-body">
