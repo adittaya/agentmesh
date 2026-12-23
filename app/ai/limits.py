@@ -23,6 +23,11 @@ Design rules:
 * **Provider limits stay separate.** This module is the *user-configured*
   ceiling. The provider's own 429/quota handling lives in ``quota.py`` and
   ``routing.py`` and never overwrites these configured values.
+* **Model-level hints are advisory.** A model can carry provider-advertised
+  RPM/RPD (e.g. from AI Studio's model catalog). Advisory usage rows measure
+  each account's consumption against those hints so rotation prefers accounts
+  with remaining budget; they never reject a request locally. The real
+  provider's 429 is always authoritative and drives ``quota.py`` rotation.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.models import AICredentialModelQuota
+from app.ai.models import AICredentialModelQuota, AIModel
 from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
 
@@ -50,6 +55,28 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 def _start_of_utc_day(now: datetime) -> datetime:
     return now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+async def model_rate_hint(db: AsyncSession, model_id: str) -> tuple[int | None, int | None]:
+    """Provider-advertised per-account RPM/RPD hints for one catalog model."""
+
+    row = await db.scalar(
+        select(AIModel).where(
+            AIModel.project_id == get_project_id(db),
+            AIModel.id == model_id,
+        )
+    )
+    if row is None:
+        return (None, None)
+    return (_positive_int(row.rpm_limit), _positive_int(row.rpd_limit))
 
 
 def minute_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
@@ -114,6 +141,9 @@ async def set_quota(
     row.rpm_limit = int(rpm_limit) if rpm_limit and int(rpm_limit) > 0 else None
     row.rpd_limit = int(rpd_limit) if rpd_limit and int(rpd_limit) > 0 else None
     row.enabled = bool(enabled)
+    # Configuring a pair promotes any advisory hint-usage row in place, so live
+    # usage counters are never lost when an administrator sets a real ceiling.
+    row.advisory = False
     row.updated_at = utcnow()
     await db.commit()
     return row
@@ -134,12 +164,15 @@ async def list_quotas(
     provider_key: str | None = None,
     credential_id: str | None = None,
     model_id: str | None = None,
+    include_advisory: bool = False,
 ) -> list[dict[str, Any]]:
     from app.ai import catalog
 
     stmt = select(AICredentialModelQuota).where(
         AICredentialModelQuota.project_id == get_project_id(db)
     )
+    if not include_advisory:
+        stmt = stmt.where(AICredentialModelQuota.advisory.is_(False))
     if provider_key:
         stmt = stmt.where(AICredentialModelQuota.provider_key == catalog.normalized_provider_key(provider_key))
     if credential_id:
@@ -183,6 +216,7 @@ def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict
         "rpm_reset_at": rpm_reset,
         "rpd_reset_at": rpd_reset,
         "enabled": bool(row.enabled),
+        "advisory": bool(row.advisory),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
 
@@ -194,7 +228,8 @@ async def reserve_quota(
 
     Returns ``(ok, reason)``. ``reason`` is ``""`` on success, otherwise
     ``"rpm"``, ``"rpd"`` or ``"disabled"``. A pair with no configured quota is
-    always allowed (unlimited) and consumes nothing.
+    always allowed (unlimited): if the model has provider-advertised hints,
+    an advisory row tracks usage for rotation without ever rejecting a request.
 
     Both windows are evaluated before anything is written: the reservation is
     committed only when the request fits under *both* limits, so a request that
@@ -202,8 +237,14 @@ async def reserve_quota(
     """
 
     row = await get_quota(db, credential_id, model_id, for_update=True)
-    if row is None:
-        return (True, "")  # no configured quota = unlimited
+    if row is not None and not row.advisory:
+        return await _reserve_configured(db, row)
+    return await _track_hint_usage(db, row, credential_id, model_id)
+
+
+async def _reserve_configured(
+    db: AsyncSession, row: AICredentialModelQuota
+) -> tuple[bool, str]:
     if not row.enabled:
         return (False, "disabled")
     now = utcnow()
@@ -238,6 +279,61 @@ async def reserve_quota(
     return (True, "")
 
 
+async def _track_hint_usage(
+    db: AsyncSession,
+    row: AICredentialModelQuota | None,
+    credential_id: str,
+    model_id: str,
+) -> tuple[bool, str]:
+    """Count a request against the model's advertised RPM/RPD, never rejecting."""
+
+    from app.ai import catalog
+
+    rpm_hint, rpd_hint = await model_rate_hint(db, model_id)
+    if rpm_hint is None and rpd_hint is None:
+        if row is not None and row.advisory:
+            await db.delete(row)
+            await db.commit()
+        return (True, "")
+    now = utcnow()
+    if row is None:
+        model = await db.get(AIModel, model_id)
+        row = AICredentialModelQuota(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            provider_key=catalog.normalized_provider_key(model.provider_key if model else ""),
+            credential_id=credential_id,
+            model_id=model_id,
+            rpm_limit=rpm_hint,
+            rpd_limit=rpd_hint,
+            enabled=True,
+            advisory=True,
+            created_at=now,
+        )
+        db.add(row)
+        await db.flush()
+    else:
+        row.advisory = True
+        row.enabled = True
+        row.rpm_limit = rpm_hint
+        row.rpd_limit = rpd_hint
+    rpm_reset = minute_window_expired(row, now)
+    rpd_reset = day_window_expired(row, now)
+    rpm_usage = 0 if rpm_reset else row.rpm_usage
+    rpd_usage = 0 if rpd_reset else row.rpd_usage
+    if row.rpm_limit is not None:
+        if rpm_reset:
+            row.rpm_window_start = now
+        row.rpm_usage = rpm_usage + 1
+    if row.rpd_limit is not None:
+        if rpd_reset:
+            row.rpd_window_start = _start_of_utc_day(now)
+        row.rpd_usage = rpd_usage + 1
+    row.updated_at = now
+    await db.commit()
+    return (True, "")
+
+
 async def exhausted_credential_ids(
     db: AsyncSession, provider_key: str, model_id: str
 ) -> set[str]:
@@ -257,6 +353,8 @@ async def exhausted_credential_ids(
     )
     exhausted: set[str] = set()
     for row in (await db.scalars(stmt)).all():
+        if row.advisory:
+            continue  # hints are never a hard local rejection
         if not row.enabled:
             exhausted.add(row.credential_id)
             continue
@@ -273,3 +371,18 @@ async def exhausted_credential_ids(
         if rpm_blocked or rpd_blocked:
             exhausted.add(row.credential_id)
     return exhausted
+
+
+async def usage_by_credential(
+    db: AsyncSession, provider_key: str, model_id: str
+) -> dict[str, dict[str, Any]]:
+    """Live quota/hint usage keyed by credential id for one provider + model."""
+
+    from app.ai import catalog
+
+    stmt = select(AICredentialModelQuota).where(
+        AICredentialModelQuota.project_id == get_project_id(db),
+        AICredentialModelQuota.provider_key == catalog.normalized_provider_key(provider_key),
+        AICredentialModelQuota.model_id == model_id,
+    )
+    return {row.credential_id: quota_view(row) for row in (await db.scalars(stmt)).all()}

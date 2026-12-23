@@ -180,6 +180,11 @@ def _ai_schema_statements(datetime_type: str, dialect: str = "") -> list[str]:
         "ALTER TABLE ai_models ADD COLUMN max_output_tokens INTEGER",
         "ALTER TABLE ai_models ADD COLUMN family VARCHAR(255) NOT NULL DEFAULT ''",
         "ALTER TABLE ai_models ADD COLUMN routing_suffix VARCHAR(80) NOT NULL DEFAULT ''",
+        # Provider-advertised model-level RPM/RPD hints for key rotation, and
+        # advisory usage rows that never enforce a local rejection.
+        "ALTER TABLE ai_models ADD COLUMN rpm_limit INTEGER",
+        "ALTER TABLE ai_models ADD COLUMN rpd_limit INTEGER",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN advisory BOOLEAN NOT NULL DEFAULT FALSE",
         # The permanent "Default" profile exists before it is configured, so
         # provider_key and model_id must be nullable on existing tables. Fresh
         # databases get the nullable schema from create_all; this relaxes the

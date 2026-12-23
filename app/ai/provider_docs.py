@@ -523,6 +523,8 @@ def apply_documented_spec(normalized: dict[str, Any], spec: dict[str, Any] | Non
         result["context_window"] = docs["context_window"]
     if result.get("max_output_tokens") is None and docs.get("max_output_tokens") is not None:
         result["max_output_tokens"] = docs["max_output_tokens"]
+    if not result.get("rate_limits") and docs.get("rate_limits"):
+        result["rate_limits"] = deepcopy(docs["rate_limits"])
     standard = (docs.get("pricing") or {}).get("standard") or {}
     if result.get("input_cost_per_million") is None and standard.get("input") is not None:
         result["input_cost_per_million"] = standard["input"]

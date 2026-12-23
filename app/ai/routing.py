@@ -380,6 +380,7 @@ async def select_credential(
     rotation: str = "round_robin",
     *,
     exclude: set[str] | None = None,
+    model_id: str | None = None,
 ) -> AIProviderCredential:
     """Pick an available, eligible key for exactly one provider.
 
@@ -388,6 +389,12 @@ async def select_credential(
     quota pause are all skipped. On Postgres the rows are read with a row lock so
     concurrent workers cannot both claim the same key; SQLite serializes writers
     so the lock is unnecessary there.
+
+    When ``model_id`` is given and that model carries provider-advertised
+    RPM/RPD hints, accounts with remaining budget for that model are preferred
+    over accounts already at or above the hint. This only orders the eligible
+    pool: when every account is short on budget, rotation continues normally and
+    the provider's own 429 remains authoritative.
     """
 
     from app.models import as_utc, utcnow
@@ -436,19 +443,38 @@ async def select_credential(
         # sort before keys that were used moments ago.
         return as_utc(value) if value is not None else never_used
 
-    if rotation == "priority":
-        available.sort(key=lambda row: (-row.priority, _time(row.created_at)))
-    elif rotation == "health_based":
-        rank = {"healthy": 0, "degraded": 1, "rate_limited": 1, "quota_exhausted": 1}
-        available.sort(
-            key=lambda row: (rank.get(row.status, 2), -row.priority, _time(row.last_used_at))
-        )
-    else:
+    def order_key(row: AIProviderCredential) -> tuple[Any, ...]:
+        if rotation == "priority":
+            return (-row.priority, _time(row.created_at))
+        if rotation == "health_based":
+            rank = {"healthy": 0, "degraded": 1, "rate_limited": 1, "quota_exhausted": 1}
+            return (rank.get(row.status, 2), -row.priority, _time(row.last_used_at))
         # Round-robin approximated by least-recently-used, which spreads load
         # evenly and naturally rotates through the pool.
-        available.sort(
-            key=lambda row: (_time(row.last_used_at), row.request_count, -row.priority)
-        )
+        return (_time(row.last_used_at), row.request_count, -row.priority)
+
+    if model_id:
+        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
+        if rpm_hint is not None or rpd_hint is not None:
+            usage = await limits.usage_by_credential(db, provider_key, model_id)
+
+            def _has_budget(row: AIProviderCredential) -> bool:
+                entry = usage.get(row.id)
+                configured = entry is not None and not entry["advisory"]
+                rpm_limit = entry["rpm_limit"] if configured else rpm_hint
+                rpd_limit = entry["rpd_limit"] if configured else rpd_hint
+                rpm_usage = entry["rpm_usage"] if entry else 0
+                rpd_usage = entry["rpd_usage"] if entry else 0
+                return (rpm_limit is None or rpm_usage < rpm_limit) and (
+                    rpd_limit is None or rpd_usage < rpd_limit
+                )
+
+            available.sort(key=lambda row: (0 if _has_budget(row) else 1, order_key(row)))
+        else:
+            available.sort(key=order_key)
+    else:
+        available.sort(key=order_key)
+
     chosen = available[0]
     chosen.last_used_at = now
     chosen.request_count += 1
@@ -696,7 +722,11 @@ async def execute(
             if credential is None:
                 try:
                     credential = await select_credential(
-                        db, candidate.provider_key, rotation, exclude=tried_keys
+                        db,
+                        candidate.provider_key,
+                        rotation,
+                        exclude=tried_keys,
+                        model_id=candidate.model_id,
                     )
                 except RoutingError:
                     # This provider has no more eligible keys (all paused, invalid

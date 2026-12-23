@@ -92,6 +92,29 @@
   wireSlugPreview('[data-ai-manual-name]', '[data-ai-manual-slug-preview]', '[data-ai-manual-slug]');
   wireSlugPreview('[data-ai-dup-name]', '[data-ai-dup-slug-preview]', '[data-ai-dup-slug]');
 
+  // Duplicate profile: show the chosen model's provider-advertised RPM/RPD as
+  // placeholders so the admin can copy them straight into the copy's limits.
+  var dupModel = document.querySelector('[data-ai-dup-model]');
+  if (dupModel) {
+    var dupRpm = document.querySelector('[data-ai-dup-rpm]');
+    var dupRpd = document.querySelector('[data-ai-dup-rpd]');
+    var dupHint = document.querySelector('[data-ai-dup-hint]');
+    function syncDupHint() {
+      var selected = dupModel.selectedOptions[0];
+      var rpm = selected ? selected.dataset.rpm || '' : '';
+      var rpd = selected ? selected.dataset.rpd || '' : '';
+      if (dupRpm) dupRpm.placeholder = rpm || '∞';
+      if (dupRpd) dupRpd.placeholder = rpd || '∞';
+      if (dupHint) {
+        dupHint.textContent = (rpm || rpd)
+          ? 'Provider-advertised hint: ' + (rpm || '?') + ' RPM / ' + (rpd || '?') + ' RPD per account. Blank still means unlimited.'
+          : 'Per-(credential, model) ceiling; blank = unlimited.';
+      }
+    }
+    dupModel.addEventListener('change', syncDupHint);
+    syncDupHint();
+  }
+
   // Bare-profile "Complete setup": filter models to the chosen provider and
   // enable the submit only when both a provider and a model are picked.
   var setupForm = document.querySelector('[data-ai-complete-setup]');

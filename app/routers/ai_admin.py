@@ -106,14 +106,16 @@ async def _page(
     # Per-(account, model) quota monitoring rows, joined with model + account
     # names for the provider overview. Status reflects the configured quota,
     # independent of the provider's own rate-limit state.
-    quota_rows = await limits.list_quotas(db)
+    quota_rows = await limits.list_quotas(db, include_advisory=True)
     _model_by_id = {m["id"]: m for m in models}
     _cred_by_id = {c["id"]: c for c in credentials}
     quota_monitoring: list[dict[str, Any]] = []
     for q in quota_rows:
         _model = _model_by_id.get(q["model_id"], {})
         _cred = _cred_by_id.get(q["credential_id"], {})
-        if not q["enabled"]:
+        if q["advisory"]:
+            status = "rotation_hint"
+        elif not q["enabled"]:
             status = "disabled"
         elif q["rpm_remaining"] is not None and q["rpm_remaining"] <= 0:
             status = "rpm_exhausted"
@@ -132,6 +134,7 @@ async def _page(
                 "rpm_limit": q["rpm_limit"],
                 "rpd_usage": q["rpd_usage"],
                 "rpd_limit": q["rpd_limit"],
+                "advisory": q["advisory"],
                 "status": status,
             }
         )
@@ -177,7 +180,8 @@ async def _page(
         if selected_profile and selected_profile.get("credential_id") and selected_profile.get("model_id"):
             for q in quota_rows:
                 if (
-                    q["credential_id"] == selected_profile["credential_id"]
+                    not q["advisory"]
+                    and q["credential_id"] == selected_profile["credential_id"]
                     and q["model_id"] == selected_profile["model_id"]
                 ):
                     profile_quota = q
@@ -421,6 +425,42 @@ async def ai_save_provider_config(
     else:
         flash(request, f"{provider_key} configuration saved.")
     return _redirect(request, "/ai/providers")
+
+
+@dashboard_router.post("/ai/providers/{provider_key}/model-limits")
+async def ai_save_provider_model_limits(
+    request: Request,
+    provider_key: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    """Save provider-advertised model-level RPM/RPD rotation hints in bulk.
+
+    The numbers shown in a provider's model catalog (e.g. AI Studio's 5 RPM /
+    20 RPD for Gemini Helium) apply per account/key to that model. Recording
+    them once here lets credential rotation prefer accounts with remaining
+    budget; they never cause AgentMesh to reject a request.
+    """
+
+    _guard(request, csrf_token)
+    if await catalog.resolve_provider(db, provider_key) is None:
+        raise HTTPException(status_code=404, detail="Provider not found.")
+    form = await request.form()
+    updates: dict[str, tuple[int | None, int | None]] = {}
+    for name, value in form.multi_items():
+        if name.startswith("rpm_") or name.startswith("rpd_"):
+            model_id = name[4:]
+            if not model_id:
+                continue
+            rpm, rpd = updates.get(model_id, (None, None))
+            parsed = _parse_limit(value if isinstance(value, str) else str(value))
+            updates[model_id] = (
+                parsed if name.startswith("rpm_") else rpm,
+                parsed if name.startswith("rpd_") else rpd,
+            )
+    changed = await catalog.set_model_rate_limits(db, provider_key, updates)
+    flash(request, f"Saved model-level rate-limit hints ({changed} changed).")
+    return _redirect(request, f"/ai/providers/{catalog.normalized_provider_key(provider_key)}")
 
 
 @dashboard_router.post("/ai/providers/{provider_key}/credentials")
@@ -723,7 +763,7 @@ async def ai_credential_detail(request: Request, credential_id: str, db: DbDep):
     models = catalog.public_models(await catalog.list_models(db, credential.provider_key))
     quotas = {
         row["model_id"]: row
-        for row in await limits.list_quotas(db, credential_id=credential_id)
+        for row in await limits.list_quotas(db, credential_id=credential_id, include_advisory=True)
     }
     return render(
         request,
@@ -1201,6 +1241,8 @@ async def ai_duplicate_profile(
     variant: Annotated[str, Form()] = "",
     base_url_override: Annotated[str, Form()] = "",
     priority: Annotated[str, Form()] = "",
+    rpm_limit: Annotated[str, Form()] = "",
+    rpd_limit: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     try:
@@ -1218,7 +1260,20 @@ async def ai_duplicate_profile(
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
         return _redirect(request, "/ai/profiles")
-    flash(request, f"Duplicated as '{record.name}'. Adjust the model or credential, then save.")
+    # Simplified-form quota semantics: write the (credential, model) pair only
+    # when the copy has a pinned credential and at least one non-blank limit.
+    parsed_rpm = _parse_limit(rpm_limit)
+    parsed_rpd = _parse_limit(rpd_limit)
+    if record.credential_id and record.model_id and (parsed_rpm is not None or parsed_rpd is not None):
+        await limits.set_quota(
+            db,
+            provider_key=record.provider_key or "",
+            credential_id=record.credential_id,
+            model_id=record.model_id,
+            rpm_limit=parsed_rpm,
+            rpd_limit=parsed_rpd,
+        )
+    flash(request, f"Duplicated as '{record.name}' with the same API key and your chosen model settings.")
     return _redirect(request, f"/ai/profiles/detail/{record.id}")
 
 

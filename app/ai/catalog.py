@@ -208,6 +208,8 @@ def public_model(record: AIModel) -> dict[str, Any]:
         "parameters": loads(record.parameters_json, []),
         "context_window": record.context_window,
         "max_output_tokens": record.max_output_tokens,
+        # Provider-advertised per-account model limits (rotation hints only).
+        "rate_limits": {"rpm": record.rpm_limit, "rpd": record.rpd_limit},
         "family": record.family or "",
         "routing_suffix": record.routing_suffix or "",
         "input_cost_per_million": record.input_cost_per_million,
@@ -753,6 +755,12 @@ async def upsert_discovered_models(
         row.variants_json = dumps(normalize_variants(item.get("variants") or []))
         row.context_window = item.get("context_window")
         row.max_output_tokens = item.get("max_output_tokens")
+        # Only overwrite the hints when the provider actually declared them;
+        # values entered from the provider's console survive a rescan otherwise.
+        rate_limits = item.get("rate_limits")
+        if isinstance(rate_limits, dict) and (rate_limits.get("rpm") or rate_limits.get("rpd")):
+            row.rpm_limit = rate_limits.get("rpm")
+            row.rpd_limit = rate_limits.get("rpd")
         row.family = str(item.get("family") or model_id)[:255]
         row.routing_suffix = str(item.get("routing_suffix") or "")[:80]
         row.input_cost_per_million = item.get("input_cost_per_million")
@@ -804,6 +812,36 @@ async def add_manual_model(
     row.discovered_at = utcnow()
     await db.commit()
     return row
+
+
+async def set_model_rate_limits(
+    db: AsyncSession,
+    provider_key: str,
+    updates: dict[str, tuple[int | None, int | None]],
+) -> int:
+    """Save provider-advertised model-level RPM/RPD rotation hints in bulk.
+
+    These are informational: they let credential rotation prefer accounts with
+    remaining budget for a model. AgentMesh never blocks a request based on them
+    — the provider's own 429 is always authoritative.
+    """
+
+    key = normalized_provider_key(provider_key)
+    rows = await list_models(db, key)
+    changed = 0
+    for row in rows:
+        if row.id not in updates:
+            continue
+        rpm, rpd = updates[row.id]
+        rpm = int(rpm) if rpm and int(rpm) > 0 else None
+        rpd = int(rpd) if rpd and int(rpd) > 0 else None
+        if row.rpm_limit != rpm or row.rpd_limit != rpd:
+            row.rpm_limit = rpm
+            row.rpd_limit = rpd
+            changed += 1
+    if changed:
+        await db.commit()
+    return changed
 
 
 async def set_model_variants(db: AsyncSession, model_id: str, variants: Any) -> bool:

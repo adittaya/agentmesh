@@ -674,6 +674,66 @@ def extract_variants(raw: dict[str, Any]) -> list[dict[str, Any]]:
 # ── Normalization ───────────────────────────────────────────────────────────
 
 
+_RATE_LIMIT_CONTAINERS = (
+    "rate_limits",
+    "rateLimits",
+    "rate_limit",
+    "rateLimit",
+    "limits",
+    "quota",
+    "quotas",
+)
+_RPM_KEYS = ("rpm", "RPM", "rpm_limit", "rpmLimit", "requests_per_minute", "requestsPerMinute")
+_RPD_KEYS = ("rpd", "RPD", "rpd_limit", "rpdLimit", "requests_per_day", "requestsPerDay")
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float):
+        return int(value) if value > 0 and value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip().replace(",", "")
+        if text.isdigit():
+            number = int(text)
+            return number if number > 0 else None
+    return None
+
+
+def extract_rate_limits(raw: dict[str, Any]) -> dict[str, int | None] | None:
+    """Read explicitly declared model-level RPM/RPD from a provider payload.
+
+    Only unambiguous numeric fields are extracted; tiered or ambiguous payloads
+    stay unknown rather than guessing a tier. These values are rotation hints,
+    never local rejections.
+    """
+
+    if not isinstance(raw, dict):
+        return None
+    rpm: int | None = None
+    rpd: int | None = None
+
+    def _read(mapping: dict[str, Any]) -> None:
+        nonlocal rpm, rpd
+        for key in _RPM_KEYS:
+            if key in mapping and rpm is None:
+                rpm = _positive_int(mapping[key])
+        for key in _RPD_KEYS:
+            if key in mapping and rpd is None:
+                rpd = _positive_int(mapping[key])
+
+    _read(raw)
+    for container in _RATE_LIMIT_CONTAINERS:
+        value = raw.get(container)
+        if isinstance(value, dict):
+            _read(value)
+        elif isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+            _read(value[0])
+    return {"rpm": rpm, "rpd": rpd} if (rpm is not None or rpd is not None) else None
+
+
 def normalize_discovered_model(
     provider_key: str, raw: dict[str, Any], *, adapter: str = "generic"
 ) -> dict[str, Any] | None:
@@ -722,6 +782,7 @@ def normalize_discovered_model(
         "metadata": raw,
         "context_window": _context_window(raw),
         "max_output_tokens": _output_limit(raw),
+        "rate_limits": extract_rate_limits(raw),
         "input_cost_per_million": input_cost,
         "output_cost_per_million": output_cost,
         "discovery_source": adapter,

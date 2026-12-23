@@ -165,7 +165,13 @@ async def _route_and_call(
         tried: set[str] = set()
         for _ in range(MAX_KEYS_PER_MODEL):
             try:
-                credential = await select_credential(db, model.provider_key, CREDENTIAL_ROTATION, exclude=tried)
+                credential = await select_credential(
+                    db,
+                    model.provider_key,
+                    CREDENTIAL_ROTATION,
+                    exclude=tried,
+                    model_id=model.id,
+                )
             except RoutingError:
                 break  # no more eligible keys for this provider
             tried.add(credential.id)

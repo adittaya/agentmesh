@@ -184,6 +184,12 @@ class AIModel(Base):
     parameters_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Provider-advertised model-level RPM/RPD (per account/key), captured from
+    # the provider's model catalog/API or entered from its console. These are
+    # rotation hints only: they prefer keys with remaining budget and never
+    # cause AgentMesh to reject a request on its own.
+    rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Family grouping for catalog/routing variants: the model id without any
     # provider suffix (e.g. "google/gemini-helium" for "...:batch"). Suffixed
     # siblings are provider-listed catalog/routing/serving variants.
@@ -252,6 +258,10 @@ class AICredentialModelQuota(Base):
     rpm_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     rpd_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Advisory rows track usage against provider-advertised model-level RPM/RPD
+    # hints. They never reject a request; only configured (advisory=False) rows
+    # enforce a local ceiling.
+    advisory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )

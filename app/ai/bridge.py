@@ -438,7 +438,18 @@ async def forward(
                 credential = pinned
             else:
                 try:
-                    credential = await select_credential(db, current_spec.key, rotation, exclude=tried)
+                    hint_model = await _quota_model(
+                        db,
+                        current_spec.key,
+                        _model_hint(suffix, body_for_quota, current_spec),
+                    )
+                    credential = await select_credential(
+                        db,
+                        current_spec.key,
+                        rotation,
+                        exclude=tried,
+                        model_id=hint_model.id if hint_model is not None else None,
+                    )
                 except RoutingError:  # no eligible key for this provider
                     no_credentials = True
                     break

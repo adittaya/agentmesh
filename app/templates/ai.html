@@ -530,7 +530,7 @@
 </section>
 
 <section class="card" aria-labelledby="ai-provider-detail-quota-title">
-  <div class="card-head"><div><h2 id="ai-provider-detail-quota-title">Account quota monitoring</h2><p class="hint">Live RPM/RPD usage per account and model. One account hitting its limit never affects the others.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-provider-detail-quota-title">Account quota monitoring</h2><p class="hint">Live RPM/RPD usage per account and model. Configured limits are enforced locally; rotation-hint rows are advisory and never reject a request.</p></div></div>
   <div class="card-body">
     {% set provider_quotas = quota_monitoring|selectattr('provider_key', 'equalto', provider.key)|list %}
     {% if provider_quotas %}
@@ -545,15 +545,45 @@
             <td data-label="Model"><span class="mono">{{ row.model_name }}</span></td>
             <td data-label="RPM usage"><span class="badge">{{ row.rpm_usage }}/{{ row.rpm_limit if row.rpm_limit else '∞' }}</span></td>
             <td data-label="RPD usage"><span class="badge">{{ row.rpd_usage }}/{{ row.rpd_limit if row.rpd_limit else '∞' }}</span></td>
-            <td data-label="Status"><span class="badge badge-{{ 'active' if row.status == 'available' else 'expired' }}">{{ row.status|replace('_', ' ') }}</span></td>
-            <td data-label="Actions"><a class="btn btn-sm" href="/ai/credentials/{{ row.credential_id }}">Manage</a></td>
+            <td data-label="Status"><span class="badge badge-{{ 'active' if row.status == 'available' else 'neutral' if row.status == 'rotation_hint' else 'expired' }}">{{ row.status|replace('_', ' ') }}</span></td>
+            <td data-label="Actions"><a class="btn btn-sm" href="/ai/credentials/{{ row.credential_id }}">{{ 'View' if row.advisory else 'Manage' }}</a></td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
     {% else %}
-    <div class="empty">{{ icon('sliders', 'icon') }}<strong>No quotas configured yet</strong><p>Open an account above and set per-model RPM/RPD limits to monitor them here.</p></div>
+    <div class="empty">{{ icon('sliders', 'icon') }}<strong>No quotas or hint usage yet</strong><p>Record model-level limits below, or open an account to set per-model ceilings.</p></div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-provider-detail-model-limits-title">
+  <div class="card-head"><div><h2 id="ai-provider-detail-model-limits-title">Model-level RPM / RPD (rotation hints)</h2><p class="hint">Copy the per-model RPM and RPD shown for each model in your {{ provider.name }} console (for example, Gemini Helium: 5 RPM / 20 RPD). These apply to every account/key of this provider for that model and let rotation prefer accounts with remaining budget. AgentMesh never blocks a request locally — the provider's own 429 stays authoritative.</p></div></div>
+  <div class="card-body">
+    {% set provider_models = models|selectattr('provider_key', 'equalto', provider.key)|list %}
+    {% if provider_models %}
+    <form method="post" action="/ai/providers/{{ provider.key }}/model-limits" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="table-wrap">
+        <table class="data-table">
+          <caption class="sr-only">Provider-advertised model-level RPM and RPD rotation hints</caption>
+          <thead><tr><th scope="col">Model</th><th scope="col">RPM (per account)</th><th scope="col">RPD (per account)</th></tr></thead>
+          <tbody>
+            {% for model in provider_models %}
+            <tr>
+              <td data-label="Model"><a href="/ai/models/{{ model.id }}"><strong>{{ model.name }}</strong></a><p class="hint mono">{{ model.model_id }}</p></td>
+              <td data-label="RPM"><input class="input input-sm" type="number" min="1" name="rpm_{{ model.id }}" value="{{ model.rate_limits.rpm if model.rate_limits and model.rate_limits.rpm else '' }}" placeholder="Not reported" aria-label="RPM hint for {{ model.name }}"></td>
+              <td data-label="RPD"><input class="input input-sm" type="number" min="1" name="rpd_{{ model.id }}" value="{{ model.rate_limits.rpd if model.rate_limits and model.rate_limits.rpd else '' }}" placeholder="Not reported" aria-label="RPD hint for {{ model.name }}"></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div><button type="submit" class="btn btn-primary">{{ icon('check') }} Save model limits</button></div>
+    </form>
+    {% else %}
+    <div class="empty">{{ icon('database', 'icon') }}<strong>No models yet</strong><p>Scan this provider first to pull its model catalog.</p></div>
     {% endif %}
   </div>
 </section>
@@ -907,8 +937,8 @@
         <div class="field"><label for="ai-pd-rotation">Auto-selection</label><select class="input" id="ai-pd-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == profile.credential_rotation %}selected{% endif %}>{{ rotation }}</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-pd-baseurl">API base URL override</label><input class="input" id="ai-pd-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank uses the provider's URL"></div>
         <div class="field"><label for="ai-pd-priority">Routing priority</label><input class="input" id="ai-pd-priority" name="priority" type="number" value="{{ profile.priority }}"></div>
-        <div class="field"><label for="ai-pd-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="∞"><span class="hint">{% if profile.credential_id %}For the selected API credential and model; blank = unlimited.{% else %}Pin an API credential above to set limits for its quota pair, or set them on the account page.{% endif %}</span></div>
-        <div class="field"><label for="ai-pd-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="∞"><span class="hint">Maximum requests per UTC day; blank = unlimited.</span></div>
+        <div class="field"><label for="ai-pd-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpm if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpm else '∞' }}"><span class="hint">{% if profile.credential_id %}For the selected API credential and model; blank = unlimited.{% else %}Pin an API credential above to set limits for its quota pair, or set them on the account page.{% endif %}</span></div>
+        <div class="field"><label for="ai-pd-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpd if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpd else '∞' }}"><span class="hint">Maximum requests per UTC day; blank = unlimited.</span></div>
         <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if profile.enabled %}checked{% endif %}> Profile enabled</label></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('check') }} Save profile</button>
@@ -996,16 +1026,20 @@
 {% endif %}
 
 <section class="card" aria-labelledby="ai-profile-manage-title">
-  <div class="card-head"><div><h2 id="ai-profile-manage-title">Duplicate or remove</h2><p class="hint">Duplicate keeps every setting but never copies secrets — the copy references a key you choose.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-manage-title">Duplicate or remove</h2><p class="hint">Copy a profile for another model with the same API key — change the model, its working base URL and optional RPM/RPD in one step. Secrets are never copied or re-entered.</p></div></div>
   <div class="card-body stack">
     <form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
         <div class="field"><label for="ai-pd-dup-name">Duplicate as</label><input class="input" id="ai-pd-dup-name" name="new_name" value="{{ profile.name }} (copy)" data-ai-dup-name><span class="hint" data-ai-dup-slug-preview>Profile id is generated from this name.</span></div>
         <div class="field"><label for="ai-pd-dup-slug">Profile id <span class="hint">(optional)</span></label><input class="input" id="ai-pd-dup-slug" name="new_slug" maxlength="80" placeholder="auto-generated" data-ai-dup-slug><span class="hint">The original name is taken, so a number is added unless you set your own here.</span></div>
-        <div class="field"><label for="ai-pd-dup-cred">Credential for the copy</label><select class="input" id="ai-pd-dup-cred" name="credential_id"><option value="">Same as this profile</option>{% for cred in credentials if cred.provider_key == profile.provider_key %}<option value="{{ cred.id }}">{{ cred.label }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-pd-dup-model">Model for the copy</label><select class="input" id="ai-pd-dup-model" name="model_id" data-ai-dup-model>{% for model in models if model.provider_key == profile.provider_key %}<option value="{{ model.id }}" {% if model.id == profile.model_id %}selected{% endif %} data-rpm="{{ model.rate_limits.rpm if model.rate_limits and model.rate_limits.rpm else '' }}" data-rpd="{{ model.rate_limits.rpd if model.rate_limits and model.rate_limits.rpd else '' }}">{{ model.model_id }} · {{ model.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-pd-dup-cred">Credential for the copy</label><select class="input" id="ai-pd-dup-cred" name="credential_id"><option value="">Same as this profile ({{ profile.credential.label if profile.credential else 'automatic' }})</option>{% for cred in credentials if cred.provider_key == profile.provider_key %}<option value="{{ cred.id }}">{{ cred.label }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-pd-dup-baseurl">API base URL override for this model <span class="hint">(optional)</span></label><input class="input" id="ai-pd-dup-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank keeps this profile's base URL"><span class="hint">Set the base URL that works for the chosen model; no need to re-add the API key.</span></div>
+        <div class="field"><label for="ai-pd-dup-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-dup-rpm" name="rpm_limit" type="number" min="1" data-ai-dup-rpm placeholder="∞"><span class="hint" data-ai-dup-hint>Per-(credential, model) ceiling; blank = unlimited.</span></div>
+        <div class="field"><label for="ai-pd-dup-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-dup-rpd" name="rpd_limit" type="number" min="1" data-ai-dup-rpd placeholder="∞"><span class="hint">Maximum requests per UTC day; blank = unlimited.</span></div>
       </div>
-      <p class="hint">{{ icon('info') }} Secrets are never copied — the duplicate references an existing credential you pick here, then you change its model or variant.</p>
+      <p class="hint">{{ icon('info') }} Secrets are never copied — the duplicate references an existing credential you pick here, with the model, base URL and limits you choose.</p>
       <button type="submit" class="btn btn-sm">{{ icon('package') }} Duplicate profile</button>
     </form>
     <form method="post" action="/ai/profiles/{{ profile.id }}/delete" class="ai-inline-form" data-confirm="Delete this profile and detach it from any endpoints?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-danger btn-sm">{{ icon('trash') }} Delete profile</button></form>
