@@ -99,7 +99,12 @@ def _static_version() -> str:
     """
 
     digest = hashlib.sha256()
-    for relative in ("app/static/css/app.css", "app/static/js/app.js"):
+    for relative in (
+        "app/static/css/app.css",
+        "app/static/js/app.js",
+        "app/static/js/ai.js",
+        "app/static/js/ai_wizard.js",
+    ):
         path = BASE_DIR / relative
         try:
             digest.update(path.read_bytes())
