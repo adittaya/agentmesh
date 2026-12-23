@@ -1198,16 +1198,47 @@
 </section>
 {% endif %}
 
-{# ── Settings ──────────────────────────────────────────────────────────── #}
+{# ── Settings (grouped hub) ────────────────────────────────────────────── #}
 {% if section == 'settings' %}
-<section class="card" aria-labelledby="ai-settings-title"><div class="card-head"><div><h2 id="ai-settings-title">AI settings</h2><p class="hint">Provider endpoints are configured per provider; routing and retry behaviour is configured per MCP instance.</p></div><span class="tier-label">{{ icon('shield') }} Project-scoped</span></div>
+<section class="card" aria-labelledby="ai-settings-title">
+  <div class="card-head"><div><h2 id="ai-settings-title">Settings hub</h2><p class="hint">AI configuration is grouped by concern — each card opens the section where those settings actually live. Everything here is project-scoped.</p></div><span class="tier-label">{{ icon('shield') }} Project-scoped</span></div>
   <div class="card-body stack">
-    <div class="info-state">{{ icon('info') }} All data on this page belongs to the currently selected project. Switching projects in the top bar switches credentials, models, mappings and logs with it.</div>
+    <div class="info-state">{{ icon('info') }} All data behind these settings belongs to the currently selected project. Switching projects in the top bar switches credentials, models, mappings and logs with it.</div>
     <div class="grid-2">
-      <div class="item-card"><div class="item-card-head"><h3>Endpoint convention</h3>{{ icon('link') }}</div><p class="hint">Provider instance: <code>{{ mcp_base }}/AI/&lt;id&gt;/MCP</code></p><p class="hint">Universal instance: same route, with multiple providers and logical aliases.</p><p class="hint">No AgentMesh bearer token is required; enabled models define the tool list.</p></div>
-      <div class="item-card"><div class="item-card-head"><h3>Security defaults</h3>{{ icon('shield') }}</div><ul class="ai-steps"><li>Keys are Fernet-encrypted and never rendered after storage.</li><li>Provider instances cannot route to a different provider.</li><li>Unsupported capabilities are rejected, never silently emulated.</li><li>Website management requires session auth and CSRF; the admin API requires an admin-scoped token.</li></ul></div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>Routing &amp; retry</h3>{{ icon('branch') }}</div>
+        <p class="hint">Your platform gateway base URL, available models and failover behaviour. Per-endpoint retry and failover policies are set on each MCP endpoint.</p>
+        <div class="action-row"><a class="btn btn-sm" href="/ai/gateway">{{ icon('arrow-right') }} Gateway &amp; routing</a><a class="btn btn-sm" href="/ai/integrations">{{ icon('server') }} Endpoint policies</a></div>
+      </div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>Provider connections</h3>{{ icon('key') }}</div>
+        <p class="hint">{{ providers|length }} provider{{ '' if providers|length == 1 else 's' }} · {{ credentials|length }} account{{ '' if credentials|length == 1 else 's' }} connected. Base URLs, protocol adapters, auth headers and scanning are configured per provider — built-in and custom alike.</p>
+        <div class="action-row"><a class="btn btn-sm" href="/ai/providers">{{ icon('arrow-right') }} Providers &amp; accounts</a><a class="btn btn-sm" href="/ai/credentials">{{ icon('activity') }} Account health</a></div>
+      </div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>Security &amp; credentials</h3>{{ icon('shield') }}</div>
+        <ul class="ai-steps">
+          <li>Provider keys are Fernet-encrypted at rest and never rendered after storage.</li>
+          <li>Gateway access uses platform API keys — create and revoke them under Access keys.</li>
+          <li>Provider MCP endpoints cannot route to a different provider.</li>
+          <li>Unsupported capabilities are rejected, never silently emulated.</li>
+          <li>Website management requires session auth and CSRF; the admin API requires an admin-scoped token.</li>
+        </ul>
+        <div class="action-row"><a class="btn btn-sm" href="/keys">{{ icon('key') }} Platform API keys</a></div>
+      </div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>Usage tracking &amp; limits</h3>{{ icon('activity') }}</div>
+        <p class="hint">{{ quota_monitoring|length }} quota rule{{ '' if quota_monitoring|length == 1 else 's' }} active. RPM/RPD limits belong to each (account, model) pair — set them on the account page. Requests, latency and errors are tracked in Analytics.</p>
+        <div class="action-row"><a class="btn btn-sm" href="/ai/credentials">{{ icon('arrow-right') }} Per-account limits</a><a class="btn btn-sm" href="/ai/analytics">{{ icon('activity') }} Analytics</a></div>
+      </div>
+      <div class="item-card">
+        <div class="item-card-head"><h3>Endpoint convention</h3>{{ icon('link') }}</div>
+        <p class="hint">Provider endpoint: <code>{{ mcp_base }}/AI/&lt;id&gt;/MCP</code></p>
+        <p class="hint">Universal endpoint: same route, with multiple providers and logical aliases.</p>
+        <p class="hint">No AgentMesh bearer token is required; enabled models define the tool list.</p>
+        <p class="hint">OpenAI-compatible gateway: <code>{{ mcp_base }}/v1</code> with a platform API key.</p>
+      </div>
     </div>
-    <a class="btn" href="/ai/instances">{{ icon('arrow-right') }} Review instance routing settings</a>
   </div>
 </section>
 {% endif %}
