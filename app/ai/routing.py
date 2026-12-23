@@ -628,7 +628,7 @@ async def execute(
       deadline;
     * key-scoped limits (RPM/TPM/daily/monthly/credits) pause that key and rotate
       to another eligible key of the same provider;
-    * account/project-wide limits stop rotation because another key would hit the
+    * account/org-wide limits stop rotation because another key would hit the
       same wall;
     * invalid keys are flagged for an administrator and never auto-healed;
     * permanent errors (4xx) fail immediately without consuming retries.

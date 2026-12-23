@@ -292,7 +292,8 @@ a result instead of an error. The pieces are separate modules but integrated:
 - **Quota tracking (`app/ai/quota.py`)** classifies each failure into an explicit
   category — RPM, TPM, daily, monthly, credits, account-wide, invalid, overload,
   server, timeout, network or permanent — decides whether the limit is
-  key-scoped or account/project-wide, and computes the pause.
+  key-scoped or account/org-wide, and computes the pause. Provider-project
+  quotas are key-scoped because each API credential belongs to its own project.
 - **Key rotation (`select_credential` / `apply_quota_state`)** picks eligible
   keys by least-recent use or health, skips disabled, invalid and cooling-down
   keys, and prefers accounts with remaining provider-advertised RPM/RPD budget

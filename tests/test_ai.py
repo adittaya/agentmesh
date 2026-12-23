@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.ai import catalog, limits, quota, scanner
-from app.ai.adapters import ProviderCallError, ProviderResponse
+from app.ai.adapters import ProviderCallError, ProviderResponse, _response_error
 from app.ai.capabilities import CAPABILITIES, classify_capabilities
 from app.ai.discovery import (
     DiscoveryError,
@@ -1256,6 +1256,72 @@ def test_quota_classification_covers_every_category() -> None:
     # Account-wide limit: rotating keys would hit the same wall.
     account = classify_error(ProviderCallError("organization rate limit exceeded", code="rate_limited", status_code=429, retryable=True))
     assert (account.category, account.scope, account.rotate) == (quota.ACCOUNT, "account", False)
+
+    # Gemini quota metrics carry both an underscored RPM/RPD metric and a
+    # Google project path. A project-specific limit belongs to that credential,
+    # so an independent project's API key must still be tried.
+    gemini_daily = classify_error(
+        ProviderCallError(
+            "Quota exceeded for metric: generativelanguage.googleapis.com/"
+            "generate_content_requests_per_day for projects/123456",
+            code="rate_limited",
+            status_code=429,
+            retryable=True,
+        )
+    )
+    assert (gemini_daily.category, gemini_daily.scope, gemini_daily.rotate) == (
+        quota.DAILY,
+        "key",
+        True,
+    )
+    assert gemini_daily.pause is not None
+    assert gemini_daily.pause.total_seconds() >= 23 * 60 * 60
+
+    gemini_rpm = classify_error(
+        ProviderCallError(
+            "Quota exceeded for metric: generativelanguage.googleapis.com/"
+            "generate_content_requests_per_minute for projects/123456",
+            code="rate_limited",
+            status_code=429,
+            retryable=True,
+        )
+    )
+    assert (gemini_rpm.category, gemini_rpm.scope, gemini_rpm.rotate) == (
+        quota.RPM,
+        "key",
+        True,
+    )
+    assert gemini_rpm.pause is not None
+    assert gemini_rpm.pause.total_seconds() >= 60
+
+    # Gemini also reports quota dimensions as camel-case metadata details.
+    from httpx import Response
+
+    provider_error = _response_error(
+        Response(
+            429,
+            json={
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded for project",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [
+                        {
+                            "metadata": {
+                                "quota_limit": "GenerateRequestsPerDayPerProjectPerModel"
+                            }
+                        }
+                    ],
+                }
+            },
+        )
+    )
+    gemini_metadata_daily = classify_error(provider_error)
+    assert (gemini_metadata_daily.category, gemini_metadata_daily.scope, gemini_metadata_daily.rotate) == (
+        quota.DAILY,
+        "key",
+        True,
+    )
 
     # Invalid key: never auto-heals, but another key may still work.
     invalid = classify_error(ProviderCallError("invalid api key", code="invalid_credential", status_code=401, retryable=False))

@@ -62,5 +62,7 @@ cloudflare/.dev.vars
 # Local shell env (secrets)
 .env.local.sh
 env.local.sh
+.render-credentials.local.json
+render-credentials.local.json
 .env.*.local
 .env.*.local.sh

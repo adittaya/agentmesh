@@ -98,6 +98,19 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
             error = payload.get("error")
             if isinstance(error, dict):
                 detail = str(error.get("message") or "")
+                # Gemini attaches the actual quota dimension (for example
+                # ``GenerateRequestsPerDayPerProjectPerModel``) in details,
+                # not necessarily in the human-readable message. Preserve a
+                # compact representation so routing can distinguish RPM from
+                # RPD and rotate project-bound API keys correctly.
+                structured = {
+                    key: error[key]
+                    for key in ("status", "code", "details")
+                    if error.get(key) is not None
+                }
+                if structured:
+                    extra = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
+                    detail = f"{detail} {extra}".strip()
             elif isinstance(error, str):
                 detail = error
             detail = detail or str(payload.get("message") or "")

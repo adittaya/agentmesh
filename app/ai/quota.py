@@ -3,7 +3,7 @@
 This is the *quota tracking* module of the resilience system. It turns one
 normalized :class:`~app.ai.adapters.ProviderCallError` into an explicit category,
 decides whether the limit belongs to the individual key or to the whole
-account/project, and computes how long the offending key should be paused. It
+account or organization, and computes how long the offending key should be paused. It
 never touches the database; ``routing.py`` applies the decision and owns the
 *key rotation* and *retry* behavior around it.
 
@@ -35,7 +35,7 @@ TPM = "tpm"  # tokens-per-minute throttle on this key
 DAILY = "daily"  # daily request/token allowance reached
 MONTHLY = "monthly"  # monthly usage allowance reached
 CREDITS = "credits"  # insufficient credits / billing / spend cap
-ACCOUNT = "account"  # account/project/org-wide limit: rotating keys won't help
+ACCOUNT = "account"  # account/org-wide limit: rotating keys won't help
 INVALID = "invalid"  # bad or unauthorized key: needs an administrator
 OVERLOAD = "overload"  # temporary provider overload (503 / 529)
 SERVER = "server"  # generic 5xx provider error
@@ -71,7 +71,9 @@ _DAILY_RE = re.compile(
     re.I,
 )
 _ACCOUNT_RE = re.compile(
-    r"organization|\borg\b|\bproject\b|\baccount\b|workspace|team|owner|company", re.I
+    r"organization|\borg\b|\baccount\b|workspace|team|owner|company|"
+    r"project[- ]wide|all projects|across projects|shared project quota",
+    re.I,
 )
 _TPM_RE = re.compile(r"\btoken|\btpm\b|tokens per minute|rate limit.*token", re.I)
 _OVERLOAD_RE = re.compile(r"overload|overloaded|capacity|busy|try again later|high demand|traffic", re.I)
@@ -120,7 +122,14 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
     """Map a provider failure onto a category, scope, rotation and cooldown."""
 
     status = error.status_code
-    message = (error.message or "").strip()
+    # Google/Gemini reports quota metric names such as
+    # ``generate_content_requests_per_day`` and embeds the consumer project
+    # path in the same message. Normalize separators so RPM/RPD is detected,
+    # while a project path alone does not incorrectly make a per-key project
+    # quota account-wide. Each configured API credential may belong to a
+    # different provider project and is independently rotatable.
+    raw_message = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", (error.message or "").strip())
+    message = re.sub(r"[_./-]+", " ", raw_message)
     now = _now()
 
     # Authentication / authorization: the key itself is the problem.
@@ -173,7 +182,7 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             category, reset = RPM, None
             pause = _pause_from_retry_after(error, floor=60.0, ceiling=86400.0)
         if account_wide:
-            # Rotating keys cannot get around an account/project limit.
+            # Rotating keys cannot get around a provider account/org limit.
             return QuotaDecision(
                 category=ACCOUNT,
                 scope="account",
