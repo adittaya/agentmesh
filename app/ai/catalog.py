@@ -1484,6 +1484,9 @@ async def delete_profile(db: AsyncSession, profile_id: str) -> bool:
     if record is None:
         return False
     await db.execute(delete(MCPInstanceProfile).where(MCPInstanceProfile.profile_id == record.id))
+    from app.ai.profile_tokens import delete_profile_tokens
+
+    await delete_profile_tokens(db, record.id)
     await db.delete(record)
     await db.commit()
     return True

@@ -153,10 +153,11 @@ async def authenticate_api_request(
 ) -> dict[str, object]:
     """Resolve API authentication principal.
 
-    Accepts the static ``CONTROL_API_TOKEN`` or a generated, non-revoked key
-    stored in the database. Keys can expire; the static token never does. If
-    ``CONTROL_API_TOKEN`` is blank, authentication is intentionally disabled
-    for local development.
+    Accepts the static ``CONTROL_API_TOKEN``, a generated control-plane API
+    key, or a profile-scoped bearer token stored in the database. Control-plane
+    keys can expire; the static token never does. Profile tokens grant only
+    ``ai_gateway`` access bound to one profile. If ``CONTROL_API_TOKEN`` is
+    blank, authentication is intentionally disabled for local development.
     Returns a principal dict for downstream permission checks.
     """
 
@@ -183,6 +184,27 @@ async def authenticate_api_request(
                 "scopes": normalize_scopes(getattr(record, "scopes", ALL_SCOPES)),
                 "key_id": record.id,
                 "key_name": record.name,
+            }
+            request.state.auth = principal
+            return principal
+
+        # Profile bearer tokens are least-privilege: only the AI gateway (and
+        # the same provider's transparent bridge) and only the bound profile.
+        from app.ai.profile_tokens import find_valid_profile_token
+
+        profile_token = await find_valid_profile_token(db, supplied)
+        if profile_token is not None:
+            if profile_token.last_used_at is None or (
+                utcnow() - as_utc(profile_token.last_used_at)
+            ).total_seconds() > 300:
+                profile_token.last_used_at = utcnow()
+                await db.commit()
+            principal = {
+                "kind": "profile_token",
+                "scopes": ["ai_gateway"],
+                "key_id": profile_token.id,
+                "key_name": profile_token.name,
+                "profile_id": profile_token.profile_id,
             }
             request.state.auth = principal
             return principal

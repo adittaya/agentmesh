@@ -221,8 +221,49 @@ def _chat_completion_response(requested_model: str, response: Any, served: AIMod
     }
 
 
+async def _profile_token_model(
+    db: AsyncSession, principal: dict[str, object]
+) -> AIModel | None:
+    """Resolve the single model a profile-scoped bearer token may serve.
+
+    Returns ``None`` for ordinary platform API keys and the static token, which
+    retain full gateway access. For a profile token, an unconfigured, disabled
+    or deleted profile invalidates the token rather than widening its scope.
+    """
+
+    profile_id = principal.get("profile_id")
+    if not profile_id:
+        return None
+    profile = await catalog.get_profile(db, str(profile_id))
+    if (
+        profile is None
+        or not profile.enabled
+        or not profile.model_id
+        or not profile.provider_key
+    ):
+        raise GatewayError(
+            403,
+            "This bearer token is no longer valid for its model profile.",
+            "invalid_request_error",
+            "profile_unavailable",
+        )
+    model = await catalog.get_model(db, profile.model_id)
+    if model is None or not model.enabled or model.provider_key != profile.provider_key:
+        raise GatewayError(
+            403,
+            "The model for this profile is unavailable.",
+            "invalid_request_error",
+            "model_unavailable",
+        )
+    return model
+
+
 @router.post("/chat/completions")
-async def gateway_chat_completions(request: Request, db: DbDep) -> JSONResponse:
+async def gateway_chat_completions(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
     """OpenAI-compatible chat completions, routed through the quota engine."""
     try:
         body = await request.json()
@@ -241,7 +282,28 @@ async def gateway_chat_completions(request: Request, db: DbDep) -> JSONResponse:
         )
     requested_model = str(body.get("model") or "")
     try:
-        candidates = await _resolve_models(db, requested_model)
+        scoped_model = await _profile_token_model(db, principal)
+        if scoped_model is not None:
+            aliases = {
+                value
+                for value in (
+                    scoped_model.provider_model_id,
+                    (scoped_model.display_name or "").strip(),
+                )
+                if value
+            }
+            if requested_model and requested_model not in aliases:
+                raise GatewayError(
+                    403,
+                    "This bearer token is scoped to one model profile and cannot use other models.",
+                    "invalid_request_error",
+                    "model_not_allowed",
+                )
+            candidates = [scoped_model]
+            response_model = requested_model or scoped_model.provider_model_id
+        else:
+            candidates = await _resolve_models(db, requested_model)
+            response_model = requested_model
         payload = _build_payload(body)
         response, served = await _route_and_call(db, candidates, payload)
     except GatewayError as exc:
@@ -249,13 +311,24 @@ async def gateway_chat_completions(request: Request, db: DbDep) -> JSONResponse:
     except Exception as exc:  # pragma: no cover - defensive boundary
         logger.exception("AI gateway error")
         return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
-    return JSONResponse(status_code=200, content=_chat_completion_response(requested_model, response, served))
+    return JSONResponse(status_code=200, content=_chat_completion_response(response_model, response, served))
 
 
 @router.get("/models")
-async def gateway_models(db: DbDep) -> JSONResponse:
-    """OpenAI-compatible model list: every enabled catalog model."""
-    records = await catalog.list_models(db, include_disabled=False)
+async def gateway_models(
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """OpenAI-compatible model list: every enabled catalog model, or the profile's model."""
+    try:
+        scoped_model = await _profile_token_model(db, principal)
+    except GatewayError as exc:
+        return _error_response(exc)
+    records = (
+        [scoped_model]
+        if scoped_model is not None
+        else await catalog.list_models(db, include_disabled=False)
+    )
     data = [
         {
             "id": row.provider_model_id,

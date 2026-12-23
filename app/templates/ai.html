@@ -916,6 +916,54 @@
   </div>
 </section>
 
+<section class="card" aria-labelledby="ai-profile-tokens-title">
+  <div class="card-head"><div><h2 id="ai-profile-tokens-title">Profile bearer tokens</h2><p class="hint">Generate a client token locked to this profile's model and provider. Use it as <code>Authorization: Bearer &lt;token&gt;</code> on <code>/v1/chat/completions</code>.</p></div></div>
+  <div class="card-body stack">
+    {% if new_profile_token %}
+    <div class="info-state">
+      <strong>Token created: {{ new_profile_token.name }}</strong> — copy it now; it won't be shown again.
+      <div class="field mt-2">
+        <span class="field-label">Bearer token</span>
+        <div class="copy-field"><code>{{ new_profile_token.raw }}</code><button type="button" class="btn btn-sm" data-copy="{{ new_profile_token.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button></div>
+      </div>
+      <p class="hint mt-2">Example: <code>curl {{ mcp_base }}/v1/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "Content-Type: application/json" -d '{"model": "{{ profile_model.model_id if profile_model else '' }}", "messages": [{"role": "user", "content": "Hello"}]}'</code></p>
+    </div>
+    {% endif %}
+    <form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="stack ai-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid two">
+        <div class="field"><label for="ai-pd-token-name">Token name <span class="hint">(optional)</span></label><input class="input" id="ai-pd-token-name" name="name" maxlength="120" placeholder="my-app"></div>
+        <div class="field"><label>&nbsp;</label><button type="submit" class="btn btn-primary">{{ icon('key') }} Generate bearer token</button></div>
+      </div>
+      <p class="hint">Only <code>ai_gateway</code> access for <span class="mono">{{ profile.provider_key }} · {{ profile_model.model_id if profile_model else profile.model_id }}</span>. The token is stored as a hash and deleted immediately when you remove it or delete this profile.</p>
+    </form>
+    {% if profile_tokens %}
+    <div class="list">
+      {% for row in profile_tokens %}
+      <article class="list-item">
+        <div class="list-main">
+          <span class="status-dot status-active"></span>
+          <div>
+            <strong>{{ row.record.name }}</strong>
+            <code>{{ row.record.prefix }}…</code>
+            <div class="list-meta"><span>created {{ row.created }}</span>{% if row.last_used %}<span>used {{ row.last_used }}</span>{% endif %}</div>
+          </div>
+        </div>
+        <div class="list-actions">
+          <form method="post" action="/ai/profiles/{{ profile.id }}/tokens/{{ row.record.id }}/delete" data-confirm="Delete {{ row.record.name }}? Any client using it will stop working immediately.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-danger btn-sm">{{ icon('trash', 'icon icon-sm') }} Delete</button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="hint">No bearer tokens yet for this profile.</p>
+    {% endif %}
+  </div>
+</section>
+
 <section class="card" aria-labelledby="ai-profile-keys-title">
   <div class="card-head"><div><h2 id="ai-profile-keys-title">Add an API key</h2><p class="hint">Give this profile another key for {{ profile.provider_key }} — name it and add. Keys rotate and fail over automatically; no new provider connection needed.</p></div></div>
   <div class="card-body">

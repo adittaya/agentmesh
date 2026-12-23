@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import bridge
+from app.ai import bridge, catalog
 from app.database import get_db
 from app.security import require_api_scope
 
@@ -77,8 +77,37 @@ def _raw_suffix(request: Request) -> bytes:
 # from OpenAPI also avoids duplicate operation IDs across HTTP methods.
 @router.api_route("/{provider_key}", methods=BRIDGE_METHODS, include_in_schema=False)
 @router.api_route("/{provider_key}/{path:path}", methods=BRIDGE_METHODS, include_in_schema=False)
-async def bridge_forward(request: Request, provider_key: str, db: DbDep) -> object:
+async def bridge_forward(
+    request: Request,
+    provider_key: str,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> object:
     """Forward an arbitrary request verbatim to a configured provider."""
+
+    profile_id = principal.get("profile_id")
+    if profile_id:
+        profile = await catalog.get_profile(db, str(profile_id))
+        expected = (
+            profile.provider_key
+            if profile is not None and profile.enabled and profile.model_id
+            else None
+        )
+        if (
+            not expected
+            or catalog.normalized_provider_key(expected)
+            != catalog.normalized_provider_key(provider_key)
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "message": "This bearer token is scoped to a different provider.",
+                        "type": "bridge_error",
+                        "code": "provider_not_allowed",
+                    }
+                },
+            )
 
     suffix = _raw_suffix(request)
     # Preserve original header names (including provider-specific casing).

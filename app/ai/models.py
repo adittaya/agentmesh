@@ -445,6 +445,41 @@ class AIModelProfile(Base):
     )
 
 
+class AIProfileToken(Base):
+    """A platform bearer token bound to exactly one model profile.
+
+    Clients use this token with ``Authorization: Bearer <token>`` on the
+    OpenAI-compatible ``/v1`` gateway (and ``/v1/bridge/{profile provider}``).
+    Unlike a general control-plane API key, it grants only ``ai_gateway`` access
+    restricted to its profile's provider and model. Only the SHA-256 hash is
+    stored, so the plaintext is shown once at creation and can never be
+    recovered; deleting the row immediately invalidates the token.
+    """
+
+    __tablename__ = "ai_profile_tokens"
+    __table_args__ = (
+        Index("ix_ai_profile_token_profile", "project_id", "profile_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    profile_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("ai_model_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    prefix: Mapped[str] = mapped_column(String(24), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class MCPInstanceProfile(Base):
     """Links an MCP endpoint to a model profile it exposes.
 

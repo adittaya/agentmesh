@@ -37,6 +37,7 @@ from app.ai.models import (  # noqa: E402
     AIErrorLog,
     AIModel,
     AIModelProfile,
+    AIProfileToken,
     AIProviderConfig,
     AIProviderCredential,
     AIUsageRecord,
@@ -160,6 +161,7 @@ async def _truncate() -> None:
         await db.execute(delete(MCPInstanceModel))
         await db.execute(delete(UniversalAlias))
         await db.execute(delete(MCPInstance))
+        await db.execute(delete(AIProfileToken))
         await db.execute(delete(AIModelProfile))
         await db.execute(delete(AIModel))
         await db.execute(delete(AIProviderCredential))

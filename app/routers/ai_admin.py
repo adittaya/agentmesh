@@ -15,7 +15,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog, limits, scanner
+from app.ai import catalog, limits, profile_tokens, scanner
 from app.ai.capabilities import (
     CAPABILITIES,
     CAPABILITY_CATEGORIES,
@@ -167,9 +167,13 @@ async def _page(
     ]
 
     profile_quota = None
+    profile_token_rows: list[dict[str, Any]] = []
     if section == "profile-detail":
         profile_id = str(extra.get("profile_id") or "")
         selected_profile = next((item for item in profiles if item["id"] == profile_id), None)
+        profile_token_rows = profile_tokens.token_rows(
+            await profile_tokens.list_profile_tokens(db, profile_id)
+        )
         if selected_profile and selected_profile.get("credential_id") and selected_profile.get("model_id"):
             for q in quota_rows:
                 if (
@@ -201,6 +205,8 @@ async def _page(
         profiles=profiles,
         quota_monitoring=quota_monitoring,
         profile_quota=profile_quota,
+        profile_tokens=profile_token_rows,
+        new_profile_token=request.session.pop("_ai_profile_token_created", None),
         capability_sections=capability_sections([]),
         capability_labels=CAPABILITIES,
         capability_categories=CAPABILITY_CATEGORIES,
@@ -1136,6 +1142,50 @@ async def ai_delete_profile(
         "success" if removed else "error",
     )
     return _redirect(request, "/ai/profiles")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/tokens")
+async def ai_create_profile_token(
+    request: Request,
+    profile_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+    name: Annotated[str, Form()] = "",
+):
+    _guard(request, csrf_token)
+    profile = await catalog.get_profile(db, profile_id)
+    if (
+        profile is None
+        or not profile.enabled
+        or not profile.model_id
+        or not profile.provider_key
+    ):
+        flash(request, "Configure and enable a model before creating a bearer token.", "error")
+        return _redirect(request, f"/ai/profiles/detail/{profile_id}")
+    record, raw = await profile_tokens.create_profile_token(db, profile.id, name=name)
+    # Shown exactly once on the detail page after the redirect; never stored in
+    # plaintext anywhere else.
+    request.session["_ai_profile_token_created"] = {"name": record.name, "raw": raw}
+    flash(request, "Bearer token created. Copy it now — it won't be shown again.")
+    return _redirect(request, f"/ai/profiles/detail/{profile.id}")
+
+
+@dashboard_router.post("/ai/profiles/{profile_id}/tokens/{token_id}/delete")
+async def ai_delete_profile_token(
+    request: Request,
+    profile_id: str,
+    token_id: str,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    _guard(request, csrf_token)
+    removed = await profile_tokens.delete_profile_token(db, profile_id, token_id)
+    flash(
+        request,
+        "Bearer token deleted." if removed else "Bearer token not found.",
+        "success" if removed else "error",
+    )
+    return _redirect(request, f"/ai/profiles/detail/{profile_id}")
 
 
 @dashboard_router.post("/ai/profiles/{profile_id}/duplicate")
