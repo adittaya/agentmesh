@@ -227,8 +227,9 @@ def test_ai_pages_require_auth_and_all_sections_render(client: TestClient) -> No
         assert response.status_code == 200, f"{path}: {response.text[:300]}"
         assert 'class="ai-tabs"' in response.text
         assert "AI Infrastructure" in response.text
-    assert "No MCP instances yet" in client.get("/ai").text
+    assert "No MCP endpoints yet" in client.get("/ai").text
     assert "Catalog is empty" in client.get("/ai/catalog").text
+    # /ai/errors now redirects to the Analytics section, which hosts the logs.
     assert "No errors recorded" in client.get("/ai/errors").text
 
 

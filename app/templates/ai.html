@@ -35,23 +35,64 @@
   {% endfor %}
 </nav>
 
-{# ── AI Overview ───────────────────────────────────────────────────────── #}
+{# ── AI Overview (operational dashboard) ───────────────────────────────── #}
 {% if section == 'overview' %}
+{% set discovered_count = models|selectattr('source', 'equalto', 'discovered')|list|length %}
+{% set enabled_models = models|selectattr('enabled')|list|length %}
+{% set active_profiles = profiles|selectattr('enabled')|list|length %}
 {% set has_key = credentials|length > 0 %}
-{% set has_scanned = models|selectattr('source', 'equalto', 'discovered')|list|length > 0 %}
-{% set has_enabled_model = models|selectattr('enabled')|list|length > 0 %}
+{% set has_scanned = discovered_count > 0 %}
+{% set has_enabled_model = enabled_models > 0 %}
 {% set has_instance = instances|length > 0 %}
 {% set has_live = instances|selectattr('enabled')|list|length > 0 %}
 {% set flow_done = ([has_key, has_scanned, has_enabled_model, has_instance, has_live]|select) | list | length %}
 <section class="card" aria-labelledby="ai-overview-title">
-  <div class="card-head"><div><h2 id="ai-overview-title">Infrastructure at a glance</h2><p class="hint">Everything below is read from this project's database.</p></div><span class="tier-label">Live</span></div>
+  <div class="card-head"><div><h2 id="ai-overview-title">Operational overview</h2><p class="hint">Live counts read from this project's database — nothing simulated.</p></div><span class="tier-label">Live</span></div>
   <div class="card-body">
     <div class="metric-grid">
+      <div class="metric-card"><span class="metric-label">Providers</span><strong class="metric-value">{{ providers|length }}</strong><span class="hint">{{ discovered_count }} models scanned</span></div>
+      <div class="metric-card"><span class="metric-label">Accounts / keys</span><strong class="metric-value">{{ credentials|length }}</strong><span class="hint">{{ key_health.active }} active</span></div>
+      <div class="metric-card"><span class="metric-label">Models</span><strong class="metric-value">{{ models|length }}</strong><span class="hint">{{ enabled_models }} enabled</span></div>
+      <div class="metric-card"><span class="metric-label">Active profiles</span><strong class="metric-value">{{ active_profiles }}</strong><span class="hint">of {{ profiles|length }} profiles</span></div>
       <div class="metric-card"><span class="metric-label">Requests</span><strong class="metric-value">{{ summary.total }}</strong><span class="hint">{{ summary.success }} succeeded · {{ summary.failed }} failed</span></div>
-      <div class="metric-card"><span class="metric-label">Avg latency</span><strong class="metric-value">{{ summary.avg_latency_ms }}<small> ms</small></strong><span class="hint">Across logged attempts</span></div>
-      <div class="metric-card"><span class="metric-label">Healthy keys</span><strong class="metric-value">{{ credentials|selectattr('status', 'equalto', 'healthy')|list|length }}</strong><span class="hint">of {{ credentials|length }} stored</span></div>
-      <div class="metric-card"><span class="metric-label">Enabled models</span><strong class="metric-value">{{ models|selectattr('enabled')|list|length }}</strong><span class="hint">of {{ models|length }} discovered/manual</span></div>
+      <div class="metric-card"><span class="metric-label">Success rate</span><strong class="metric-value">{% if summary.total %}{{ ((summary.success / summary.total) * 100)|round(0)|int }}%{% else %}—{% endif %}</strong><span class="hint">{{ summary.avg_latency_ms }} ms avg latency</span></div>
+      <div class="metric-card"><span class="metric-label">Accounts throttled</span><strong class="metric-value">{{ key_health.rate_limited + key_health.quota_exhausted }}</strong><span class="hint">paused, auto-restores</span></div>
+      <div class="metric-card"><span class="metric-label">MCP endpoints</span><strong class="metric-value">{{ instances|length }}</strong><span class="hint">{{ instances|selectattr('enabled')|list|length }} enabled</span></div>
     </div>
+    <div class="action-row mt-3">
+      <a class="btn btn-primary" href="/ai/profiles/new">{{ icon('plus') }} Create profile</a>
+      <a class="btn" href="/ai/providers">{{ icon('plus') }} Add provider</a>
+      <a class="btn" href="/ai/providers">{{ icon('key') }} Add account</a>
+      <a class="btn" href="/ai/providers">{{ icon('refresh') }} Scan models</a>
+      <a class="btn" href="/ai/gateway">{{ icon('link') }} View gateway</a>
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="ai-overview-activity-title">
+  <div class="card-head"><div><h2 id="ai-overview-activity-title">Recent routing activity</h2><p class="hint">The latest requests the routing engine served, with the account chosen for each.</p></div><a class="btn btn-sm" href="/ai/analytics">{{ icon('activity') }} Full analytics</a></div>
+  <div class="card-body">
+    {% if usage %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <caption class="sr-only">Recent requests</caption>
+        <thead><tr><th scope="col">When</th><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Status</th><th scope="col">Latency</th></tr></thead>
+        <tbody>
+          {% for row in usage[:8] %}
+          <tr>
+            <td data-label="When"><span class="hint">{{ row.created_at }}</span></td>
+            <td data-label="Provider">{{ row.provider_key }}</td>
+            <td data-label="Model"><span class="mono">{{ row.requested_model }}</span></td>
+            <td data-label="Status"><span class="badge badge-{{ 'active' if row.status == 'success' else 'expired' }}">{{ row.status }}</span></td>
+            <td data-label="Latency">{{ row.latency_ms }} ms</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">{{ icon('activity', 'icon') }}<strong>No requests yet</strong><p>Call an MCP tool or your gateway to see live routing activity here.</p></div>
+    {% endif %}
   </div>
 </section>
 
@@ -61,8 +102,8 @@
     <ol class="ai-flow">
       <li class="ai-flow-step {{ 'is-done' if has_key }}">
         <span class="ai-flow-dot">{{ icon('check') if has_key else '1' }}</span>
-        <div class="ai-flow-copy"><strong>Add a provider key</strong><span class="hint">Encrypted, multiple keys per provider for rotation.</span></div>
-        <a class="btn btn-sm {{ '' if has_key else 'btn-primary' }}" href="/ai/credentials">{{ 'Add another' if has_key else 'Add a key' }}</a>
+        <div class="ai-flow-copy"><strong>Add a provider account</strong><span class="hint">Encrypted keys; add several per provider for rotation and quota.</span></div>
+        <a class="btn btn-sm {{ '' if has_key else 'btn-primary' }}" href="/ai/providers">{{ 'Add another' if has_key else 'Add an account' }}</a>
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_scanned }}">
         <span class="ai-flow-dot">{{ icon('check') if has_scanned else '2' }}</span>
@@ -76,21 +117,20 @@
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_instance }}">
         <span class="ai-flow-dot">{{ icon('check') if has_instance else '4' }}</span>
-        <div class="ai-flow-copy"><strong>Create an MCP</strong><span class="hint">Bind models to a provider or universal endpoint.</span></div>
-        <a class="btn btn-sm {{ '' if has_instance else 'btn-primary' }}" href="/ai/instances">{{ 'Add another' if has_instance else 'Create MCP' }}</a>
+        <div class="ai-flow-copy"><strong>Create a profile</strong><span class="hint">Bind a model to how it is served — account, variant and quota.</span></div>
+        <a class="btn btn-sm {{ '' if has_instance else 'btn-primary' }}" href="/ai/profiles/new">Create profile</a>
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_live }}">
         <span class="ai-flow-dot">{{ icon('check') if has_live else '5' }}</span>
-        <div class="ai-flow-copy"><strong>Test &amp; share</strong><span class="hint">Verify with a live request, then copy the URL to your agent.</span></div>
-        {% if instances %}<a class="btn btn-sm {{ '' if has_live else 'btn-primary' }}" href="/ai/instances/detail/{{ instances[0].id }}">Open first MCP</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Locked</span>{% endif %}
+        <div class="ai-flow-copy"><strong>Connect your app</strong><span class="hint">Point an OpenAI-compatible client at your gateway base URL.</span></div>
+        <a class="btn btn-sm {{ '' if has_live else 'btn-primary' }}" href="/ai/gateway">Open gateway</a>
       </li>
     </ol>
-    <p class="hint ai-flow-note">{{ icon('info') }} Need a second model from the same provider with its own quota? Open any MCP and use <strong>Duplicate</strong> — it clones the provider, keys, routing and models so you only swap the model.</p>
   </div>
 </section>
 
 <section class="card" aria-labelledby="ai-overview-instances-title">
-  <div class="card-head"><div><h2 id="ai-overview-instances-title">MCP instances</h2><p class="hint">Your live model endpoints.</p></div><a class="btn btn-sm" href="/ai/instances">{{ icon('plus') }} New</a></div>
+  <div class="card-head"><div><h2 id="ai-overview-instances-title">MCP endpoints</h2><p class="hint">Your live model endpoints.</p></div><a class="btn btn-sm" href="/ai/integrations">{{ icon('plus') }} New</a></div>
   <div class="card-body">
     <div class="list">
       {% for item in instances %}
@@ -101,10 +141,10 @@
         </div>
         <span class="badge badge-{{ 'active' if item.enabled else 'expired' }}">{{ 'Provider' if item.type == 'provider' else 'Universal' }}</span>
         <div class="copy-field ai-compact-copy"><code>{{ mcp_base }}{{ item.path }}</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}{{ item.path }}" data-copy-label="Copied">{{ icon('copy') }}</button></div>
-        <a class="btn btn-sm" href="/ai/instances/detail/{{ item.id }}">Open</a>
+        <a class="btn btn-sm" href="/ai/endpoints/detail/{{ item.id }}">Open</a>
       </div>
       {% else %}
-      <div class="empty">{{ icon('server', 'icon') }}<strong>No MCP instances yet</strong><p>Create one to expose models to agents.</p><a class="btn btn-sm btn-primary" href="/ai/instances">Create instance</a></div>
+      <div class="empty">{{ icon('server', 'icon') }}<strong>No MCP endpoints yet</strong><p>Create one to expose models to agents.</p><a class="btn btn-sm btn-primary" href="/ai/integrations">Create endpoint</a></div>
       {% endfor %}
     </div>
   </div>
