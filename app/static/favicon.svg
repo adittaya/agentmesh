@@ -9,12 +9,12 @@
     </linearGradient>
   </defs>
   <g clip-path="url(#squircle)">
-    <rect width="64" height="64" fill="#c5e51b"/>
+    <rect width="64" height="64" fill="#536B61"/>
     <rect width="64" height="36" fill="url(#sheen)"/>
-    <path d="M25 30.5 39 20.5M25 33.5 39 43.5M44 24v16" stroke="#182000" stroke-opacity=".9" stroke-width="3.6" stroke-linecap="round"/>
-    <circle cx="20" cy="32" r="5.6" fill="#182000"/>
-    <circle cx="44" cy="18" r="5.6" fill="#182000" opacity=".95"/>
-    <circle cx="44" cy="46" r="5.6" fill="#182000" opacity=".95"/>
-    <rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#182000" stroke-opacity=".3" stroke-width="1.5"/>
+    <path d="M25 30.5 39 20.5M25 33.5 39 43.5M44 24v16" stroke="#F4F5F2" stroke-opacity=".95" stroke-width="3.6" stroke-linecap="round"/>
+    <circle cx="20" cy="32" r="5.6" fill="#F4F5F2"/>
+    <circle cx="44" cy="18" r="5.6" fill="#F4F5F2" opacity=".95"/>
+    <circle cx="44" cy="46" r="5.6" fill="#F4F5F2" opacity=".95"/>
+    <rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="#34413D" stroke-opacity=".3" stroke-width="1.5"/>
   </g>
 </svg>

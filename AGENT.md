@@ -274,7 +274,8 @@ Workflow accelerators:
   endpoint *or* a Model Profile to clone its configuration under a fresh id
   (hash-suffixed automatically, or your own). Secrets are never copied — a
   duplicated profile references an existing credential you choose, then you swap
-  the model or variant. Copies are live immediately.
+  the model or variant. Copies are live immediately. Profiles retain their
+  source profile ID, so routing can identify related copies even after rename.
 - **Test** — an endpoint's detail page has a live playground that runs one real
   request through the routing engine (same keys, rotation and failover as a live
   agent call) and reports which model/key served it.
@@ -291,19 +292,19 @@ a result instead of an error. The pieces are separate modules but integrated:
 - **Key rotation (`select_credential` / `apply_quota_state`)** picks eligible
   keys by least-recent use or health, skips disabled, invalid and cooling-down
   keys, and prefers accounts with remaining provider-advertised RPM/RPD budget
-  for the model. There is no API-key priority order. For a model with RPM/RPD
-  hints, a key-scoped quota rejection gets one immediate confirmation call on
-  the same key. If the provider rejects it again, the key is parked until the
-  next UTC midnight and then becomes eligible automatically; if the provider
-  accepts it, normal use continues. With no model hints, the provider's normal
-  cooldown and `Retry-After` handling applies. On Postgres keys are read with a
-  row lock so concurrent workers cannot both claim the same key.
+  for the model. There is no API-key priority order. Key-scoped RPM limits pause
+  the key for the provider's retry window (normally one minute); daily limits
+  use a rolling 24-hour cooldown. The current request moves directly to another
+  eligible key without a same-key confirmation call. On Postgres keys are read
+  with a row lock so concurrent workers cannot both claim the same key.
 - **Retry (`execute`)** retries transient, non-key failures (overload, 5xx,
   timeout, network) on the same key with exponential backoff, jitter and an
   overall deadline; honors `Retry-After`; rotates to another key for key-scoped
-  limits; stops rotating for account-wide limits; never retries permanent 4xx;
-  and refuses to repeat a generation-style operation after an uncertain timeout
-  so a double charge cannot happen.
+  limits; and never retries permanent 4xx. After overload, it tries enabled
+  profile copies whose selected models support the same capability, cycling
+  compatible copies while the request deadline remains. Every new request starts
+  with its normally selected model again. Generation-style operations are not
+  repeated on the same key after an uncertain result.
 
 Key states shown in **AI → Health Monitoring**: `active`, `rate_limited`,
 `quota_exhausted`, `temporarily_unavailable`, `invalid`, `disabled`. Cooled-down

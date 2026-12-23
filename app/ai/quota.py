@@ -65,7 +65,11 @@ _CREDIT_RE = re.compile(
     re.I,
 )
 _MONTHLY_RE = re.compile(r"month|\bmonthly\b|per[- ]month|usage.*cycle|billing cycle", re.I)
-_DAILY_RE = re.compile(r"\bdaily\b|per[- ]day|\bday\b.*(limit|quota|requests|tokens)|requests today", re.I)
+_DAILY_RE = re.compile(
+    r"\bdaily\b|per[- ]day|per[- ]24[- ]hours?|\b24[- ]hour\b|"
+    r"\bday\b.*(limit|quota|requests|tokens)|requests today",
+    re.I,
+)
 _ACCOUNT_RE = re.compile(
     r"organization|\borg\b|\bproject\b|\baccount\b|workspace|team|owner|company", re.I
 )
@@ -91,9 +95,9 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def next_utc_midnight(now: datetime | None = None) -> datetime:
+def next_24_hours(now: datetime | None = None) -> datetime:
     now = now or _now()
-    return (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return now + timedelta(days=1)
 
 
 def next_utc_month(now: datetime | None = None) -> datetime:
@@ -155,14 +159,19 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             category, reset = MONTHLY, next_utc_month(now)
             pause = timedelta(seconds=max(1.0, (reset - now).total_seconds()))
         elif _DAILY_RE.search(message):
-            category, reset = DAILY, next_utc_midnight(now)
+            category = DAILY
+            reset = (
+                now + timedelta(seconds=max(1.0, float(error.retry_after)))
+                if error.retry_after is not None and error.retry_after > 0
+                else next_24_hours(now)
+            )
             pause = timedelta(seconds=max(1.0, (reset - now).total_seconds()))
         elif _TPM_RE.search(message):
             category, reset = TPM, None
-            pause = _pause_from_retry_after(error, floor=20.0, ceiling=180.0)
+            pause = _pause_from_retry_after(error, floor=60.0, ceiling=86400.0)
         else:
             category, reset = RPM, None
-            pause = _pause_from_retry_after(error, floor=15.0, ceiling=180.0)
+            pause = _pause_from_retry_after(error, floor=60.0, ceiling=86400.0)
         if account_wide:
             # Rotating keys cannot get around an account/project limit.
             return QuotaDecision(

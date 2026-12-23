@@ -394,13 +394,10 @@ async def select_credential(
     concurrent workers cannot both claim the same key; SQLite serializes writers
     so the lock is unnecessary there.
 
-    When ``model_id`` is given and that model carries provider-advertised
-    RPM/RPD hints, accounts with remaining budget for that model are preferred
-    over accounts already at or above the hint. This only orders the eligible
-    pool: when every account is short on budget, the least recently used
-    account serves as the verification call — if the provider still accepts it,
-    the key keeps working; if the provider rejects it, ``apply_quota_state``
-    parks the key until the next daily reset and rotation moves on.
+    When ``model_id`` is given and that model carries provider-reported or
+    operator-entered RPM/RPD hints, accounts with remaining budget for that
+    model are preferred. A provider 429 pauses only the affected key and the
+    current request moves directly to another eligible key.
     """
 
     from app.models import as_utc, utcnow
@@ -546,25 +543,6 @@ async def apply_quota_state(
         credential.status = "healthy"
         credential.cooldown_until = None
 
-    # RPD rotation limit: when the model carries provider-advertised RPM/RPD,
-    # a key the provider refused (after its verification call) is parked until
-    # the next UTC daily reset — about 24 hours — instead of a short per-minute
-    # pause. The provider's own 429 is what put the key here, and it becomes
-    # usable again automatically after the daily window rolls over. Billing,
-    # account-wide and invalid-key outcomes keep their own handling.
-    if (
-        model_id
-        and decision.category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
-        and decision.rotate
-    ):
-        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
-        if rpm_hint is not None or rpd_hint is not None:
-            reset = quota.next_utc_midnight()
-            credential.status = "quota_exhausted"
-            credential.cooldown_until = reset
-            credential.quota_reset_at = reset
-            credential.unavailable_reason = "rpd_rotation"
-
     await db.commit()
     await catalog.record_error(
         db,
@@ -659,6 +637,23 @@ async def execute(
     needed = normalize_capabilities([capability] if capability else required_for_operation(operation))
     capability_key = needed[0] if needed else ""
     candidates = await resolve_candidates(db, instance, requested_model, capability_key)
+    # Keep a project and endpoint local pool of profile-backed models for
+    # overload recovery. Explicit model selection remains the first choice;
+    # these alternatives are added only after that model returns an overload.
+    overload_fallbacks: list[Candidate] = []
+    if requested_model:
+        try:
+            source_ids = {item.profile_id for item in candidates if item.profile_id}
+            family_ids = await catalog.profile_family_ids(db, source_ids)
+            for alternative in await resolve_candidates(db, instance, "", capability_key):
+                if alternative.profile_id in family_ids and all(
+                    alternative.model_id != current.model_id
+                    or alternative.profile_id != current.profile_id
+                    for current in candidates
+                ):
+                    overload_fallbacks.append(alternative)
+        except RoutingError:
+            pass
     settings = config_of(instance)
     max_candidates = max(1, min(int(settings.get("max_attempts") or len(candidates)), 10))
     rotation = str(settings.get("credential_rotation") or "round_robin")
@@ -702,7 +697,13 @@ async def execute(
             error_code=error_code,
         )
 
-    for candidate in candidates[:max_candidates]:
+    overload_seen = False
+    fallback_added = False
+    candidate_queue = list(candidates[:max_candidates])
+    candidate_index = 0
+    while candidate_index < len(candidate_queue):
+        candidate = candidate_queue[candidate_index]
+        candidate_index += 1
         if time.monotonic() > deadline:
             break
         if failover is False and candidate.provider_key != first_provider:
@@ -729,15 +730,6 @@ async def execute(
 
         tried_keys: set[str] = set()
         account_wide = False
-        # Provider-advertised model-level RPM/RPD enable the verification call:
-        # a key the provider refuses gets exactly one more call on the same key
-        # to confirm the limit before rotation parks it until the daily reset.
-        _rpm_hint, _rpd_hint = await limits.model_rate_hint(db, candidate.model_id)
-        model_has_hints = _rpm_hint is not None or _rpd_hint is not None
-        # The configured retry budget is for transient retries. The one
-        # same-key quota confirmation is a separate, required attempt when
-        # provider-advertised RPM/RPD data is available.
-        attempt_limit = retry_policy.max_attempts + int(model_has_hints)
         for _key_round in range(max_keys):
             if time.monotonic() > deadline or account_wide:
                 break
@@ -789,8 +781,7 @@ async def execute(
             response: ProviderResponse | None = None
             started = time.monotonic()
             rotate = False
-            verified = False
-            for retry in range(attempt_limit):
+            for retry in range(max(retry_policy.max_attempts, 2)):
                 if time.monotonic() > deadline:
                     break
                 started = time.monotonic()
@@ -826,6 +817,9 @@ async def execute(
                     )
                     await _record(candidate, credential.id, latency, "error", exc.code)
 
+                    if decision.category == quota.OVERLOAD:
+                        overload_seen = True
+
                     if decision.category == quota.PERMANENT:
                         # A malformed request will fail identically everywhere.
                         raise RoutingError(exc.message, exc.code)
@@ -833,33 +827,28 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
-                        if (
-                            not verified
-                            and model_has_hints
-                            and decision.category
-                            in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
-                        ):
-                            # One more call on this same key to check it is
-                            # really exhausted; if the provider accepts, the
-                            # key keeps working and nothing is parked.
-                            verified = True
-                            # This is a confirmation, not a transient retry:
-                            # issue it immediately even when retry_max_attempts
-                            # is one. The overall request deadline still bounds
-                            # it at the top of the loop.
-                            continue
+                        # Quota errors are key-scoped: pause this key and
+                        # immediately try another available key in the pool.
                         rotate = True
                         break  # pause this key, try another one
-                    if decision.category in (quota.TIMEOUT, quota.NETWORK) and not quota.is_safe_to_repeat(
-                        operation
-                    ):
+                    if decision.category in (
+                        quota.TIMEOUT,
+                        quota.NETWORK,
+                        quota.OVERLOAD,
+                        quota.SERVER,
+                    ) and not quota.is_safe_to_repeat(operation):
                         # The first attempt may already have been processed and
                         # billed. Repeating a generation-style operation (image /
                         # video / speech) could double-charge, so fail over to
                         # another implementation instead of retrying in place.
                         break
                     # Transient, not key-specific: back off and retry this key.
-                    if retry >= retry_policy.max_attempts - 1:
+                    retry_limit = (
+                        max(retry_policy.max_attempts, 2)
+                        if decision.category in (quota.OVERLOAD, quota.SERVER)
+                        else retry_policy.max_attempts
+                    )
+                    if retry >= retry_limit - 1:
                         break
                     delay = backoff_delay(retry, exc, retry_policy)
                     if time.monotonic() + delay > deadline:
@@ -891,6 +880,28 @@ async def execute(
                 # more keys of this provider will not help, so try the next model.
                 break
             # Otherwise rotate: the loop selects a different key next round.
+
+        if overload_seen and overload_fallbacks and not fallback_added:
+            existing = {(item.model_id, item.profile_id) for item in candidate_queue}
+            candidate_queue.extend(
+                item for item in overload_fallbacks
+                if (item.model_id, item.profile_id) not in existing
+            )
+            fallback_added = True
+        elif (
+            candidate_index >= len(candidate_queue)
+            and overload_seen
+            and fallback_added
+            and overload_fallbacks
+            and time.monotonic() < deadline
+        ):
+            # Keep cycling compatible profile models while this request's
+            # recovery budget remains. Each model gets its own short retry
+            # window; the overall deadline prevents a stuck client request.
+            remaining = deadline - time.monotonic()
+            await asyncio.sleep(min(retry_policy.base_delay, remaining))
+            candidate_queue = overload_fallbacks[:10]
+            candidate_index = 0
 
     last = attempts[-1] if attempts else {"error": "No candidate was attempted."}
     if not attempts and quota_blocked:

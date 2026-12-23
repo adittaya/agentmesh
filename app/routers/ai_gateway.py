@@ -23,6 +23,8 @@ Design notes:
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import time
 import uuid
@@ -147,7 +149,11 @@ def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _route_and_call(
-    db: AsyncSession, candidates: list[AIModel], payload: dict[str, Any]
+    db: AsyncSession,
+    candidates: list[AIModel],
+    payload: dict[str, Any],
+    *,
+    allow_profile_fallback: bool = True,
 ) -> tuple[Any, AIModel]:
     """Pick an account with quota for each candidate model and call the provider.
 
@@ -157,6 +163,8 @@ async def _route_and_call(
 
     quota_blocked = False
     last_provider_error: GatewayError | None = None
+    overload_retries = 3
+    fallback_loaded = False
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
@@ -179,12 +187,9 @@ async def _route_and_call(
             if not reserved:
                 quota_blocked = True
                 continue  # this account is at its limit for THIS model; try another
-            # When the model carries provider-advertised RPM/RPD, a refused key
-            # gets exactly one more call on the same key to confirm the limit
-            # before rotation moves on and parks it until the daily reset.
-            rpm_hint, rpd_hint = await limits.model_rate_hint(db, model.id)
-            attempts_here = 2 if (rpm_hint is not None or rpd_hint is not None) else 1
-            for attempt in range(attempts_here):
+            response = None
+            next_model = False
+            for attempt in range(overload_retries):
                 try:
                     response = await call_provider(
                         spec,
@@ -195,23 +200,53 @@ async def _route_and_call(
                         base_url=base_url,
                         timeout=GATEWAY_TIMEOUT,
                     )
+                    break
                 except ProviderCallError as exc:
                     decision = quota.classify_error(exc)
                     await apply_quota_state(db, credential, decision, exc, instance_id=None, model_id=model.id)
                     last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
-                    key_scoped_quota = decision.category in (
-                        quota.RPM,
-                        quota.TPM,
-                        quota.DAILY,
-                        quota.MONTHLY,
-                    )
-                    if attempt + 1 < attempts_here and decision.rotate and key_scoped_quota:
-                        continue  # one more call on this same key to verify
+                    if decision.category == quota.ACCOUNT:
+                        next_model = True
+                        break
+                    if decision.category in (quota.OVERLOAD, quota.SERVER):
+                        if attempt + 1 < overload_retries:
+                            await asyncio.sleep(0.2 * (attempt + 1))
+                            continue
+                        next_model = True
+                        if decision.category == quota.OVERLOAD and allow_profile_fallback and not fallback_loaded:
+                            fallback_loaded = True
+                            present = {item.id for item in candidates}
+                            profiles = await catalog.list_profiles(db)
+                            initial_model_ids = {item.id for item in candidates}
+                            roots = {
+                                str(profile["id"])
+                                for profile in profiles
+                                if profile.get("model_id") in initial_model_ids
+                            }
+                            family_ids = await catalog.profile_family_ids(db, roots)
+                            for profile in profiles:
+                                alternative_id = str(profile.get("model_id") or "")
+                                alternative = await catalog.get_model(db, alternative_id)
+                                if (
+                                    profile.get("enabled")
+                                    and profile.get("id") in family_ids
+                                    and alternative is not None
+                                    and alternative.enabled
+                                    and alternative.id not in present
+                                    and "chat" in set(catalog.loads(alternative.capabilities_json, []))
+                                ):
+                                    candidates.append(alternative)
+                                    present.add(alternative.id)
+                        break
                     if decision.rotate or decision.retryable:
-                        break  # try another key / candidate
+                        break  # immediately try another key / candidate
                     raise last_provider_error
-                await mark_success(db, credential)
-                return response, model
+            if next_model:
+                break  # try the next model/provider after the bounded retries
+            if response is None:
+                continue
+            await mark_success(db, credential)
+            return response, model
     if quota_blocked:
         raise GatewayError(
             429,
@@ -325,7 +360,12 @@ async def gateway_chat_completions(
             candidates = await _resolve_models(db, requested_model)
             response_model = requested_model
         payload = _build_payload(body)
-        response, served = await _route_and_call(db, candidates, payload)
+        response, served = await _route_and_call(
+            db,
+            candidates,
+            payload,
+            allow_profile_fallback=scoped_model is None,
+        )
     except GatewayError as exc:
         return _error_response(exc)
     except Exception as exc:  # pragma: no cover - defensive boundary

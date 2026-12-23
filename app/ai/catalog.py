@@ -1239,6 +1239,7 @@ def public_profile(
         "slug": record.slug,
         "name": record.name,
         "model_id": record.model_id,
+        "source_profile_id": record.source_profile_id,
         "model": public_model(model) if model else None,
         "credential_id": record.credential_id,
         "credential": public_credential(credential) if credential else None,
@@ -1279,6 +1280,34 @@ async def get_profile(db: AsyncSession, profile_id: str) -> AIModelProfile | Non
             AIModelProfile.project_id == get_project_id(db),
         )
     )
+
+
+async def profile_family_ids(db: AsyncSession, profile_ids: set[str]) -> set[str]:
+    """Return profile IDs sharing a copy lineage with any supplied profile."""
+    profiles = await _all_profiles(db)
+    by_id = {row.id: row for row in profiles}
+    roots: set[str] = set()
+    for profile_id in profile_ids:
+        current = by_id.get(profile_id)
+        seen: set[str] = set()
+        while current is not None and current.source_profile_id and current.id not in seen:
+            seen.add(current.id)
+            current = by_id.get(current.source_profile_id)
+        if current is not None:
+            roots.add(current.id)
+    family: set[str] = set()
+    for profile in profiles:
+        current = profile
+        seen = set()
+        while current.source_profile_id and current.id not in seen:
+            seen.add(current.id)
+            parent = by_id.get(current.source_profile_id)
+            if parent is None:
+                break
+            current = parent
+        if current.id in roots:
+            family.add(profile.id)
+    return family
 
 
 async def get_profile_by_slug(db: AsyncSession, slug: str) -> AIModelProfile | None:
@@ -1367,9 +1396,9 @@ async def _unique_profile_slug(db: AsyncSession, desired: str) -> str:
     """Derive a URL-safe, unique profile slug from a display name.
 
     The slug is lowercased with non-alphanumerics collapsed to hyphens
-    ("Main Gemini Pro" → "main-gemini-pro"). When the name is already taken —
+    ("Primary Assistant" → "primary-assistant"). When the name is already taken —
     which is exactly what happens when a profile is duplicated — the next free
-    number is used (``main-gemini-2``, ``-3``, …) so the id stays readable and
+    number is used (``primary-assistant-2``, ``-3``, …) so the id stays readable and
     predictable instead of falling back to a random hash.
     """
 
@@ -1395,6 +1424,7 @@ async def create_profile(
     provider_key: str,
     name: str,
     model_id: str,
+    source_profile_id: str | None = None,
     slug: str = "",
     credential_id: str | None = None,
     credential_rotation: str = "round_robin",
@@ -1433,6 +1463,7 @@ async def create_profile(
         slug=slug,
         name=(name or slug).strip()[:120],
         model_id=model.id,
+        source_profile_id=source_profile_id,
         credential_id=credential_id or None,
         credential_rotation=credential_rotation,
         variant=(variant or "").strip()[:120],
@@ -1574,6 +1605,7 @@ async def duplicate_profile(
         name=new_name or f"{source.name} (copy)",
         slug=new_slug,
         model_id=target_model,
+        source_profile_id=source.id,
         credential_id=target_credential,
         credential_rotation=source.credential_rotation,
         variant=source.variant if variant is None else variant,

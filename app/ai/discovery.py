@@ -679,12 +679,49 @@ _RATE_LIMIT_CONTAINERS = (
     "rateLimits",
     "rate_limit",
     "rateLimit",
+    "request_limits",
+    "requestLimits",
+    "quota_limits",
+    "quotaLimits",
+    "model_metadata",
+    "modelMetadata",
+    "metadata",
     "limits",
     "quota",
     "quotas",
 )
-_RPM_KEYS = ("rpm", "RPM", "rpm_limit", "rpmLimit", "requests_per_minute", "requestsPerMinute")
-_RPD_KEYS = ("rpd", "RPD", "rpd_limit", "rpdLimit", "requests_per_day", "requestsPerDay")
+_RPM_KEYS = (
+    "rpm",
+    "RPM",
+    "rpm_limit",
+    "rpmLimit",
+    "requests_per_minute",
+    "requestsPerMinute",
+    "max_requests_per_minute",
+    "maxRequestsPerMinute",
+    "maximum_requests_per_minute",
+    "maximumRequestsPerMinute",
+    "request_limit_per_minute",
+    "requestLimitPerMinute",
+    "per_minute",
+    "perMinute",
+)
+_RPD_KEYS = (
+    "rpd",
+    "RPD",
+    "rpd_limit",
+    "rpdLimit",
+    "requests_per_day",
+    "requestsPerDay",
+    "max_requests_per_day",
+    "maxRequestsPerDay",
+    "maximum_requests_per_day",
+    "maximumRequestsPerDay",
+    "request_limit_per_day",
+    "requestLimitPerDay",
+    "per_day",
+    "perDay",
+)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -715,7 +752,7 @@ def extract_rate_limits(raw: dict[str, Any]) -> dict[str, int | None] | None:
     rpm: int | None = None
     rpd: int | None = None
 
-    def _read(mapping: dict[str, Any]) -> None:
+    def _read(mapping: dict[str, Any], *, nested: bool = False) -> None:
         nonlocal rpm, rpd
         for key in _RPM_KEYS:
             if key in mapping and rpm is None:
@@ -723,6 +760,14 @@ def extract_rate_limits(raw: dict[str, Any]) -> dict[str, int | None] | None:
         for key in _RPD_KEYS:
             if key in mapping and rpd is None:
                 rpd = _positive_int(mapping[key])
+        # Custom providers often wrap request limits in a `requests` object.
+        # Read one explicit level only; deeper or tiered shapes remain unknown
+        # rather than risking a false quota hint.
+        if not nested:
+            for key in ("requests", "request", "request_limits", "requestLimits"):
+                child = mapping.get(key)
+                if isinstance(child, dict):
+                    _read(child, nested=True)
 
     _read(raw)
     for container in _RATE_LIMIT_CONTAINERS:

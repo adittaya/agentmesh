@@ -118,7 +118,7 @@
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_instance }}">
         <span class="ai-flow-dot">{{ icon('check') if has_instance else '4' }}</span>
-        <div class="ai-flow-copy"><strong>Create a profile</strong><span class="hint">Bind a model to an account and optional RPM/RPD limits.</span></div>
+        <div class="ai-flow-copy"><strong>Create a profile</strong><span class="hint">Choose a model. Keys rotate automatically; optional RPM/RPD limits apply per key.</span></div>
         <a class="btn btn-sm {{ '' if has_instance else 'btn-primary' }}" href="/ai/profiles/new">Create profile</a>
       </li>
       <li class="ai-flow-step {{ 'is-done' if has_live }}">
@@ -269,7 +269,7 @@
       <div class="form-grid two">
         <div class="field"><label for="ai-assign-model">Model</label><select class="input" id="ai-assign-model" name="model_id" required>{% for model in assignable %}{% if (instance.type == 'provider' and model.provider_key == instance.provider_key) or (instance.type == 'universal' and model.provider_key in instance.provider_keys) %}<option value="{{ model.id }}">{{ model.provider_key }} · {{ model.name }}</option>{% endif %}{% endfor %}</select></div>
         <div class="field"><label for="ai-assign-alias">Local alias (optional)</label><input class="input" id="ai-assign-alias" name="alias" placeholder="fast-chat"></div>
-        <div class="field"><label for="ai-assign-priority">Priority (higher first)</label><input class="input" id="ai-assign-priority" name="priority" type="number" value="100"></div>
+        <div class="field"><label for="ai-assign-priority">Fallback order</label><input class="input" id="ai-assign-priority" name="priority" type="number" value="100"><span class="hint">Higher numbers are tried first when this endpoint has several models.</span></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('plus') }} Assign model</button>
     </form>
@@ -292,7 +292,7 @@
             <span class="badge badge-{{ 'active' if link.enabled else 'expired' }}">{{ 'Enabled' if link.enabled else 'Disabled' }}</span>
             {% if link.profile.credential %}<span class="badge">{{ link.profile.credential.label }}</span>{% else %}<span class="badge">auto credential</span>{% endif %}
             {% if link.profile.variant %}<span class="badge badge-ai-variant">{{ link.profile.variant }}</span>{% endif %}
-            <span class="badge">priority {{ link.priority or link.profile.priority }}</span>
+            <span class="badge">Fallback order {{ link.priority or link.profile.priority }}</span>
           </div>
         </div>
         <div class="list-actions ai-list-actions">
@@ -315,7 +315,7 @@
       <div class="form-grid two">
         <div class="field"><label for="ai-attach-profile">Profile</label><select class="input" id="ai-attach-profile" name="profile_id" required>{% for profile in eligible_profiles %}<option value="{{ profile.id }}">{{ profile.provider_key }} · {{ profile.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-attach-alias">Local alias (optional)</label><input class="input" id="ai-attach-alias" name="alias" placeholder="fast-chat"></div>
-        <div class="field"><label for="ai-attach-priority">Priority override (0 = use profile's)</label><input class="input" id="ai-attach-priority" name="priority" type="number" value="0"></div>
+        <div class="field"><label for="ai-attach-priority">Fallback order override</label><input class="input" id="ai-attach-priority" name="priority" type="number" value="0"><span class="hint">Leave at 0 to use the profile's order. Higher numbers are tried first.</span></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('plus') }} Attach profile</button>
     </form>
@@ -558,7 +558,7 @@
 </section>
 
 <section class="card" aria-labelledby="ai-provider-detail-model-limits-title">
-  <div class="card-head"><div><h2 id="ai-provider-detail-model-limits-title">Model-level RPM / RPD (rotation hints)</h2><p class="hint">Copy the per-model RPM and RPD shown for each model in your {{ provider.name }} console (for example, Gemini Helium: 5 RPM / 20 RPD). These apply to every account/key of this provider for that model and let rotation prefer accounts with remaining budget. AgentMesh never blocks a request locally — the provider's own 429 stays authoritative.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-provider-detail-model-limits-title">Model-level RPM / RPD (rotation hints)</h2><p class="hint">Enter the per-model limits shown by {{ provider.name }}. These apply to every account/key for that model and help rotation choose keys with remaining budget. Limits reported in model metadata are filled automatically; if this provider does not report them, copy them from its dashboard. AgentMesh never blocks a request locally — the provider's own 429 stays authoritative.</p></div></div>
   <div class="card-body">
     {% set provider_models = models|selectattr('provider_key', 'equalto', provider.key)|list %}
     {% if provider_models %}
@@ -801,7 +801,7 @@
   <div class="card-body ai-profile-cta-body">
     <div>
       <h2 id="ai-profile-create-title">Create a profile</h2>
-      <p class="hint">The fastest way to serve a model: name it, pick a provider, connect an account, scan, and choose. Metadata is discovered automatically; set optional RPM/RPD limits at the end.</p>
+      <p class="hint">Name the profile, choose any built-in or custom provider, scan its models with a key, then select a model. Provider model metadata is detected automatically; add RPM/RPD hints when a provider does not expose them.</p>
     </div>
     <a class="btn btn-primary btn-lg" href="/ai/profiles/new">{{ icon('sparkles') }} Create profile</a>
   </div>
@@ -812,13 +812,13 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="form-grid two">
           <div class="field"><label for="ai-profile-provider">Provider</label><select class="input" id="ai-profile-provider" name="provider_key" data-ai-profile-provider required>{% for spec in provider_options %}<option value="{{ spec.key }}">{{ spec.name }}</option>{% endfor %}</select></div>
-          <div class="field"><label for="ai-profile-name">Profile name</label><input class="input" id="ai-profile-name" name="name" required maxlength="120" placeholder="Main GPT" data-ai-manual-name><span class="hint" data-ai-manual-slug-preview>Profile id is generated from this name.</span></div>
+          <div class="field"><label for="ai-profile-name">Profile name</label><input class="input" id="ai-profile-name" name="name" required maxlength="120" placeholder="Primary assistant" data-ai-manual-name><span class="hint" data-ai-manual-slug-preview>Profile id is generated from this name.</span></div>
           <div class="field"><label for="ai-profile-slug">Profile id <span class="hint">(optional)</span></label><input class="input" id="ai-profile-slug" name="slug" maxlength="80" placeholder="auto-generated" data-ai-manual-slug><span class="hint">Blank derives it from the name; a number is added if taken.</span></div>
           <div class="field"><label for="ai-profile-model">Model</label><select class="input" id="ai-profile-model" name="model_id" data-ai-profile-model required>{% for model in models %}<option value="{{ model.id }}" data-provider="{{ model.provider_key }}">{{ model.provider_key }} · {{ model.name }}</option>{% endfor %}</select></div>
           <div class="field"><label for="ai-profile-credential">API credential</label><select class="input" id="ai-profile-credential" name="credential_id" data-ai-profile-credential><option value="" data-provider="">Automatic — rotate across the provider's keys</option>{% for cred in credentials %}<option value="{{ cred.id }}" data-provider="{{ cred.provider_key }}">{{ cred.provider_key }} · {{ cred.label }} ({{ cred.key_hint }})</option>{% endfor %}</select></div>
-          <div class="field"><label for="ai-profile-rotation">Auto-selection</label><select class="input" id="ai-profile-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}">{{ rotation }}</option>{% endfor %}</select><span class="hint">Used when no specific credential is pinned.</span></div>
+          <div class="field"><label for="ai-profile-rotation">Key rotation</label><select class="input" id="ai-profile-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}">{{ 'Least recently used, quota-aware' if rotation == 'round_robin' else 'Healthy keys first' if rotation == 'health_based' else rotation|replace('_', ' ')|title }}</option>{% endfor %}</select><span class="hint">Used when no specific key is pinned.</span></div>
           <div class="field"><label for="ai-profile-baseurl">Base URL override (optional)</label><input class="input" id="ai-profile-baseurl" name="base_url_override" placeholder="Blank uses the provider's URL"></div>
-          <div class="field"><label for="ai-profile-priority">Routing priority</label><input class="input" id="ai-profile-priority" name="priority" type="number" value="100"></div>
+          <div class="field"><label for="ai-profile-priority">Model fallback order</label><input class="input" id="ai-profile-priority" name="priority" type="number" value="100"><span class="hint">Higher numbers are tried first when a route has multiple model profiles. This never changes API key rotation.</span></div>
           <div class="field"><label for="ai-profile-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-profile-rpm" name="rpm_limit" type="number" min="1" placeholder="∞"><span class="hint">Applied to the selected API credential and model; blank = unlimited.</span></div>
           <div class="field"><label for="ai-profile-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-profile-rpd" name="rpd_limit" type="number" min="1" placeholder="∞"><span class="hint">Applied to the selected API credential and model; blank = unlimited.</span></div>
         </div>
@@ -836,7 +836,7 @@
     <article class="list-item" data-search-row data-search-text="{{ profile.name }} {{ profile.provider_key }} {{ profile.slug }} {{ profile.model.name if profile.model else '' }} {{ profile.use_case_label or '' }}">
       <div class="list-main--grow">
         <strong>{{ profile.name }}</strong>
-        <p class="hint mono">{{ profile.provider_key or 'not configured' }} · {{ profile.slug }}</p>
+        <p class="hint">{{ profile.provider_key or 'Provider not selected' }}</p>
         <div class="list-meta">
           <span class="badge badge-{{ 'active' if profile.enabled else 'expired' }}">{{ 'Active' if profile.enabled else 'Disabled' }}</span>
           {% if not profile.model_id %}<span class="badge" title="Pick a provider and model to make this profile usable">not configured</span>
@@ -844,13 +844,24 @@
           {% if profile.use_case in use_cases %}<span class="badge badge-ai-usecase" title="Detected use case">{{ use_cases[profile.use_case].label }}</span>{% endif %}
           <span class="badge">{{ profile.model.name if profile.model else profile.model_id }}</span>
           {% if profile.model and profile.model.context_window %}<span class="badge" title="Discovered context window">{{ '{:,}'.format(profile.model.context_window) }} ctx</span>{% endif %}
-          {% if profile.credential %}<span class="badge">{{ profile.credential.label }}</span>{% else %}<span class="badge">auto credential</span>{% endif %}
-          <span class="badge">priority {{ profile.priority }}</span>
+          {% set provider_keys = credentials|selectattr('provider_key', 'equalto', profile.provider_key)|list %}
+          {% if profile.credential %}
+          <span class="badge">{{ provider_keys|length }} API key{{ '' if provider_keys|length == 1 else 's' }} · pinned</span>
+          {% else %}
+          <span class="badge">{{ provider_keys|length }} API key{{ '' if provider_keys|length == 1 else 's' }} · auto-rotating</span>
+          {% endif %}
+          {% if profile.model and profile.model.rate_limits %}
+          {% if profile.model.rate_limits.rpm %}<span class="badge">{{ profile.model.rate_limits.rpm }} RPM/provider hint</span>{% endif %}
+          {% if profile.model.rate_limits.rpd %}<span class="badge">{{ profile.model.rate_limits.rpd }} RPD/provider hint</span>{% endif %}
+          {% endif %}
+          <code class="hint mono">{{ mcp_base }}/v1</code>
           {% endif %}
         </div>
       </div>
       <div class="list-actions ai-list-actions">
         <a class="btn btn-sm" href="/ai/profiles/detail/{{ profile.id }}">{{ icon('edit') }} {{ 'Set up' if not profile.model_id else 'Edit' }}</a>
+        {% if profile.model_id %}<button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1" data-copy-label="Gateway base URL copied.">{{ icon('copy') }} Copy base URL</button>{% endif %}
+        {% if profile.provider_key %}<a class="btn btn-sm" href="/ai/providers/{{ profile.provider_key }}#ai-provider-detail-keys-title">{{ icon('key') }} Add API key</a>{% endif %}
         <form method="post" action="/ai/profiles/{{ profile.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if profile.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if profile.enabled else 'Enable' }}</button></form>
         <details class="disclosure ai-duplicate"><summary class="btn btn-sm">{{ icon('package') }} Duplicate</summary><form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-duplicate-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="hint">New name</span><input class="input" name="new_name" value="{{ profile.name }} (copy)"></label><button type="submit" class="btn btn-sm btn-primary">{{ icon('check') }} Duplicate</button></form></details>
         <form method="post" action="/ai/profiles/{{ profile.id }}/delete" data-confirm="Delete this profile?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete profile">{{ icon('trash') }}</button></form>
@@ -875,7 +886,7 @@
       <div class="ai-profile-summary-item"><span class="label-hint">Use case</span>{% if profile.use_case in use_cases %}<strong>{{ use_cases[profile.use_case].label }}</strong><p class="hint">{{ use_cases[profile.use_case].hint }}</p>{% else %}<strong>General</strong>{% endif %}</div>
       <div class="ai-profile-summary-item"><span class="label-hint">Model</span><strong>{{ profile_model.name if profile_model else profile.model_id }}</strong>{% if profile_model %}<p class="hint mono">{{ profile_model.model_id }}</p>{% endif %}</div>
       <div class="ai-profile-summary-item"><span class="label-hint">Context window</span><strong>{% if profile_model and profile_model.context_window %}{{ '{:,}'.format(profile_model.context_window) }} tokens{% else %}Not reported{% endif %}</strong><p class="hint">Discovered from the provider</p></div>
-      <div class="ai-profile-summary-item"><span class="label-hint">API key</span>{% if profile.credential %}<strong>{{ profile.credential.label }}</strong><p class="hint mono">{{ profile.credential.key_hint }}</p><p class="hint"><a href="/ai/credentials/{{ profile.credential.id }}">Set RPM / RPD limits</a></p>{% else %}<strong>Automatic rotation</strong><p class="hint">Across {{ profile.provider_key }} keys</p>{% endif %}</div>
+      <div class="ai-profile-summary-item"><span class="label-hint">Key selection</span>{% if profile.credential %}<strong>Pinned · {{ profile.credential.label }}</strong><p class="hint mono">{{ profile.credential.key_hint }}</p><p class="hint"><a href="/ai/credentials/{{ profile.credential.id }}">Set RPM / RPD limits</a></p>{% else %}<strong>Automatic rotation</strong><p class="hint">Across all available {{ profile.provider_key }} keys, using per-key usage and quota state.</p>{% endif %}</div>
     </div>
     {% if profile_model and profile_model.capabilities %}
     <div><span class="label-hint">Detected capabilities</span><div class="ai-cap-chips">{% for cap in profile_model.capabilities %}<span class="badge" title="{{ cap }}">{{ cap }}</span>{% endfor %}</div></div>
@@ -932,9 +943,9 @@
         <div class="field"><label for="ai-pd-name">Profile name</label><input class="input" id="ai-pd-name" name="name" value="{{ profile.name }}" required maxlength="120"></div>
         <div class="field"><label for="ai-pd-model">Model ID</label><select class="input" id="ai-pd-model" name="model_id" required>{% for model in models if model.provider_key == profile.provider_key %}<option value="{{ model.id }}" {% if model.id == profile.model_id %}selected{% endif %}>{{ model.model_id }} · {{ model.name }}</option>{% endfor %}</select></div>
         <div class="field"><label for="ai-pd-credential">API credential</label><select class="input" id="ai-pd-credential" name="credential_id"><option value="" {% if not profile.credential_id %}selected{% endif %}>Automatic — rotate across the provider's keys</option>{% for cred in credentials if cred.provider_key == profile.provider_key %}<option value="{{ cred.id }}" {% if cred.id == profile.credential_id %}selected{% endif %}>{{ cred.label }} ({{ cred.key_hint }})</option>{% endfor %}</select></div>
-        <div class="field"><label for="ai-pd-rotation">Auto-selection</label><select class="input" id="ai-pd-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == profile.credential_rotation %}selected{% endif %}>{{ rotation }}</option>{% endfor %}</select></div>
+        <div class="field"><label for="ai-pd-rotation">Key rotation</label><select class="input" id="ai-pd-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == profile.credential_rotation %}selected{% endif %}>{{ 'Least recently used, quota-aware' if rotation == 'round_robin' else 'Healthy keys first' if rotation == 'health_based' else rotation|replace('_', ' ')|title }}</option>{% endfor %}</select><span class="hint">Only applies when key selection is automatic.</span></div>
         <div class="field"><label for="ai-pd-baseurl">API base URL override</label><input class="input" id="ai-pd-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank uses the provider's URL"></div>
-        <div class="field"><label for="ai-pd-priority">Routing priority</label><input class="input" id="ai-pd-priority" name="priority" type="number" value="{{ profile.priority }}"></div>
+        <div class="field"><label for="ai-pd-priority">Model fallback order</label><input class="input" id="ai-pd-priority" name="priority" type="number" value="{{ profile.priority }}"><span class="hint">Used only when a route has multiple model profiles; higher numbers are tried first. This does not prioritize API keys.</span></div>
         <div class="field"><label for="ai-pd-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpm if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpm else '∞' }}"><span class="hint">{% if profile.credential_id %}For the selected API credential and model; blank = unlimited.{% else %}Pin an API credential above to set limits for its quota pair, or set them on the account page.{% endif %}</span></div>
         <div class="field"><label for="ai-pd-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpd if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpd else '∞' }}"><span class="hint">Maximum requests per UTC day; blank = unlimited.</span></div>
         <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if profile.enabled %}checked{% endif %}> Profile enabled</label></div>
@@ -1074,7 +1085,7 @@
       <div class="details-body stack">
         <div class="list">
           {% for impl in alias.implementations %}
-          <div class="list-item"><div class="list-main--grow"><strong>{{ impl.label }}</strong><p class="hint mono">{{ impl.provider_key }} · {{ impl.model_id }}</p><p class="hint">priority {{ impl.priority }}{% if impl.note %} · {{ impl.note }}{% endif %}</p></div><span class="badge badge-{{ 'active' if impl.enabled else 'expired' }}">{{ 'Enabled' if impl.enabled else 'Disabled' }}</span>
+          <div class="list-item"><div class="list-main--grow"><strong>{{ impl.label }}</strong><p class="hint mono">{{ impl.provider_key }} · {{ impl.model_id }}</p><p class="hint">Fallback order {{ impl.priority }}{% if impl.note %} · {{ impl.note }}{% endif %}</p></div><span class="badge badge-{{ 'active' if impl.enabled else 'expired' }}">{{ 'Enabled' if impl.enabled else 'Disabled' }}</span>
             <form method="post" action="/ai/aliases/{{ alias.id }}/implementations/{{ impl.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if impl.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if impl.enabled else 'Enable' }}</button></form>
             <form method="post" action="/ai/aliases/{{ alias.id }}/implementations/{{ impl.id }}/delete"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete implementation">{{ icon('trash') }}</button></form>
           </div>
@@ -1172,8 +1183,8 @@
   <div class="card-head"><div><h2 id="ai-routing-title">Routing policies</h2><p class="hint">Set the policy on each MCP instance. Universal MCPs may fail over across providers; provider instances are permanently isolated.</p></div></div>
   <div class="card-body">
     <div class="grid-2">
-      <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><ul class="ai-steps"><li><strong>priority</strong> — highest priority number first.</li><li><strong>round_robin</strong> — rotates through enabled implementations.</li><li><strong>lowest_cost</strong> — uses catalog price metadata.</li><li><strong>lowest_latency</strong> — uses logged per-model latency.</li><li><strong>health_based</strong> — prefers providers with healthy keys.</li><li><strong>automatic_failover</strong> — priority order with retry across implementations.</li></ul></div>
-      <div class="item-card"><div class="item-card-head"><h3>Key rotation</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>round_robin</strong> — least recently used enabled key; accounts with remaining RPM/RPD budget for the model go first.</li><li><strong>health_based</strong> — healthy keys before degraded ones.</li><li>A key the provider refuses (after one verification call on the same key) is parked until the next daily reset, then returns automatically.</li><li>Rate limits trigger cooldown and exponential backoff; repeated failures open a circuit breaker.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><ul class="ai-steps"><li><strong>Fallback order</strong> — tries higher numbered implementations first.</li><li><strong>Round-robin</strong> — rotates through enabled implementations.</li><li><strong>Lowest cost</strong> — uses catalog price metadata.</li><li><strong>Lowest latency</strong> — uses logged per-model latency.</li><li><strong>Health first</strong> — prefers providers with healthy keys.</li><li><strong>Automatic failover</strong> — follows fallback order and retries another implementation.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Key rotation and recovery</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>Round-robin</strong> — least recently used available key; keys with remaining RPM/RPD budget go first.</li><li><strong>Health first</strong> — healthy keys before degraded ones.</li><li>An RPM-limited key is skipped immediately and becomes eligible after 60 seconds (or the provider's longer Retry-After). An RPD-limited key returns after 24 hours or the provider's reset time.</li><li>Temporary provider overloads are retried in the backend, then fail over to the next model/provider when recovery attempts are exhausted.</li></ul></div>
     </div>
   </div>
 </section>

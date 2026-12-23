@@ -18,13 +18,12 @@ Design rules:
   requests cannot exceed a configured limit. SQLite serializes writers, so the
   lock is a no-op there.
 * **Windows.** RPM is a fixed 60-second window anchored at ``rpm_window_start``;
-  RPD is a UTC calendar-day window anchored at ``rpd_window_start`` (resets at
-  midnight UTC, matching the daily handling in ``quota.py``).
+  RPD is a rolling 24-hour window anchored at ``rpd_window_start``.
 * **Provider limits stay separate.** This module is the *user-configured*
   ceiling. The provider's own 429/quota handling lives in ``quota.py`` and
   ``routing.py`` and never overwrites these configured values.
-* **Model-level hints are advisory.** A model can carry provider-advertised
-  RPM/RPD (e.g. from AI Studio's model catalog). Advisory usage rows measure
+* **Model-level hints are advisory.** A model can carry provider-reported or
+  operator-entered RPM/RPD values. Advisory usage rows measure
   each account's consumption against those hints so rotation prefers accounts
   with remaining budget; they never reject a request locally. The real
   provider's 429 is always authoritative and drives ``quota.py`` rotation.
@@ -51,10 +50,6 @@ def _as_utc(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
-
-
-def _start_of_utc_day(now: datetime) -> datetime:
-    return now.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -86,7 +81,7 @@ def minute_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
 
 def day_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
     start = _as_utc(row.rpd_window_start)
-    return start is None or start.date() != now.astimezone(timezone.utc).date()
+    return start is None or (now - start) >= timedelta(days=1)
 
 
 async def get_quota(
@@ -200,8 +195,8 @@ def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict
             rpm_reset = (start + timedelta(seconds=MINUTE_SECONDS)).isoformat()
     rpd_reset = None
     if row.rpd_limit is not None and not day_window_expired(row, now):
-        rpd_reset = _start_of_utc_day(now) + timedelta(days=1)
-        rpd_reset = rpd_reset.isoformat()
+        start = _as_utc(row.rpd_window_start)
+        rpd_reset = (start + timedelta(days=1)).isoformat() if start is not None else None
     return {
         "id": row.id,
         "provider_key": row.provider_key,
@@ -270,7 +265,7 @@ async def _reserve_configured(
             row.rpm_usage = rpm_usage + 1
     if row.rpd_limit is not None:
         if rpd_reset:
-            row.rpd_window_start = _start_of_utc_day(now)
+            row.rpd_window_start = now
             row.rpd_usage = 1
         else:
             row.rpd_usage = rpd_usage + 1
@@ -327,7 +322,7 @@ async def _track_hint_usage(
         row.rpm_usage = rpm_usage + 1
     if row.rpd_limit is not None:
         if rpd_reset:
-            row.rpd_window_start = _start_of_utc_day(now)
+            row.rpd_window_start = now
         row.rpd_usage = rpd_usage + 1
     row.updated_at = now
     await db.commit()

@@ -50,7 +50,7 @@
   function syncThemeButtons() {
     const dark = isDarkTheme();
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.content = dark ? "#0b0b0a" : "#ffffff";
+    if (themeColor) themeColor.content = dark ? "#242B27" : "#F4F5F2";
     themeButtons.forEach((button) => {
       const moon = button.querySelector('[data-icon="moon"]');
       const sun = button.querySelector('[data-icon="sun"]');

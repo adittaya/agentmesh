@@ -13,6 +13,8 @@ import base64
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator
 
 import httpx
@@ -24,6 +26,25 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 45.0
 MAX_RESPONSE_CHARS = 100_000
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    """Parse an HTTP Retry-After value in either supported wire format."""
+
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            reset_at = parsedate_to_datetime(raw)
+            if reset_at.tzinfo is None:
+                reset_at = reset_at.replace(tzinfo=timezone.utc)
+            seconds = (reset_at - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0.0, seconds)
 
 
 class ProviderCallError(Exception):
@@ -91,10 +112,7 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
             status_code=status,
         )
     if status == 429:
-        try:
-            retry_after = float(response.headers.get("retry-after", "0") or 0)
-        except ValueError:
-            retry_after = 0.0
+        retry_after = retry_after_seconds(response.headers.get("retry-after"))
         return ProviderCallError(
             f"Rate limited: {message}",
             code="rate_limited",
@@ -108,6 +126,7 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
             code="provider_unavailable",
             status_code=status,
             retryable=True,
+            retry_after=retry_after_seconds(response.headers.get("retry-after")),
         )
     return ProviderCallError(
         f"Provider rejected the request: {message}",

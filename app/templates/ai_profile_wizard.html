@@ -26,11 +26,11 @@
       {% elif step == 'provider' %}
       Pick a built-in provider, reuse one you have already added, or define a custom endpoint.
       {% elif step == 'account' %}
-      Accounts are the API keys requests run through. The one you choose here also scans the provider's models in the next step.
+      Choose a key to scan the provider's model list. The finished profile will rotate across all available keys for this provider.
       {% elif step == 'model' %}
       Your catalog is reused whenever the provider already has models — scanning only runs when you ask for it.
       {% else %}
-      Check everything below, optionally set RPM/RPD limits for this account and model, then create. Each row is editable.
+      Check everything below, optionally set RPM/RPD limits for the discovery key and model, then create. Requests rotate across available provider keys.
       {% endif %}
     </p>
   </div>
@@ -53,7 +53,7 @@
     <form method="post" action="/ai/profiles/new" class="stack" id="ai-wz-info-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
-        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Main Gemini" value="{{ wizard.get('name', '') }}" data-ai-wz-name><span class="hint" data-ai-wz-slug-preview>Profile id is generated from this name.</span></div>
+        <div class="field"><label for="ai-wz-name">Profile name</label><input class="input" id="ai-wz-name" name="name" required maxlength="120" placeholder="Primary assistant" value="{{ wizard.get('name', '') }}" data-ai-wz-name><span class="hint" data-ai-wz-slug-preview>Profile id is generated from this name.</span></div>
       </div>
       <details class="disclosure">
         <summary>Customize profile id <span class="hint">(optional)</span></summary>
@@ -124,7 +124,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       {% if accounts %}
       <div>
-        <span class="label-hint">Existing accounts</span>
+        <span class="label-hint">Choose a key for model discovery</span>
         <div class="list ai-wz-models">
           {% for acct in accounts %}
           <label class="ai-wz-model">
@@ -140,7 +140,7 @@
       </div>
       {% endif %}
       <div>
-        <span class="label-hint">{{ 'Or add a new account' if accounts else 'Add an account' }}</span>
+        <span class="label-hint">{{ 'Or add a key for model discovery' if accounts else 'Add a provider key' }}</span>
         <div class="form-grid two">
           <div class="field"><label for="ai-wz-klabel">Account name</label><input class="input" id="ai-wz-klabel" name="key_label" placeholder="Production account"></div>
           <div class="field"><label for="ai-wz-key">API key</label><input class="input" id="ai-wz-key" name="api_key" type="password" autocomplete="off" {{ 'required' if not accounts }}><span class="hint">{% if accounts %}Filling this in uses the new key instead of the selected account. Re-adding an already-stored key is rejected, so accounts never duplicate.{% else %}Required — model scanning in the next step needs a key.{% endif %}</span></div>
@@ -224,10 +224,11 @@
         </div>
         <div class="ai-wz-review-row">
           <div class="ai-wz-review-copy">
-            <span class="label-hint">Account</span>
+            <span class="label-hint">Model discovery key</span>
             <strong>{{ account.label }}</strong>
             <span class="hint mono">{{ account.key_hint }}</span>
             <span class="badge badge-{{ 'active' if account.health_state == 'active' else 'expired' }}">{{ account.health_state|replace('_', ' ') }}</span>
+            <span class="hint">Runtime requests rotate across all available {{ provider_name }} keys.</span>
           </div>
           <a class="btn btn-sm" href="/ai/profiles/new/account">{{ icon('edit') }} Edit</a>
         </div>
@@ -249,7 +250,7 @@
   </section>
 
   <section class="card" aria-labelledby="ai-wz-limits-title">
-    <div class="card-head"><div><h2 id="ai-wz-limits-title">Usage limits (optional)</h2><p class="hint">RPM and RPD are administrative limits for <strong>{{ account.label }}</strong> on <span class="mono">{{ model.model_id }}</span>. Leave blank for unlimited; the provider's own limits still apply.</p></div></div>
+    <div class="card-head"><div><h2 id="ai-wz-limits-title">Usage limits (optional)</h2><p class="hint">RPM and RPD are administrative limits for the discovery key <strong>{{ account.label }}</strong> on <span class="mono">{{ model.model_id }}</span>. Leave blank to rely on provider quota detection; each key is tracked separately and limited keys are skipped.</p></div></div>
     <div class="card-body">
       <div class="form-grid two">
         <div class="field"><label for="ai-wz-rpm">RPM limit</label><input class="input" id="ai-wz-rpm" name="rpm_limit" type="number" min="1" value="{{ quota.rpm_limit if quota and quota.rpm_limit else '' }}" placeholder="∞"><span class="hint">Maximum requests per minute on this account for this model.</span></div>

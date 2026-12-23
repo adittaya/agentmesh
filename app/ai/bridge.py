@@ -27,6 +27,7 @@ Design rules:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -38,7 +39,7 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import catalog, limits, quota
-from app.ai.adapters import ProviderCallError
+from app.ai.adapters import ProviderCallError, retry_after_seconds
 from app.ai.discovery import auth_headers
 from app.ai.models import AIProviderCredential
 from app.ai.registry import ProviderSpec
@@ -51,6 +52,28 @@ BRIDGE_TIMEOUT = 90.0
 MAX_BRIDGE_ATTEMPTS = 4
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
 REJECTED_BEFORE_PROCESSING = frozenset({401, 403, 429})
+NON_REPLAYABLE_PATHS = ("/images/", "/videos/", "/audio/speech", "/batches")
+REPLAYABLE_INFERENCE_PATHS = (
+    "/chat/completions",
+    "/completions",
+    "/responses",
+    "/messages",
+    "/embeddings",
+    "/rerank",
+    ":generatecontent",
+    ":generatemessage",
+)
+
+
+def _safe_to_replay(method: str, path: str) -> bool:
+    if method.upper() in IDEMPOTENT_METHODS:
+        return True
+    if method.upper() != "POST":
+        return False
+    normalized = path.lower()
+    if any(segment in normalized for segment in NON_REPLAYABLE_PATHS):
+        return False
+    return any(segment in normalized for segment in REPLAYABLE_INFERENCE_PATHS)
 
 # Headers that belong to the transport hop or to the platform's own control
 # plane and must never be sent to an upstream provider.
@@ -328,6 +351,7 @@ async def _attempt(
             error_text[:500] or f"Provider returned HTTP {status}.",
             status_code=status,
             code=f"http_{status}",
+            retry_after=retry_after_seconds(upstream.headers.get("retry-after")),
         )
         decision = quota.classify_error(error)
         await apply_quota_state(
@@ -342,7 +366,9 @@ async def _attempt(
         await client.aclose()
         if status in REJECTED_BEFORE_PROCESSING and decision.rotate:
             return None, error_response, "auth_or_quota"
-        if status >= 500 and method.upper() in IDEMPOTENT_METHODS:
+        if status == 429 and decision.scope == "account":
+            return None, error_response, "account_limit"
+        if status >= 500 and _safe_to_replay(method, path):
             return None, error_response, "transient"
         return error_response, None, ""
     except (httpx.HTTPError, OSError) as exc:
@@ -416,7 +442,6 @@ async def forward(
     max_attempts = 1 if single_pass else MAX_BRIDGE_ATTEMPTS
     for current_spec, current_base in chain:
         tried: set[str] = set()
-        verified: set[str] = set()
         # Best-effort model id for per-(credential, model) quota accounting and
         # the provider-advertised RPM/RPD rotation hints. Never blocks anything.
         hint_model = (
@@ -475,22 +500,11 @@ async def forward(
                 last_provider_response = provider_error
             if response is not None:
                 return response
-            if (
-                reason == "auth_or_quota"
-                and provider_error is not None
-                and provider_error.status_code == 429
-                and hint_model is not None
-                and not single_pass
-                and credential.id not in verified
-            ):
-                rpm_hint, rpd_hint = await limits.model_rate_hint(db, hint_model.id)
-                if rpm_hint is not None or rpd_hint is not None:
-                    # One more call on this same key to check it is really at
-                    # its limit. A 429 was rejected before processing, so the
-                    # buffered body can be replayed safely. If the provider
-                    # still refuses, apply_quota_state has already parked the
-                    # key until the next daily reset and rotation moves on.
-                    verified.add(credential.id)
+            if reason == "transient" and not single_pass:
+                # Retry a replayable request on the same key briefly before
+                # moving to an explicitly configured fallback provider.
+                for retry in range(2):
+                    await asyncio.sleep(0.2 * (retry + 1))
                     response, provider_error, reason = await _attempt(
                         db,
                         spec=current_spec,
@@ -507,10 +521,21 @@ async def forward(
                         last_provider_response = provider_error
                     if response is not None:
                         return response
+                    if reason != "transient":
+                        break
             if reason == "quota":
                 quota_blocked = True
+            elif reason == "account_limit":
+                # Key rotation cannot clear a provider account limit. Move to
+                # the next explicitly configured provider fallback instead.
+                break
             elif reason == "transport_fatal":
                 last_error = "The upstream provider could not be reached."
+            elif reason == "transient":
+                # A provider-side overload is shared across its keys. Try an
+                # explicitly configured fallback provider without spending
+                # extra attempts on the same congested service.
+                break
             if single_pass or reason == "transport_fatal":
                 break
 

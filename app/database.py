@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -166,6 +166,8 @@ def _ai_schema_statements(datetime_type: str, dialect: str = "") -> list[str]:
         "ALTER TABLE ai_model_profiles ADD COLUMN use_case VARCHAR(40) NOT NULL DEFAULT 'general'",
         "ALTER TABLE ai_model_profiles ADD COLUMN context_mode VARCHAR(20) NOT NULL DEFAULT 'flexible'",
         "ALTER TABLE ai_model_profiles ADD COLUMN context_window INTEGER",
+        "ALTER TABLE ai_model_profiles ADD COLUMN source_profile_id VARCHAR(36) REFERENCES ai_model_profiles(id) ON DELETE SET NULL",
+        "CREATE INDEX ix_ai_model_profiles_source_profile_id ON ai_model_profiles (source_profile_id)",
         # Capability intelligence engine: four-state detection with evidence,
         # separated input/output modalities, normalized endpoints, discovered
         # reasoning configuration, provider parameters, output limits and
@@ -216,6 +218,35 @@ async def _ensure_ai_schema() -> None:
         except Exception:
             # Column already exists or backend differs; nothing to do.
             pass
+    # Recover lineage for older duplicates created before source_profile_id
+    # existed. Only assign a parent when the project/provider/name match is
+    # unique, so an ambiguous copy is never linked to the wrong profile.
+    try:
+        async with engine.begin() as connection:
+            rows = (await connection.execute(text(
+                "SELECT child.id, child.project_id, child.provider_key, "
+                "substr(child.name, 1, length(child.name) - 7) AS base_name "
+                "FROM ai_model_profiles AS child "
+                "WHERE child.source_profile_id IS NULL AND child.name LIKE '% (copy)'"
+            ))).all()
+            for child_id, project_id, provider_key, base_name in rows:
+                matches = (await connection.execute(text(
+                    "SELECT id FROM ai_model_profiles "
+                    "WHERE project_id = :project_id "
+                    "AND (provider_key = :provider_key OR (provider_key IS NULL AND :provider_key IS NULL)) "
+                    "AND name = :base_name AND id <> :child_id",
+                    {"project_id": project_id, "provider_key": provider_key,
+                     "base_name": base_name, "child_id": child_id},
+                ))).all()
+                if len(matches) == 1:
+                    await connection.execute(text(
+                        "UPDATE ai_model_profiles SET source_profile_id = :source_profile_id "
+                        "WHERE id = :child_id AND source_profile_id IS NULL"
+                    ), {"child_id": child_id, "source_profile_id": matches[0][0]})
+    except Exception:
+        # Older installations may not have profile tables yet; create_all
+        # creates them before this migration on normal startup.
+        pass
 
 
 async def init_db() -> None:

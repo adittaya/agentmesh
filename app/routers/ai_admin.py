@@ -436,10 +436,10 @@ async def ai_save_provider_model_limits(
 ):
     """Save provider-advertised model-level RPM/RPD rotation hints in bulk.
 
-    The numbers shown in a provider's model catalog (e.g. AI Studio's 5 RPM /
-    20 RPD for Gemini Helium) apply per account/key to that model. Recording
-    them once here lets credential rotation prefer accounts with remaining
-    budget; they never cause AgentMesh to reject a request.
+    Limits declared by a provider's model catalog, or entered from its
+    dashboard, apply per account/key to that model. Recording them once here
+    lets credential rotation prefer accounts with remaining budget for built-in
+    and custom providers; they never cause AgentMesh to reject a request.
     """
 
     _guard(request, csrf_token)
@@ -1036,7 +1036,7 @@ async def ai_suggest_profile_slug(request: Request, db: DbDep, name: Annotated[s
     """Live preview of the slug a profile name would produce (clash-aware).
 
     Returns the id that will actually be used, so the form can show the user
-    e.g. "main-gemini-2" when "main-gemini" is already taken — instead of the
+    e.g. "primary-assistant-2" when "primary-assistant" is already taken — instead of the
     surprise of a random hash after the fact.
     """
     return {"slug": await catalog.suggest_profile_slug(db, name)}
@@ -1719,13 +1719,17 @@ async def ai_profile_wizard_confirm(
             name=wizard["name"],
             slug=wizard.get("slug", ""),
             model_id=wizard["model_id"],
-            credential_id=wizard.get("credential_id"),
+            # The wizard's account is used for scanning and per-key quota
+            # configuration only. Runtime routing should consider the full
+            # provider key pool by default.
+            credential_id=None,
         )
-        if record.credential_id and (rpm_limit.strip() or rpd_limit.strip()):
+        discovery_credential_id = wizard.get("credential_id")
+        if discovery_credential_id and (rpm_limit.strip() or rpd_limit.strip()):
             await limits.set_quota(
                 db,
                 provider_key=record.provider_key,
-                credential_id=record.credential_id,
+                credential_id=discovery_credential_id,
                 model_id=record.model_id,
                 rpm_limit=_parse_limit(rpm_limit),
                 rpd_limit=_parse_limit(rpd_limit),

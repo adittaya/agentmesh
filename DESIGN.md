@@ -1,72 +1,46 @@
-# Design System: AgentMesh — "Lime & Ink"
+# Design System: AgentMesh — “Sage & Stone”
 
 `DESIGN.md` is the single source of truth for the AgentMesh control plane UI. The live app (`app/static/css/app.css`), the Jinja templates and the linked design artifacts follow this system.
 
-**Direction:** a white-first control panel that helps people connect agents and get useful work running quickly. Pair crisp white surfaces and charcoal work areas with a bright lime action color, compact labels and an 8px spacing rhythm. Keep one obvious primary action per page and show the next step beside the current task. Dark mode remains available as an explicit preference.
+**Direction:** a calm, premium, eye-friendly workspace that helps people connect agents and get useful work running quickly. Use a warm gray canvas, soft sage surfaces, restrained green actions and muted blue supporting accents. Keep one obvious primary action per page and show the next step beside the current task. Dark mode remains available as an explicit preference and uses the same muted sage and blue character.
 
 The management information order stays attention-first: **what needs action → health/status with freshness → live work with failure reasons → next-step guidance → shortcuts → reference data**. Every problem card offers its next action where it is seen; no operator transcribes an ID or token between pages.
 
 ## 1. Visual Theme & Atmosphere
 
-A **bright, practical workspace**: white canvas and cards, cool gray section surfaces, fine borders, charcoal code panels and a vivid lime action color. Lime buttons use dark text; deep olive carries small links and focus details where contrast matters. Depth comes from spacing and light borders, with restrained shadows only for floating navigation and dialogs. The mood is **clear, quick, dependable**.
+A **quiet, practical workspace**: warm gray page canvas, light sage gray cards, soft charcoal text, muted blue secondary details and subtle borders. Primary actions use sage green with white text. Depth comes from spacing and fine borders, with restrained shadows only for floating navigation and dialogs. The mood is **clear, calm, dependable**.
 
 Apple's foundations still govern decisions: purpose, agency, responsibility, familiarity, flexibility, simplicity (not minimalism), craft, delight. Delight is a by-product of the other seven, never confetti added on top.
 
-The default appearance is white even when the device prefers dark mode. A user can opt into the dark palette with the theme control; layout, wording and component behavior remain the same.
+The warm gray theme is the default regardless of device preference. A user can opt into the coordinated dark palette with the theme control; layout, wording and component behavior remain the same.
 
 ## 2. Color Palette & Roles
 
-Ramps were generated in OKLCH and converted to hex. Contrast below was measured on rendered pairs, not guessed.
-
-### White theme (default)
+### Warm gray theme (default)
 
 | Role | Token | Value | Use |
 |---|---|---|---|
-| Canvas | `--bg` | `#ffffff` | white page canvas |
-| Surface | `--surface` | `#ffffff` | cards and dialogs |
-| Surface 2 | `--surface-2` | `#f5f7fa` | grouped controls and alternate rows |
-| Surface 3 | `--surface-3` | `#edf1f6` | selected or inset surface |
-| Line | `--line` | `#e0e6ee` | structural border |
-| Whisper line | `--line-soft` | `rgba(23,34,51,0.08)` | internal divider |
-| Text | `--text` | `#172235` | primary content |
-| Quiet | `--muted` | `#536176` | supporting text |
-| Faint | `--faint` | `#68778b` | secondary labels |
-| Accent (olive) | `--accent` | `#4b5c00` | links, focus and active states |
-| Accent hover | `--accent-strong` | `#344100` | hovered links and focus details |
-| Accent ink | `--accent-ink` | `#ffffff` | — |
-| Accent soft | `--accent-soft` | `#f1f6d6` | selected navigation and quiet emphasis |
-| Accent border | `--accent-border` | `#d8e492` | selected control border |
-| Action fill | `--action-accent` | `#c5e51b` | primary buttons and brand mark |
-| Action ink | `--action-accent-ink` | `#182000` | text on lime actions |
-| Success | `--success` | `#16734c` | healthy states |
-| Warning | `--warning` | `#946000` | attention states |
-| Danger | `--danger` | `#bf3d4f` | error and destructive states |
+| Canvas | `--bg` | `#F4F5F2` | page background |
+| Surface | `--surface` | `#E6EAE6` | cards and dialogs |
+| Surface 2 | `--surface-2` | `#EEF0ED` | grouped controls and alternate rows |
+| Surface 3 | `--surface-3` | `#DCE1DC` | selected or inset surface |
+| Line | `--line` | `#DCE1DC` | structural border |
+| Text | `--text` | `#34413D` | primary content |
+| Quiet | `--muted` | `#536B61` | supporting text and sage accents |
+| Faint | `--faint` | `#5A685F` | secondary labels |
+| Accent | `--accent` | `#536B61` | primary actions, links, focus and active states |
+| Accent hover | `--accent-strong` | `#43584F` | action hover |
+| Accent soft | `--accent-soft` | `#E0E7E2` | selected navigation and quiet emphasis |
+| Secondary accent | `--secondary-accent` | `#8A9AAB` | quiet secondary details and model variant badges |
+| Success | `--success` | `#4F755C` | healthy states |
+| Warning | `--warning` | `#806B3D` | attention states |
+| Danger | `--danger` | `#9A5A5C` | error and destructive states |
 
-Focus ring: `rgba(179,211,16,0.28)`. Use semantic status text and dots on neutral surfaces; do not flood the page with status colors.
+Primary buttons use white text on sage. The specified blue is a secondary accent; use it for restrained surfaces, borders and decorative details rather than small text. Status colors carry meaning only and always pair with a label. Keep the page composed primarily of warm neutrals with little accent fill.
 
 ### Dark theme
 
-| Role | Token | Value | Measured contrast |
-|---|---|---|---|
-| Canvas | `--bg` | `#0b0b0a` | text on canvas **16.40:1** |
-| Surface | `--surface` | `#171715` | text on surface **14.95:1** |
-| Surface 2 | `--surface-2` | `#22221e` | muted on surface 2 **7.63:1** |
-| Surface 3 | `--surface-3` | `#2e2e28` | — |
-| Line | `--line` | `#33332d` | structural hairline |
-| Whisper line | `--line-soft` | `rgba(238,234,225,0.07)` | internal divider |
-| Text | `--text` | `#eeeae1` | — |
-| Quiet | `--muted` | `#b8b3a7` | on surface **8.59:1** |
-| Faint | `--faint` | `#9a978c` | on surface **6.14:1** |
-| Accent | `--accent` | `#d2ed56` | lime detail |
-| Accent hover | `--accent-strong` | `#e0f580` | — |
-| Accent ink | `--accent-ink` | `#132000` | — |
-| Accent soft | `--accent-soft` | `rgba(197,229,27,0.12)` | — |
-| Accent border | `--accent-border` | `rgba(197,229,27,0.34)` | — |
-| Success | `--success` | `#4fb57a` | on surface **7.03:1** |
-| Warning | `--warning` | `#e2b45c` | on surface **9.33:1** |
-| Danger | `--danger` | `#e8797f` | on surface **6.39:1** |
-
-**Rules:** lime marks primary actions and the brand; olive marks links, active navigation and focus text. Primary action text stays dark for strong contrast. Status colors carry meaning only (green healthy, amber idle/degraded, red error/offline) and always pair with a label and a dot. Status chips use a neutral surface with semantic text, never a loud filled badge. Keep lime concentrated on actions and selection details. Never use a token outside its role.
+The optional dark palette keeps the same sage and muted blue accents over softened charcoal surfaces. It is defined through the same role tokens in `app/static/css/app.css`; components must not introduce a separate page-specific color palette.
 
 ## 3. Typography
 
@@ -90,11 +64,11 @@ Focus ring: `rgba(179,211,16,0.28)`. Use semantic status text and dots on neutra
 
 ## 5. Components (visual contract)
 
-- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius. Primary = lime fill + dark text; secondary/ghost = white surface + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
+- **Buttons** (`.btn`, `.btn-sm`, `.icon-btn`): `44px` minimum, `48px` primary/fields, `12px` radius. Primary = sage fill + white text; secondary/ghost = warm neutral surface + visible hairline + primary text; danger = red text/dot on neutral surface. Press scale `0.97`.
 - **Cards** (`.card`, `.metric-card`, `.item-card`): grouped-list surfaces, `18px` radius, visible hairline border, one soft contact shadow. Head `16px 18px`; body `18px`; rows separated by inset whisper dividers.
-- **Code and output** (`.code-panel`, `.output-body`): charcoal work surfaces with off-white monospace content. Keep lime for small highlights and active controls so logs remain easy to read.
+- **Code and output** (`.code-panel`, `.output-body`): soft sage surfaces with charcoal monospace content. Keep sage for small highlights and active controls so logs remain easy to read.
 - **Top bar**: sticky `56px` glass bar on phones, `64px` on desktop. Brand mark is a filled accent squircle; project switcher is a full-width neutral pill on phones; theme and account controls are equal square icon buttons.
-- **Navigation**: desktop links plus More; phone tab bar is a floating five-segment white bar — **Overview, Connect, Colab, AI, More** — with one blue-tinted active segment. These destinations follow the agent setup and run workflow. Files stay in More, with quick access from Overview. Tab labels are scoped to the bar so they can never leak into the More page. More opens a full-screen page grouped into Workspace, Agent & API, AI and Settings.
+- **Navigation**: desktop links plus More; phone tab bar is a floating five-segment warm neutral bar — **Overview, Connect, Colab, AI, More** — with one sage-tinted active segment. These destinations follow the agent setup and run workflow. Files stay in More, with quick access from Overview. Tab labels are scoped to the bar so they can never leak into the More page. More opens a full-screen page grouped into Workspace, Agent & API, AI and Settings.
 - **Inputs** (`.input`, `.select`, `textarea.input`): `48px`, `12px` radius, surface fill, line border; focus swaps to accent border + `3px` focus ring. Placeholder faint. Checkbox rows `44px`.
 - **Badges & status**: `999px` pills, sentence case. Neutral fill and border with a semantic dot + text; success green, idle/degraded amber, error/offline red. No filled amber blocks competing with the primary action.
 - **Auth card**: `460px` max, `18px` radius, generous padding, full-width primary button, inline semantic alerts, accessible password toggles.
@@ -105,7 +79,7 @@ Focus ring: `rgba(179,211,16,0.28)`. Use semantic status text and dots on neutra
 
 ## 6. Layout & Responsive
 
-- Desktop content capped at `1160px`, centered with responsive `14–24px` gutters; the page canvas stays white.
+- Desktop content capped at `1160px`, centered with responsive `14–24px` gutters; the page canvas stays warm gray.
 - Metrics use two columns on phones, four on wide screens. Workflow shortcuts stack on phones and become three columns at `≥760px`; form grids become two-up at the same breakpoint. Tables become labelled cards below `700px`.
 - Spacing: `4px/8px` baseline; `12–24px` between cards, `16–18px` card padding, `20px` page-head margin, `12px` form gap.
 - Structural breakpoints: `760px` (nav), `700px` (tables), `359px` (extra-narrow guards) only. Every interactive control ≥`44px`; safe-area insets on every fixed or modal surface.
@@ -121,9 +95,9 @@ Focus ring: `rgba(179,211,16,0.28)`. Use semantic status text and dots on neutra
 
 ## 8. Implementation Notes
 
-- All visual values are CSS custom properties in `:root`; the white palette is the default regardless of OS preference, and dark values apply only via `:root[data-theme="dark"]`.
-- The final `Lime & Ink` cascade block is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
-- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; the default stays white until the user explicitly selects dark mode.
+- All visual values are CSS custom properties in `:root`; the warm gray palette is the default regardless of OS preference, and dark values apply only via `:root[data-theme="dark"]`.
+- The shared token cascade is the consolidation layer. It deliberately overrides older component rules so one contract wins. Scoped selectors (`.bottom-nav > a > span`) are mandatory for shared chrome; descendant selectors must never reach into the full-screen More page.
+- The toggle in `app/static/js/app.js` stores `agentmesh-theme` in `localStorage` and sets `data-theme` on `<html>`; the default stays warm gray until the user explicitly selects dark mode.
 - Never introduce raw hex/rgba literals in templates or component CSS — add a role token instead. Keep `DESIGN.md` in sync with the app.
 
 ## 9. Mobile-first information architecture
@@ -146,21 +120,7 @@ Spacing follows an 8px rhythm with 16–18px card padding, 44–48px touch targe
 
 ## 10. Dark palette contract
 
-The dark theme is optional. Its role tokens retain the earlier ink palette so the same page structure remains readable when a user chooses dark mode:
-
-| Role | Token | Dark value |
-|---|---|---|
-| Canvas | `--bg` | `#0b0b0a` |
-| Card surface | `--surface` | `#171715` |
-| Elevated surface | `--surface-2` | `#22221e` |
-| Border | `--line` | `#33332d` |
-| Primary / hover | `--accent` / `--accent-strong` | `#5fc2b5` / `#4bb0a3` |
-| Text primary / secondary | `--text` / `--muted` | `#eeeae1` / `#b8b3a7` |
-| Success / warning / danger | `--success` / `--warning` / `--danger` | `#4fb57a` / `#e2b45c` / `#e8797f` |
-
-Soft variants stay as low-chroma tints of those hues so status color accents content without flooding it. The attention card uses the neutral card surface with danger reserved for the rail, icon, eyebrow, count, tag and action. Status labels are neutral pills with semantic text and dots, never filled warning blocks. White mode stays the default across device preferences.
-
-Type uses a single `--font-sans` stack beginning with Inter and falling back to the Apple system stack; no webfont is fetched. `--fs-*` tokens define the mobile-first scale (28/21/17/15/13/13px) with desktop overrides (32/24/18/16/14/14px). `.metric-value` keeps its own large tabular scale.
+The optional dark theme uses softened charcoal canvas and surfaces with sage controls, muted blue secondary detail and the same semantic status roles. Dark values live only under `:root[data-theme="dark"]`; components consume shared tokens instead of hard-coded colors.
 
 ## 11. Colab workspace and compatibility
 

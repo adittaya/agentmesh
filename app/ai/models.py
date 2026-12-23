@@ -224,8 +224,7 @@ class AICredentialModelQuota(Base):
     why duplicating a profile can never multiply the available provider quota.
 
     Windows: RPM uses a fixed 60-second window anchored at ``rpm_window_start``;
-    RPD uses a UTC calendar-day window anchored at ``rpd_window_start`` (it
-    resets at midnight UTC, matching the daily handling in ``quota.py``).
+    RPD uses a rolling 24-hour window anchored at ``rpd_window_start``.
     """
 
     __tablename__ = "ai_credential_model_quotas"
@@ -426,6 +425,9 @@ class AIModelProfile(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     model_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    source_profile_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_model_profiles.id", ondelete="SET NULL"), nullable=True, index=True
     )
     # Null credential means "pick automatically" from the provider's pool.
     credential_id: Mapped[str | None] = mapped_column(
