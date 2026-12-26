@@ -303,6 +303,19 @@ async def security_headers(request: Request, call_next: Any) -> Any:
     return response
 
 
+@app.get("/_diag_origin", include_in_schema=False)
+async def _diag_origin():
+    from app.config import settings
+
+    return {
+        "api_public_base_url": settings.api_public_base_url,
+        "public_base_url": settings.public_base_url,
+        "render_external_hostname": os.getenv("RENDER_EXTERNAL_HOSTNAME", ""),
+        "render_external_url": os.getenv("RENDER_EXTERNAL_URL", ""),
+        "env_keys": sorted(k for k in os.environ if k.startswith(("API_", "PUBLIC_", "RENDER_", "ENVIRONMENT"))),
+    }
+
+
 @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
 async def healthz(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
     """Public liveness/readiness summary (never includes secrets).
