@@ -280,13 +280,14 @@ def test_gateway_never_checks_discovery_metadata_before_forwarding(
         "undocumentedFutureField": {"v": 1},
     }
 
-    # Existing streaming rejection and upstream error envelope remain intact.
+    # Streaming forwarding and upstream error envelope remain intact.
     stream_resp = client.post(
         "/v1/chat/completions",
         json={"model": "gw-no-discovery", "messages": [], "stream": True},
     )
-    assert stream_resp.status_code == 400
-    assert stream_resp.json()["error"]["code"] == "streaming_unsupported"
+    assert stream_resp.status_code == 200
+    assert stream_resp.headers["content-type"].startswith("text/event-stream")
+    assert "data: [DONE]" in stream_resp.text
 
     fail_calls = _mock_provider(
         monkeypatch,

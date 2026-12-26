@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -24,6 +26,7 @@ from app.ai.registry import PROVIDERS
 from app.ai.routing import RoutingError, execute, select_credential
 from app.database import AsyncSessionLocal
 from app.security import decrypt_secret
+from tests.test_ai_gateway_passthrough import _mock_provider
 
 
 def _csrf(client: TestClient, path: str) -> str:
@@ -4114,13 +4117,38 @@ def test_gateway_exhausted_quota_returns_429(
     assert resp.json()["error"]["type"] == "rate_limit_error"
 
 
-def test_gateway_streaming_rejected_for_now(client: TestClient) -> None:
+def test_gateway_streaming_returns_sse(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _signin(client)
-    resp = client.post(
-        "/v1/chat/completions", json={"model": "x", "messages": [], "stream": True}
+    client.portal.call(lambda: _add_key("gemini", "stream-secret"))
+    client.portal.call(lambda: _add_model("gemini", "gw-stream-model", ["text.chat"]))
+    _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            stream=httpx.ByteStream((
+                'data: {"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}\n\n'
+                'data: {"candidates":[{"content":{"parts":[{"text":" world"}]},"finishReason":"STOP"}],'
+                '"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2}}\n\n'
+            ).encode()),
+            headers={"content-type": "text/event-stream"},
+        ),
     )
-    assert resp.status_code == 400
-    assert resp.json()["error"]["code"] == "streaming_unsupported"
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gw-stream-model", "messages": [], "stream": True},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    frames = [
+        json.loads(payload)
+        for line in resp.text.splitlines()
+        if line.startswith("data:")
+        for payload in [line[5:].strip()]
+        if payload != "[DONE]"
+    ]
+    assert "".join(f["choices"][0]["delta"].get("content", "") for f in frames) == "hello world"
+    assert frames[-1]["choices"][0]["finish_reason"] == "stop"
+    assert resp.text.strip().endswith("data: [DONE]")
 
 
 def _gemini_live_raw(model: str = "gemini-helium") -> dict[str, Any]:

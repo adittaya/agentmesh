@@ -978,6 +978,32 @@
       <p class="hint mt-2">Cloudflare Pages requires a descriptive <code>User-Agent</code> (for example <code>agentmesh-client/1.0</code>); Python's default <code>Python-urllib/*</code> UA is blocked at the edge with HTTP 403 / error 1010.</p>
     </div>
     {% endif %}
+    <details class="hint">
+      <summary><strong>Connect OpenCode or Claude Code</strong></summary>
+      <p class="mt-2">Generate a key above, then point your client at the profile base URL. Both clients support streaming, tools, and multi-turn conversations. Claude Code speaks the native Anthropic Messages protocol at <code>/v1/messages</code>; OpenCode speaks OpenAI-compatible <code>/v1/chat/completions</code>.</p>
+      <p class="mt-2"><strong>OpenCode</strong> — set <code>AGENTMESH_API_KEY</code> to your <code>am_pt_</code> key and add to <code>~/.config/opencode/opencode.json</code>:</p>
+      <pre class="mono"><code>{
+  "providers": {
+    "agentmesh": {
+      "name": "AgentMesh",
+      "env": ["AGENTMESH_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "{{ profile_api_base }}" },
+      "models": {
+        "{{ profile_model.provider_model_id if profile_model else profile.model_id }}": {
+          "name": "{{ profile.name }}"
+        }
+      }
+    }
+  }
+}</code></pre>
+      <p class="mt-2"><strong>Claude Code</strong> — the profile URL already picks the model, so your client's <code>ANTHROPIC_MODEL</code> label is accepted:</p>
+      <pre class="mono"><code>export ANTHROPIC_BASE_URL="{{ profile_api_base }}"
+export ANTHROPIC_AUTH_TOKEN="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"
+export ANTHROPIC_API_KEY="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"
+export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
+      <p class="mt-2">If you run behind Cloudflare Pages (<code>*.pages.dev</code>), use a descriptive <code>User-Agent</code> — clients sending <code>Python-urllib/*</code> or no user agent are blocked by Cloudflare at the edge (HTTP 403 / error 1010). Set <code>ANTHROPIC_CUSTOM_HEADERS="User-Agent: agentmesh-client/1.0"</code> in Claude Code if needed.</p>
+    </details>
     <form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">

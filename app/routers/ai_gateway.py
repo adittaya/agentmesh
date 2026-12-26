@@ -27,14 +27,23 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog, limits, quota
-from app.ai.adapters import ProviderCallError, call_provider
+from app.ai import anthropic_compat, catalog, limits, quota
+from app.ai.adapters import (
+    ChatStream,
+    ProviderCallError,
+    call_provider,
+    call_raw_messages,
+    iter_chat_sse,
+    open_chat_stream,
+    open_raw_messages_stream,
+)
 from app.ai.models import AIModel
 from app.ai.routing import (
     CREDENTIAL_ROTATIONS,
@@ -157,6 +166,9 @@ def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_Invoke = Callable[..., Awaitable[Any]]
+
+
 async def _route_and_call(
     db: AsyncSession,
     candidates: list[AIModel],
@@ -164,6 +176,9 @@ async def _route_and_call(
     *,
     allow_profile_fallback: bool = True,
     profile: dict[str, Any] | None = None,
+    _invoke: _Invoke | None = None,
+    extra_headers: dict[str, str] | None = None,
+    preserve_upstream_status: bool = False,
 ) -> tuple[Any, AIModel]:
     """Pick an account with quota for each candidate model and call the provider.
 
@@ -231,14 +246,17 @@ async def _route_and_call(
             attempts_here = overload_retries + int(model_has_hints)
             for attempt in range(attempts_here):
                 try:
-                    response = await call_provider(
+                    invoke = _invoke or call_provider
+                    kwargs: dict[str, Any] = {"base_url": base_url, "timeout": GATEWAY_TIMEOUT}
+                    if _invoke is not None and extra_headers:
+                        kwargs["extra_headers"] = extra_headers
+                    response = await invoke(
                         spec,
                         decrypt_secret(credential.secret_encrypted),
                         model.provider_model_id,
                         "chat",
                         payload,
-                        base_url=base_url,
-                        timeout=GATEWAY_TIMEOUT,
+                        **kwargs,
                     )
                     break
                 except ProviderCallError as exc:
@@ -247,7 +265,8 @@ async def _route_and_call(
                         db, credential, decision, exc,
                         instance_id=None, model_id=model.id, park_hinted=verified,
                     )
-                    last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
+                    status = exc.status_code if preserve_upstream_status and exc.status_code else 502
+                    last_provider_error = GatewayError(status, exc.message, "upstream_error", exc.code)
                     if decision.category == quota.ACCOUNT:
                         next_model = True
                         break
@@ -371,12 +390,98 @@ async def _profile_token_model(
     return model
 
 
+async def _resolve_gateway_context(
+    request: Request,
+    db: AsyncSession,
+    principal: dict[str, object],
+    requested_model: str,
+    *,
+    relax_profile_route_model: bool = False,
+) -> tuple[list[AIModel], str, dict[str, Any] | None, AIModel | None]:
+    """Resolve candidate models and profile settings for any gateway protocol."""
+
+    profile: dict[str, Any] | None = None
+    scoped_model = await _profile_token_model(db, principal)
+    if principal.get("profile_id"):
+        profile = next(
+            (
+                item
+                for item in await catalog.list_profiles(db)
+                if item["id"] == str(principal["profile_id"])
+            ),
+            None,
+        )
+    profile_route = getattr(request.state, "profile_route", None)
+    if profile_route:
+        project_id, profile_slug = profile_route
+        if project_id != get_project_id(db):
+            raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+        profile = next(
+            (item for item in await catalog.list_profiles(db) if item.get("slug") == profile_slug),
+            None,
+        )
+        if not profile or not profile.get("enabled") or not profile.get("model_id"):
+            raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
+        if scoped_model is not None and str(principal.get("profile_id")) != str(profile["id"]):
+            raise GatewayError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed")
+        scoped_model = await catalog.get_model(db, str(profile["model_id"]))
+        if scoped_model is None or not scoped_model.enabled:
+            raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
+    if scoped_model is not None:
+        aliases = {
+            value
+            for value in (
+                scoped_model.provider_model_id,
+                (scoped_model.display_name or "").strip(),
+            )
+            if value
+        }
+        # A profile-qualified URL already selects the model; Anthropic clients
+        # (e.g. Claude Code) typically send their own model label there.
+        if requested_model and requested_model not in aliases and not (
+            relax_profile_route_model and profile_route
+        ):
+            raise GatewayError(
+                403,
+                "This bearer token is scoped to one model profile and cannot use other models.",
+                "invalid_request_error",
+                "model_not_allowed",
+            )
+        return [scoped_model], requested_model or scoped_model.provider_model_id, profile, scoped_model
+    return await _resolve_models(db, requested_model), requested_model, profile, None
+
+
+def _open_stream_invoke(response_model: str) -> _Invoke:
+    async def _open_stream(
+        spec: Any,
+        api_key: str,
+        model: str,
+        operation: str,
+        request_body: dict[str, Any],
+        *,
+        base_url: str,
+        timeout: float,
+        extra_headers: dict[str, str] | None = None,
+    ) -> ChatStream:
+        return await open_chat_stream(
+            spec,
+            api_key,
+            model,
+            request_body,
+            base_url=base_url,
+            timeout=timeout,
+            requested_model=response_model,
+        )
+
+    return _open_stream
+
+
 @router.post("/chat/completions")
 async def gateway_chat_completions(
     request: Request,
     db: DbDep,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
-) -> JSONResponse:
+) -> Response:
     """OpenAI-compatible chat completions, routed through the quota engine."""
     try:
         body = await request.json()
@@ -384,78 +489,32 @@ async def gateway_chat_completions(
         return _error_response(GatewayError(400, "Request body must be valid JSON.", "invalid_request_error"))
     if not isinstance(body, dict):
         return _error_response(GatewayError(400, "Request body must be a JSON object.", "invalid_request_error"))
-    if body.get("stream"):
-        return _error_response(
-            GatewayError(
-                400,
-                "Streaming is not yet supported by the gateway; set \"stream\": false.",
-                "invalid_request_error",
-                "streaming_unsupported",
-            )
-        )
-    requested_model = str(body.get("model") or "")
+    streaming = bool(body.get("stream"))
     try:
-        profile: dict[str, Any] | None = None
-        scoped_model = await _profile_token_model(db, principal)
-        if principal.get("profile_id"):
-            profile = next(
-                (
-                    item
-                    for item in await catalog.list_profiles(db)
-                    if item["id"] == str(principal["profile_id"])
-                ),
-                None,
-            )
-        profile_route = getattr(request.state, "profile_route", None)
-        if profile_route:
-            project_id, profile_slug = profile_route
-            if project_id != get_project_id(db):
-                raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
-            profile = next(
-                (item for item in await catalog.list_profiles(db) if item.get("slug") == profile_slug),
-                None,
-            )
-            if not profile or not profile.get("enabled") or not profile.get("model_id"):
-                raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
-            if scoped_model is not None and str(principal.get("profile_id")) != str(profile["id"]):
-                raise GatewayError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed")
-            scoped_model = await catalog.get_model(db, str(profile["model_id"]))
-            if scoped_model is None or not scoped_model.enabled:
-                raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
-        if scoped_model is not None:
-            aliases = {
-                value
-                for value in (
-                    scoped_model.provider_model_id,
-                    (scoped_model.display_name or "").strip(),
-                )
-                if value
-            }
-            if requested_model and requested_model not in aliases:
-                raise GatewayError(
-                    403,
-                    "This bearer token is scoped to one model profile and cannot use other models.",
-                    "invalid_request_error",
-                    "model_not_allowed",
-                )
-            candidates = [scoped_model]
-            response_model = requested_model or scoped_model.provider_model_id
-        else:
-            candidates = await _resolve_models(db, requested_model)
-            response_model = requested_model
-        payload = _build_payload(body)
+        candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
+            request, db, principal, str(body.get("model") or "")
+        )
+        payload = body if streaming else _build_payload(body)
         response, served = await _route_and_call(
             db,
             candidates,
             payload,
             allow_profile_fallback=scoped_model is None,
             profile=profile,
+            _invoke=_open_stream_invoke(response_model) if streaming else None,
         )
     except GatewayError as exc:
         return _error_response(exc)
     except Exception as exc:  # pragma: no cover - defensive boundary
         logger.exception("AI gateway error")
         return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+    if streaming:
+        return StreamingResponse(
+            iter_chat_sse(response),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     return JSONResponse(status_code=200, content=_chat_completion_response(response_model, response, served))
 
 
@@ -466,10 +525,178 @@ async def profile_gateway_chat_completions(
     request: Request,
     db: DbDep,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
-) -> JSONResponse:
+) -> Response:
     """OpenAI-compatible chat endpoint bound to one project profile."""
     request.state.profile_route = (project_id, profile_slug)
     return await gateway_chat_completions(request, db, principal)
+
+
+def _anthropic_forward_headers(request: Request) -> dict[str, str]:
+    """Forward Claude Code's protocol headers without touching gateway auth."""
+
+    headers: dict[str, str] = {}
+    for key, value in request.headers.items():
+        low = key.lower()
+        if low in {"anthropic-version", "anthropic-beta", "anthropic-workspace-id"} or low.startswith(
+            "x-claude-code-"
+        ):
+            headers[low] = value
+    return headers
+
+
+def _raw_messages_invoke(headers: dict[str, str]) -> _Invoke:
+    async def _call(
+        spec: Any,
+        api_key: str,
+        model: str,
+        operation: str,
+        request_body: dict[str, Any],
+        *,
+        base_url: str,
+        timeout: float,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
+        merged = {**(extra_headers or {}), **headers}
+        if request_body.get("stream"):
+            return await open_raw_messages_stream(
+                spec, api_key, model, request_body,
+                base_url=base_url, timeout=timeout, extra_headers=merged,
+            )
+        return await call_raw_messages(
+            spec, api_key, model, request_body,
+            base_url=base_url, timeout=timeout, extra_headers=merged,
+        )
+
+    return _call
+
+
+@router.post("/messages")
+async def gateway_anthropic_messages(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Anthropic Messages API for Claude Code, OpenCode and Anthropic SDKs."""
+    try:
+        body = await request.json()
+    except Exception:
+        return anthropic_compat.anthropic_error_response(
+            GatewayError(400, "Request body must be valid JSON.", "invalid_request_error")
+        )
+    if not isinstance(body, dict):
+        return anthropic_compat.anthropic_error_response(
+            GatewayError(400, "Request body must be a JSON object.", "invalid_request_error")
+        )
+    streaming = bool(body.get("stream"))
+    forward_headers = _anthropic_forward_headers(request)
+    try:
+        candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
+            request, db, principal, str(body.get("model") or ""),
+            relax_profile_route_model=True,
+        )
+        specs = [await catalog.resolve_provider(db, item.provider_key) for item in candidates]
+        # An Anthropic upstream receives the client's Messages body, headers and
+        # SSE stream verbatim — beta features, thinking signatures, tool-use IDs
+        # and cache_control all survive untouched.
+        raw_upstream = bool(candidates) and all(spec is not None and spec.adapter == "anthropic" for spec in specs)
+        invoke: _Invoke | None = None
+        if raw_upstream:
+            invoke = _raw_messages_invoke(forward_headers)
+        elif streaming:
+            invoke = _open_stream_invoke(response_model)
+        payload = body if raw_upstream else anthropic_compat.anthropic_payload(body)
+        response, served = await _route_and_call(
+            db,
+            candidates,
+            payload,
+            allow_profile_fallback=scoped_model is None,
+            profile=profile,
+            _invoke=invoke,
+            extra_headers=forward_headers,
+            preserve_upstream_status=True,
+        )
+    except GatewayError as exc:
+        return anthropic_compat.anthropic_error_response(exc)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("Anthropic Messages gateway error")
+        return anthropic_compat.anthropic_error_response(
+            GatewayError(500, f"Gateway error: {exc}", "server_error")
+        )
+    if streaming:
+        sse = iter_chat_sse(response) if raw_upstream else anthropic_compat.iter_anthropic_sse(
+            iter_chat_sse(response), response_model
+        )
+        return StreamingResponse(
+            sse,
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    if raw_upstream:
+        passthrough_headers = {
+            key: value
+            for key, value in getattr(response, "response_headers", {}).items()
+            if key.lower().startswith("anthropic-") or key.lower() in {"retry-after", "request-id"}
+        }
+        return JSONResponse(status_code=200, content=response.raw, headers=passthrough_headers)
+    return JSONResponse(status_code=200, content=anthropic_compat.anthropic_response(response_model, response))
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/messages")
+async def profile_gateway_anthropic_messages(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Anthropic Messages endpoint bound to one project profile."""
+    request.state.profile_route = (project_id, profile_slug)
+    return await gateway_anthropic_messages(request, db, principal)
+
+
+@router.post("/messages/count_tokens")
+async def gateway_count_tokens(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Estimated token count for Anthropic clients that pre-flight context."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    try:
+        await _resolve_gateway_context(
+            request, db, principal, str(body.get("model") or ""),
+            relax_profile_route_model=True,
+        )
+    except GatewayError as exc:
+        return anthropic_compat.anthropic_error_response(exc)
+    payload = anthropic_compat.anthropic_payload(body)
+    text = "\n".join(
+        part.get("text", "")
+        for message in payload["messages"]
+        if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict)
+    )
+    return JSONResponse(status_code=200, content={"input_tokens": max(1, len(text) // 4)})
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/messages/count_tokens")
+async def profile_gateway_count_tokens(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Estimated token count bound to one project profile."""
+    request.state.profile_route = (project_id, profile_slug)
+    return await gateway_count_tokens(request, db, principal)
 
 
 @profile_router.get("/p/{project_id}/{profile_slug}/v1/models")

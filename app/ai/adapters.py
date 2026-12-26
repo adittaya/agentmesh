@@ -12,6 +12,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -79,6 +81,7 @@ class ProviderResponse:
     raw: dict[str, Any] = field(default_factory=dict)
     streamed_chunks: int = 0
     method: str = "native"
+    response_headers: dict[str, str] = field(default_factory=dict)
 
 
 def _base(spec: ProviderSpec, override: str) -> str:
@@ -157,8 +160,11 @@ async def _request(
     method: str = "POST",
     files: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    extra_headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     headers = auth_headers(spec, api_key)
+    if extra_headers:
+        headers.update(extra_headers)
     if files is not None:
         headers.pop("Content-Type", None)
     try:
@@ -178,14 +184,31 @@ async def _request(
 
 
 async def _request_json(
-    spec: ProviderSpec, api_key: str, url: str, payload: dict[str, Any], timeout: float
+    spec: ProviderSpec, api_key: str, url: str, payload: dict[str, Any], timeout: float,
+    *, extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    response = await _request(spec, api_key, url, payload, timeout=timeout)
+    response = await _request(spec, api_key, url, payload, timeout=timeout, extra_headers=extra_headers)
     try:
         data = response.json()
     except ValueError as exc:
         raise ProviderCallError("Provider returned invalid JSON.", code="upstream_error") from exc
     return data if isinstance(data, dict) else {}
+
+
+def _text_of(value: Any) -> str:
+    """Flatten Anthropic-style text content (str or list of text blocks)."""
+
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for block in value:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "\n".join(parts)
+    return ""
 
 
 def _text_of_messages(messages: list[dict[str, Any]]) -> str:
@@ -233,7 +256,16 @@ def _openai_messages(messages: list[dict[str, Any]], prompt: str) -> list[dict[s
             if not isinstance(part, dict):
                 continue
             kind = str(part.get("type") or "text")
-            if kind == "text":
+            if kind == "tool_result":
+                if converted:
+                    result.append({"role": role, "content": converted})
+                    converted = []
+                result.append({
+                    "role": "tool",
+                    "tool_call_id": str(part.get("tool_use_id") or ""),
+                    "content": _text_of(part.get("content")),
+                })
+            elif kind == "text":
                 converted.append({"type": "text", "text": str(part.get("text") or "")})
             elif kind == "image":
                 mime = str(part.get("mime") or "image/png")
@@ -246,7 +278,13 @@ def _openai_messages(messages: list[dict[str, Any]], prompt: str) -> list[dict[s
                 converted.append(
                     {"type": "input_audio", "input_audio": {"data": part.get("data", ""), "format": fmt}}
                 )
-        result.append({"role": role, "content": converted or ""})
+        entry = {"role": role, "content": converted or ""}
+        # Preserve multi-turn tool use verbatim for OpenAI-compatible providers.
+        for extra_key in ("tool_calls", "tool_call_id", "name"):
+            if message.get(extra_key) is not None:
+                entry[extra_key] = message[extra_key]
+        if entry["content"] or len(entry) > 2 or not result:
+            result.append(entry)
     return result
 
 
@@ -297,10 +335,11 @@ async def _openai_chat(
     timeout: float,
 ) -> ProviderResponse:
     url = f"{_base(spec, base_url)}/chat/completions"
-    body: dict[str, Any] = {
-        "model": _model_id(model),
-        "messages": _openai_messages(payload.get("messages") or [], str(payload.get("prompt") or "")),
-    }
+    messages = _openai_messages(payload.get("messages") or [], str(payload.get("prompt") or ""))
+    system = payload.get("system")
+    if system and not any(item.get("role") == "system" for item in messages):
+        messages.insert(0, {"role": "system", "content": str(system)})
+    body: dict[str, Any] = {"model": _model_id(model), "messages": messages}
     body.update(_openai_options(payload.get("options") or {}))
     tools = payload.get("tools")
     if isinstance(tools, list) and tools:
@@ -506,8 +545,26 @@ _GEMINI_HANDLED_OPTION_KEYS: frozenset[str] = frozenset(
         "stream",
         "tools",
         "model",
+        "stop_sequences",
+        "thinking",
     }
 )
+
+
+def _anthropic_thinking_level(options: dict[str, Any]) -> str | None:
+    """Map Claude Code's thinking / effort knobs onto a Gemini thinking level."""
+
+    output = options.get("output_config")
+    effort = output.get("effort") if isinstance(output, dict) else None
+    if isinstance(effort, str) and effort.strip():
+        return effort.strip().upper()
+    thinking = options.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+        budget = thinking.get("budget_tokens")
+        if isinstance(budget, (int, float)) and budget > 0:
+            return "HIGH" if budget >= 8000 else "MEDIUM" if budget >= 3000 else "LOW"
+        return "MEDIUM"
+    return None
 
 
 def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
@@ -548,12 +605,18 @@ def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
             else:
                 config[target] = options[key]
 
+    stop_sequences = options.get("stop_sequences")
+    if isinstance(stop_sequences, list) and stop_sequences:
+        config["stopSequences"] = [str(value) for value in stop_sequences]
+
     thinking = dict(config.get("thinkingConfig") or {})
-    effort = options.get("thinking_level") or options.get("reasoning_effort")
+    effort = options.get("thinking_level") or options.get("reasoning_effort") or _anthropic_thinking_level(options)
     if isinstance(effort, str) and effort.strip():
         thinking["thinkingLevel"] = effort.strip().upper()
     if isinstance(options.get("thinking_summaries"), str):
         thinking["includeThoughts"] = options["thinking_summaries"].strip().lower() == "auto"
+    elif isinstance(options.get("thinking"), dict) and options["thinking"].get("type") == "enabled":
+        thinking.setdefault("includeThoughts", True)
     native_thinking = options.get("thinkingConfig")
     if isinstance(native_thinking, dict):
         thinking.update(native_thinking)
@@ -587,10 +650,113 @@ def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
             {
                 "name": str(function.get("name") or ""),
                 "description": str(function.get("description") or ""),
-                "parameters": function.get("parameters") or {},
+                "parameters": function.get("parameters") or function.get("input_schema") or {},
             }
         )
     return [{"function_declarations": declarations}] if declarations else []
+
+
+def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build Gemini multi-turn ``contents``, including tool calls and results."""
+
+    messages = payload.get("messages") or []
+    tool_names: dict[str, str] = {}
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or []:
+            if isinstance(call, dict):
+                fn = call.get("function") if isinstance(call.get("function"), dict) else call
+                if call.get("id") and fn.get("name"):
+                    tool_names[str(call["id"])] = str(fn["name"])
+
+    simple = len(messages) <= 1 and not any(
+        isinstance(m, dict) and (m.get("tool_calls") or m.get("role") == "tool")
+        for m in messages
+    )
+    if simple:
+        return [{"role": "user", "parts": _gemini_parts(payload)}]
+
+    contents: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = "model" if message.get("role") in {"assistant", "model"} else "user"
+        parts: list[dict[str, Any]] = []
+        content = message.get("content")
+
+        def _add_text(text: str) -> None:
+            parts.extend({"text": line} for line in text.splitlines() if line.strip())
+
+        if isinstance(content, str):
+            _add_text(content)
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                kind = str(part.get("type") or "text")
+                if kind == "text" and isinstance(part.get("text"), str):
+                    _add_text(part["text"])
+                elif kind in {"image", "audio", "video"} and isinstance(part.get("data"), str):
+                    parts.append({
+                        "inline_data": {
+                            "mime_type": str(part.get("mime") or "application/octet-stream"),
+                            "data": part["data"],
+                        }
+                    })
+                elif kind == "tool_result":
+                    name = str(part.get("name") or tool_names.get(str(part.get("tool_use_id") or "")) or "")
+                    result = part.get("content")
+                    text = _text_of(result)
+                    response: dict[str, Any] = {"result": text or json.dumps(result or {})}
+                    if part.get("is_error"):
+                        response["error"] = True
+                    parts.append({"functionResponse": {"name": name, "response": response}})
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function") if isinstance(call.get("function"), dict) else call
+            try:
+                args = json.loads(str(fn.get("arguments") or "{}"))
+            except ValueError:
+                args = {}
+            parts.append({
+                "functionCall": {
+                    "name": str(fn.get("name") or ""),
+                    "args": args if isinstance(args, dict) else {},
+                }
+            })
+        if message.get("role") == "tool":
+            parts.append({
+                "functionResponse": {
+                    "name": str(message.get("name") or ""),
+                    "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},
+                }
+            })
+        if parts:
+            contents.append({"role": role, "parts": parts})
+    if not contents and payload.get("prompt"):
+        contents.append({"role": "user", "parts": [{"text": str(payload["prompt"])}]})
+    return contents
+
+
+def _gemini_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
+    """Build the native Gemini generateContent request body."""
+
+    body: dict[str, Any] = {"contents": _gemini_contents(payload)}
+    options = payload.get("options") or {}
+    generation_config = _gemini_generation_config(options)
+    if generation_config:
+        body["generationConfig"] = generation_config
+    system_instruction = options.get("systemInstruction") or payload.get("system")
+    if isinstance(system_instruction, str) and system_instruction:
+        body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+    elif isinstance(system_instruction, dict):
+        body["systemInstruction"] = system_instruction
+    tools = _gemini_tools(payload.get("tools"))
+    if tools:
+        body["tools"] = tools
+    return body
 
 
 async def _call_gemini(
@@ -633,23 +799,10 @@ async def _call_gemini(
                 + [f"[{i}] {str(doc)[:2000]}" for i, doc in enumerate(documents)]
             )
             payload = {"prompt": prompt}
-        contents = [{"role": "user", "parts": _gemini_parts(payload)}]
-        body: dict[str, Any] = {"contents": contents}
-        options = payload.get("options") or {}
-        generation_config = _gemini_generation_config(options)
-        if generation_config:
-            body["generationConfig"] = generation_config
-        system_instruction = options.get("systemInstruction")
-        if isinstance(system_instruction, str) and system_instruction:
-            body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
-        elif isinstance(system_instruction, dict):
-            body["systemInstruction"] = system_instruction
-        tools = _gemini_tools(payload.get("tools"))
-        if tools:
-            body["tools"] = tools
         endpoint = "streamGenerateContent?alt=sse" if payload.get("stream") else "generateContent"
         data = await _request_json(
-            spec, api_key, f"{base}/models/{model_path}:{endpoint}", body, timeout
+            spec, api_key, f"{base}/models/{model_path}:{endpoint}",
+            _gemini_chat_body(payload), timeout
         )
         candidates = data.get("candidates")
         candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
@@ -720,6 +873,42 @@ def _anthropic_content(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return merged
 
 
+def _anthropic_chat_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
+    """Build the native Anthropic messages request body."""
+
+    options = payload.get("options") or {}
+    body: dict[str, Any] = {
+        "model": _model_id(model),
+        "max_tokens": int(options.get("max_tokens") or 1024),
+        "messages": _anthropic_content(payload),
+    }
+    if payload.get("system"):
+        body["system"] = str(payload["system"])
+    # Forward unrecognized/future options verbatim; the provider decides validity.
+    handled = {"max_tokens", "temperature", "messages", "model", "tools"}
+    for key, value in options.items():
+        if key not in handled and value is not None:
+            body[key] = value
+    if options.get("temperature") is not None:
+        body["temperature"] = float(options["temperature"])
+    tools = payload.get("tools")
+    if isinstance(tools, list) and tools:
+        converted: list[dict[str, Any]] = []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+            converted.append(
+                {
+                    "name": str(function.get("name") or ""),
+                    "description": str(function.get("description") or ""),
+                    "input_schema": function.get("parameters") or function.get("input_schema") or {"type": "object", "properties": {}},
+                }
+            )
+        body["tools"] = converted
+    return body
+
+
 async def _call_anthropic(
     spec: ProviderSpec,
     api_key: str,
@@ -743,36 +932,9 @@ async def _call_anthropic(
             + [f"[{i}] {str(doc)[:2000]}" for i, doc in enumerate(documents)]
         )
         payload = {"prompt": prompt, "options": {"temperature": 0}}
-    options = payload.get("options") or {}
-    body: dict[str, Any] = {
-        "model": _model_id(model),
-        "max_tokens": int(options.get("max_tokens") or 1024),
-        "messages": _anthropic_content(payload),
-    }
-    # Forward unrecognized/future options verbatim; the provider decides validity.
-    handled = {"max_tokens", "temperature", "messages", "model", "tools"}
-    for key, value in options.items():
-        if key not in handled and value is not None:
-            body[key] = value
-    if options.get("temperature") is not None:
-        body["temperature"] = float(options["temperature"])
-    tools = payload.get("tools")
-    if isinstance(tools, list) and tools:
-        converted: list[dict[str, Any]] = []
-        for tool in tools:
-            if not isinstance(tool, dict):
-                continue
-            function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
-            converted.append(
-                {
-                    "name": str(function.get("name") or ""),
-                    "description": str(function.get("description") or ""),
-                    "input_schema": function.get("parameters") or {"type": "object", "properties": {}},
-                }
-            )
-        body["tools"] = converted
     data = await _request_json(
-        spec, api_key, f"{_base(spec, base_url)}/messages", body, timeout
+        spec, api_key, f"{_base(spec, base_url)}/messages",
+        _anthropic_chat_body(payload, model), timeout
     )
     text_parts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
@@ -870,3 +1032,440 @@ async def stream_provider(
         return
     if result.text:
         yield result.text
+
+
+@dataclass
+class ChatStream:
+    """An established upstream SSE response for one provider credential."""
+
+    spec: ProviderSpec
+    response: httpx.Response
+    client: httpx.AsyncClient
+    model: str
+    requested_model: str
+    raw: bool = False
+
+    async def aclose(self) -> None:
+        try:
+            await self.response.aclose()
+        finally:
+            await self.client.aclose()
+
+
+def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
+    """Merge ``extra_body`` over an OpenAI-shaped streaming request body."""
+
+    merged = {key: value for key, value in body.items() if key != "extra_body" and value is not None}
+    extra = body.get("extra_body")
+    if isinstance(extra, dict):
+        merged.update({key: value for key, value in extra.items() if value is not None})
+    merged["model"] = _model_id(model)
+    merged["stream"] = True
+    return merged
+
+
+def _native_stream_body(
+    spec: ProviderSpec, body: dict[str, Any], model: str, base_url: str
+) -> tuple[str, dict[str, Any]]:
+    """Build the native URL and JSON body for a streaming chat request."""
+
+    base = _base(spec, base_url)
+    merged = _merge_stream_body(body, model)
+    if spec.adapter == "openai_compatible":
+        return f"{base}/chat/completions", merged
+    payload = {
+        "messages": merged.get("messages") or [],
+        "prompt": "",
+        "system": merged.get("system"),
+        "options": {
+            key: value
+            for key, value in merged.items()
+            if key not in {"messages", "model", "stream", "tools"}
+        },
+        "stream": True,
+        "tools": merged.get("tools") or [],
+    }
+    if spec.adapter == "gemini":
+        return (
+            f"{base}/models/{_model_id(model)}:streamGenerateContent?alt=sse",
+            _gemini_chat_body(payload),
+        )
+    if spec.adapter == "anthropic":
+        return f"{base}/messages", _anthropic_chat_body(payload, model)
+    raise ProviderCallError(f"Unsupported adapter: {spec.adapter}", code="capability_unsupported")
+
+
+async def open_chat_stream(
+    spec: ProviderSpec,
+    api_key: str,
+    model: str,
+    body: dict[str, Any],
+    *,
+    base_url: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+    requested_model: str = "",
+) -> ChatStream:
+    """Open an upstream streaming chat response before sending client bytes.
+
+    Any provider rejection (including 429/5xx) is raised as a
+    :class:`ProviderCallError` while no client bytes have been delivered, so the
+    gateway can apply quota policy and rotate to another key. Once this returns,
+    the stream belongs to the client and is never retried or rotated.
+    """
+
+    url, payload = _native_stream_body(spec, body, model, base_url)
+    headers = auth_headers(spec, api_key)
+    headers["Accept"] = "text/event-stream"
+    client = httpx.AsyncClient(timeout=timeout)
+    try:
+        request = httpx.Request("POST", url, headers=headers, json=payload)
+        response = await client.send(request, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise ProviderCallError(
+            f"{spec.name} request failed: {exc.__class__.__name__}",
+            code="provider_unavailable",
+            retryable=True,
+        ) from exc
+    if response.status_code >= 400:
+        try:
+            await response.aread()
+            error = _response_error(response)
+        finally:
+            await response.aclose()
+            await client.aclose()
+        raise error
+    return ChatStream(
+        spec=spec,
+        response=response,
+        client=client,
+        model=model,
+        requested_model=requested_model or model,
+    )
+
+
+def _raw_anthropic_body(body: dict[str, Any], model: str) -> dict[str, Any]:
+    """Preserve an Anthropic Messages body verbatim, swapping only the model id."""
+
+    raw = {key: value for key, value in body.items() if value is not None}
+    raw["model"] = _model_id(model)
+    return raw
+
+
+async def call_raw_messages(
+    spec: ProviderSpec,
+    api_key: str,
+    model: str,
+    body: dict[str, Any],
+    *,
+    base_url: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+    extra_headers: dict[str, str] | None = None,
+) -> ProviderResponse:
+    """Call an Anthropic upstream with the client's Messages body verbatim."""
+
+    response = await _request(
+        spec,
+        api_key,
+        f"{_base(spec, base_url)}/messages",
+        _raw_anthropic_body(body, model),
+        timeout=timeout,
+        extra_headers=extra_headers,
+    )
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise ProviderCallError("Provider returned invalid JSON.", code="upstream_error") from exc
+    if not isinstance(data, dict):
+        raise ProviderCallError("Provider returned invalid JSON.", code="upstream_error")
+    text_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for block in data.get("content") or []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            text_parts.append(block["text"])
+        elif block.get("type") == "tool_use":
+            tool_calls.append({
+                "id": block.get("id"),
+                "type": "function",
+                "function": {
+                    "name": block.get("name"),
+                    "arguments": json.dumps(block.get("input") or {}),
+                },
+            })
+    return ProviderResponse(
+        provider_key=spec.key,
+        model_id=model,
+        operation="chat",
+        text="".join(text_parts)[:MAX_RESPONSE_CHARS],
+        tool_calls=tool_calls,
+        usage=data.get("usage") if isinstance(data.get("usage"), dict) else {},
+        raw=data,
+        response_headers=dict(response.headers),
+    )
+
+
+async def open_raw_messages_stream(
+    spec: ProviderSpec,
+    api_key: str,
+    model: str,
+    body: dict[str, Any],
+    *,
+    base_url: str = "",
+    timeout: float = DEFAULT_TIMEOUT,
+    extra_headers: dict[str, str] | None = None,
+) -> ChatStream:
+    """Open an Anthropic upstream SSE stream, preserving the client body verbatim."""
+
+    headers = auth_headers(spec, api_key)
+    if extra_headers:
+        headers.update(extra_headers)
+    headers["Accept"] = "text/event-stream"
+    client = httpx.AsyncClient(timeout=timeout)
+    try:
+        request = httpx.Request(
+            "POST",
+            f"{_base(spec, base_url)}/messages",
+            headers=headers,
+            json=_raw_anthropic_body(body, model),
+        )
+        response = await client.send(request, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise ProviderCallError(
+            f"{spec.name} request failed: {exc.__class__.__name__}",
+            code="provider_unavailable",
+            retryable=True,
+        ) from exc
+    if response.status_code >= 400:
+        try:
+            await response.aread()
+            error = _response_error(response)
+        finally:
+            await response.aclose()
+            await client.aclose()
+        raise error
+    return ChatStream(
+        spec=spec,
+        response=response,
+        client=client,
+        model=model,
+        requested_model=str(body.get("model") or model),
+        raw=True,
+    )
+
+
+def _sse_frame(event: dict[str, Any]) -> bytes:
+    return f"data: {json.dumps(event, ensure_ascii=False, separators=(',', ':'))}\n\n".encode("utf-8")
+
+
+_DONE_FRAME = b"data: [DONE]\n\n"
+
+
+def _openai_chunk(model: str, chunk_id: str, created: int, delta: dict[str, Any],
+                  finish_reason: str | None = None, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    chunk: dict[str, Any] = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+    }
+    if usage:
+        chunk["usage"] = usage
+    return chunk
+
+
+async def _iter_sse_data(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    """Yield parsed JSON payloads from SSE ``data:`` frames."""
+
+    data_lines: list[str] = []
+    async for line in response.aiter_lines():
+        if line == "":
+            if data_lines:
+                raw = "\n".join(data_lines)
+                data_lines = []
+                if raw != "[DONE]":
+                    try:
+                        payload = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(payload, dict):
+                        yield payload
+            continue
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if data_lines:
+        raw = "\n".join(data_lines)
+        if raw != "[DONE]":
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                return
+            if isinstance(payload, dict):
+                yield payload
+
+
+_GEMINI_FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "content_filter",
+    "RECITATION": "content_filter",
+    "BLOCKLIST": "content_filter",
+    "PROHIBITED_CONTENT": "content_filter",
+    "SPII": "content_filter",
+}
+
+
+def _map_usage(usage: Any) -> dict[str, int]:
+    """Best-effort mapping of provider usage onto OpenAI's token counts."""
+    if not isinstance(usage, dict):
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    prompt = (
+        usage.get("prompt_tokens")
+        or usage.get("input_tokens")
+        or usage.get("promptTokenCount")
+        or 0
+    )
+    completion = (
+        usage.get("completion_tokens")
+        or usage.get("output_tokens")
+        or usage.get("candidatesTokenCount")
+        or 0
+    )
+    total = usage.get("total_tokens") or usage.get("totalTokenCount") or (int(prompt) + int(completion))
+    return {
+        "prompt_tokens": int(prompt or 0),
+        "completion_tokens": int(completion or 0),
+        "total_tokens": int(total or 0),
+    }
+
+
+async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -> AsyncIterator[bytes]:
+    finished = False
+    usage: dict[str, Any] | None = None
+    tool_index = 0
+    async for event in _iter_sse_data(stream.response):
+        if event.get("usageMetadata"):
+            usage = _map_usage(event["usageMetadata"])
+        candidates = event.get("candidates")
+        candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
+        if not isinstance(candidate, dict):
+            continue
+        content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
+        parts = content.get("parts") if isinstance(content.get("parts"), list) else []
+        delta: dict[str, Any] = {}
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                key = "reasoning_content" if part.get("thought") else "content"
+                delta[key] = delta.get(key, "") + text
+            call = part.get("functionCall")
+            if isinstance(call, dict):
+                calls = delta.setdefault("tool_calls", [])
+                calls.append({
+                    "index": tool_index,
+                    "id": f"call_{uuid.uuid4().hex[:16]}",
+                    "type": "function",
+                    "function": {
+                        "name": str(call.get("name") or ""),
+                        "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
+                    },
+                })
+                tool_index += 1
+        finish = _GEMINI_FINISH_REASONS.get(str(candidate.get("finishReason") or ""))
+        if delta or finish:
+            yield _sse_frame(_openai_chunk(
+                stream.requested_model, chunk_id, created, delta, finish,
+                usage if finish else None,
+            ))
+        if finish:
+            finished = True
+            usage = None
+    if not finished or usage:
+        yield _sse_frame(_openai_chunk(
+            stream.requested_model, chunk_id, created, {}, "stop" if not finished else None, usage
+        ))
+    yield _DONE_FRAME
+
+
+async def _iter_anthropic_chunks(stream: ChatStream, chunk_id: str, created: int) -> AsyncIterator[bytes]:
+    finished = False
+    usage: dict[str, Any] | None = None
+    tool_blocks: dict[int, dict[str, str]] = {}
+    async for event in _iter_sse_data(stream.response):
+        kind = event.get("type")
+        if kind == "content_block_start":
+            block = event.get("content_block") if isinstance(event.get("content_block"), dict) else {}
+            if block.get("type") == "tool_use":
+                index = int(event.get("index") or 0)
+                tool_blocks[index] = {"id": str(block.get("id") or ""), "name": str(block.get("name") or "")}
+        elif kind == "content_block_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                yield _sse_frame(_openai_chunk(
+                    stream.requested_model, chunk_id, created, {"content": delta["text"]}
+                ))
+            elif delta.get("type") == "thinking_delta" and isinstance(delta.get("thinking"), str):
+                yield _sse_frame(_openai_chunk(
+                    stream.requested_model, chunk_id, created, {"reasoning_content": delta["thinking"]}
+                ))
+            elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                index = int(event.get("index") or 0)
+                info = tool_blocks.setdefault(index, {"id": "", "name": ""})
+                yield _sse_frame(_openai_chunk(
+                    stream.requested_model, chunk_id, created,
+                    {"tool_calls": [{
+                        "index": index,
+                        "id": info["id"],
+                        "type": "function",
+                        "function": {"name": info["name"], "arguments": delta["partial_json"]},
+                    }]},
+                ))
+        elif kind == "message_delta":
+            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+            usage = _map_usage(event.get("usage"))
+            reason = {"end_turn": "stop", "max_tokens": "length", "stop_sequence": "stop"}.get(
+                str(delta.get("stop_reason") or "")
+            )
+            if reason:
+                finished = True
+                yield _sse_frame(_openai_chunk(
+                    stream.requested_model, chunk_id, created, {}, reason, usage
+                ))
+        elif kind == "message_stop":
+            finished = True
+    if not finished:
+        yield _sse_frame(_openai_chunk(
+            stream.requested_model, chunk_id, created, {}, "stop", usage
+        ))
+    yield _DONE_FRAME
+
+
+async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
+    """Yield SSE bytes for the client, then always close the upstream stream."""
+
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
+    created = int(time.time())
+    try:
+        if stream.raw:
+            async for raw in stream.response.aiter_raw():
+                yield raw
+        elif stream.spec.adapter == "openai_compatible":
+            # OpenAI-compatible SSE is forwarded byte-for-byte, including
+            # provider-specific chunk fields and [DONE] framing.
+            async for raw in stream.response.aiter_raw():
+                yield raw
+        elif stream.spec.adapter == "gemini":
+            async for frame in _iter_gemini_chunks(stream, chunk_id, created):
+                yield frame
+        elif stream.spec.adapter == "anthropic":
+            async for frame in _iter_anthropic_chunks(stream, chunk_id, created):
+                yield frame
+        else:
+            raise ProviderCallError(f"Unsupported adapter: {stream.spec.adapter}", code="capability_unsupported")
+    finally:
+        await stream.aclose()
