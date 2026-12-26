@@ -985,7 +985,7 @@
       <pre class="mono"><code>export AGENTMESH_API_KEY="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"</code></pre>
       <pre class="mono"><code>{
   "$schema": "https://opencode.ai/config.json",
-  "model": "agentmesh/{{ (profile_model.provider_model_id if profile_model else profile.model_id) | replace('models/', '') }}",
+  "model": "agentmesh/{{ (profile_model.model_id if profile_model else profile.model_id) | replace('models/', '') }}",
   "providers": {
     "agentmesh": {
       "name": "AgentMesh",
@@ -996,9 +996,9 @@
         "apiKey": "{env:AGENTMESH_API_KEY}"
       },
       "models": {
-        "{{ (profile_model.provider_model_id if profile_model else profile.model_id) | replace('models/', '') }}": {
+        "{{ (profile_model.model_id if profile_model else profile.model_id) | replace('models/', '') }}": {
           "name": "{{ profile.name }}",
-          "modelID": "{{ profile_model.provider_model_id if profile_model else profile.model_id }}"
+          "modelID": "{{ profile_model.model_id if profile_model else profile.model_id }}"
         }
       }
     }
