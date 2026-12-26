@@ -64,5 +64,7 @@ cloudflare/.dev.vars
 env.local.sh
 .render-credentials.local.json
 render-credentials.local.json
+.cloudflare-credentials.local.json
+cloudflare-credentials.local.json
 .env.*.local
 .env.*.local.sh
