@@ -467,10 +467,12 @@ async def _resolve_gateway_context(
             )
             if value
         }
-        # A profile-qualified URL already selects the model; Anthropic clients
-        # (e.g. Claude Code) typically send their own model label there.
+        # A profile-qualified URL already selects the one model this token may
+        # use; clients (OpenCode, Claude Code) send their own labels there, so
+        # ignore the requested model on that route. Plain /v1 still enforces the
+        # token's single-model scope.
         if requested_model and requested_model not in aliases and not (
-            relax_profile_route_model and profile_route
+            profile_route or relax_profile_route_model
         ):
             raise GatewayError(
                 403,
@@ -478,7 +480,12 @@ async def _resolve_gateway_context(
                 "invalid_request_error",
                 "model_not_allowed",
             )
-        return [scoped_model], requested_model or scoped_model.provider_model_id, profile, scoped_model
+        response_model = (
+            scoped_model.provider_model_id
+            if profile_route and requested_model not in aliases
+            else requested_model or scoped_model.provider_model_id
+        )
+        return [scoped_model], response_model, profile, scoped_model
     return await _resolve_models(db, requested_model), requested_model, profile, None
 
 

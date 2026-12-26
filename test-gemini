@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Launch OpenCode directly in the AgentMesh ai-studio profile (Gemini 4 Helium).
+set -euo pipefail
+
+if [ -z "${AGENTMESH_API_KEY:-}" ] && [ -f "$HOME/.config/opencode/custom-api.env" ]; then
+  export AGENTMESH_API_KEY="$(tr -d '\r\n' < "$HOME/.config/opencode/custom-api.env")"
+fi
+: "${AGENTMESH_API_KEY:?Set AGENTMESH_API_KEY to your am_pt_ profile token}"
+
+exec opencode -m agentmesh/gemini-4-helium "$@"

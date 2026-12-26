@@ -272,6 +272,17 @@ def test_profile_token_accepts_bare_gemini_model_id(
     assert denied.json()["error"]["code"] == "model_not_allowed"
     assert len(calls) == 2
 
+    # A profile-qualified URL pins the model itself; clients may send their own
+    # provider-qualified label there.
+    profile_route = client.post(
+        "/p/default/helium/v1/chat/completions",
+        json={**body, "model": "agentmesh/gemini-4-helium#default"},
+        headers=headers,
+    )
+    assert profile_route.status_code == 200, profile_route.text
+    assert profile_route.json()["model"] == "models/pt-helium"
+    assert len(calls) == 3
+
 
 def test_profile_token_bridge_allows_only_its_provider(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
