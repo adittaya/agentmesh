@@ -24,7 +24,6 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
-
 import logging
 import time
 import uuid
@@ -45,7 +44,7 @@ from app.security import decrypt_secret, require_api_scope
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
-profile_router = APIRouter(tags=["AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
+profile_router = APIRouter(tags=["AI Gateway"])
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 GATEWAY_TIMEOUT = 90.0
@@ -191,7 +190,14 @@ async def _route_and_call(
                 continue  # this account is at its limit for THIS model; try another
             response = None
             next_model = False
-            for attempt in range(overload_retries):
+            verified = False
+            # When the model carries provider-advertised RPM/RPD hints, a
+            # key-scoped refusal gets exactly one more call on the same key to
+            # confirm the limit before rotation parks it until the daily reset.
+            rpm_hint, rpd_hint = await limits.model_rate_hint(db, model.id)
+            model_has_hints = rpm_hint is not None or rpd_hint is not None
+            attempts_here = overload_retries + int(model_has_hints)
+            for attempt in range(attempts_here):
                 try:
                     response = await call_provider(
                         spec,
@@ -205,11 +211,23 @@ async def _route_and_call(
                     break
                 except ProviderCallError as exc:
                     decision = quota.classify_error(exc)
-                    await apply_quota_state(db, credential, decision, exc, instance_id=None, model_id=model.id)
+                    await apply_quota_state(
+                        db, credential, decision, exc,
+                        instance_id=None, model_id=model.id, park_hinted=verified,
+                    )
                     last_provider_error = GatewayError(502, exc.message, "upstream_error", exc.code)
                     if decision.category == quota.ACCOUNT:
                         next_model = True
                         break
+                    if (
+                        not verified
+                        and model_has_hints
+                        and decision.rotate
+                        and decision.category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                    ):
+                        # One more call on this same key to check it still works.
+                        verified = True
+                        continue
                     if decision.category in (quota.OVERLOAD, quota.SERVER):
                         if attempt + 1 < overload_retries:
                             await asyncio.sleep(0.2 * (attempt + 1))

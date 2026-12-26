@@ -2184,7 +2184,7 @@ def test_wizard_five_step_flow_creates_profile_with_existing_account(
     assert cred_count == 1  # reused the existing account — no duplicate
     assert use_case == "video_generation"
     assert mode == "flexible"
-    assert pinned == cred_id
+    assert pinned is None  # discovery key is not pinned; profile rotates across provider keys
 
 
 def test_wizard_step_one_custom_provider_creates_connection(
@@ -2395,7 +2395,7 @@ def test_wizard_confirm_creates_profile_with_detected_use_case(
     assert use_case == "video_generation"
     assert mode == "flexible"
     assert window is None
-    assert credential_id is not None  # pinned to the wizard's account
+    assert credential_id is None  # discovery key is not pinned; profile rotates across provider keys
 
     detail = client.get(response.headers["location"])
     assert detail.status_code == 200

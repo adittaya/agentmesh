@@ -11,9 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.ai import catalog, discovery, limits, routing
-from app.ai.models import AICredentialModelQuota, AIModel, AIModelProfile
+from app.ai import catalog, discovery, limits, quota, routing
+from app.ai.models import AICredentialModelQuota, AIModel, AIModelProfile, AIProviderCredential
 from app.database import AsyncSessionLocal
+from tests.test_ai_bridge import _mock_bridge
 
 _RealClient = httpx.AsyncClient
 
@@ -316,3 +317,204 @@ def test_provider_model_limits_form_and_one_step_duplicate_profile(
         'name="rpd_limit"',
     ):
         assert field in dup_page.text
+
+
+def _gemini_quota_429() -> httpx.Response:
+    return httpx.Response(
+        429,
+        json={
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "message": (
+                    "Quota exceeded for metric: "
+                    "generativelanguage.googleapis.com/generate_content_requests_per_minute, "
+                    "limit: 5, model: gemini-helium"
+                ),
+            }
+        },
+    )
+
+
+def _chat_ok() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "cmpl-ok",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        },
+    )
+
+
+async def _credential_state(credential_id: str) -> tuple[str, str, Any, Any]:
+    from app.models import as_utc
+
+    async with AsyncSessionLocal() as db:
+        row = await db.get(AIProviderCredential, credential_id)
+        assert row is not None
+        return (
+            row.status,
+            row.unavailable_reason,
+            as_utc(row.cooldown_until) if row.cooldown_until else None,
+            as_utc(row.quota_reset_at) if row.quota_reset_at else None,
+        )
+
+
+def test_gateway_verifies_same_key_then_rotates_and_parks_until_daily_reset(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 20))
+
+    seen: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers.get("x-goog-api-key") or ""
+        seen.append(key)
+        return _gemini_quota_429() if key == "key-1" else _chat_ok()
+
+    _mock_provider(monkeypatch, _handler)
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gemini-helium", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 200, resp.text
+    # One confirmation call on key-1 before rotating to key-2.
+    assert seen == ["key-1", "key-1", "key-2"]
+
+    status, reason, cooldown, reset_at = client.portal.call(lambda: _credential_state(first))
+    expected = quota.next_utc_midnight()
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
+    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
+    assert reset_at is not None and abs((reset_at - expected).total_seconds()) < 5
+
+
+def test_gateway_verification_success_keeps_same_key_healthy(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 20))
+
+    seen: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("x-goog-api-key") or "")
+        return _gemini_quota_429() if len(seen) == 1 else _chat_ok()
+
+    _mock_provider(monkeypatch, _handler)
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"model": "gemini-helium", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen == ["key-1", "key-1"]
+    status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
+    assert status == "healthy"
+    assert cooldown is None
+    assert reason != "rpd_rotation"
+
+
+async def _create_routing_instance(provider: str, model_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        instance = await catalog.create_instance(
+            db,
+            name="Rate hints instance",
+            slug="rate-hints-instance",
+            description="test instance",
+            instance_type="provider",
+            provider_key=provider,
+            provider_keys=[],
+            routing_policy="priority",
+        )
+        await catalog.assign_model(db, instance.id, model_id)
+        return instance.id
+
+
+def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.ai.routing.asyncio.sleep", _instant)
+    _signin(client)
+    first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 20))
+    instance_id = client.portal.call(lambda: _create_routing_instance("gemini", model_id))
+
+    seen: list[str] = []
+
+    async def _capture(spec, api_key, model_, operation, payload=None, **kwargs):
+        seen.append(api_key)
+        if api_key == "key-1":
+            from app.ai.adapters import ProviderCallError
+
+            raise ProviderCallError(
+                "Quota exceeded for metric: "
+                "generativelanguage.googleapis.com/generate_content_requests_per_minute, "
+                "limit: 5, model: gemini-helium",
+                code="http_429",
+                status_code=429,
+            )
+        from app.ai.adapters import ProviderResponse
+
+        return ProviderResponse(provider_key=spec.key, model_id=model_, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+
+    async def _run() -> Any:
+        async with AsyncSessionLocal() as db:
+            instance = await catalog.get_instance(db, instance_id)
+            assert instance is not None
+            return await routing.execute(db, instance, "chat", {"prompt": "hi"})
+
+    result = client.portal.call(_run)
+    assert result.response.text == "ok"
+    assert result.credential_id != first
+    assert seen == ["key-1", "key-1", "key-2"]
+
+    status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
+    expected = quota.next_utc_midnight()
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
+    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
+
+
+def test_bridge_verifies_same_key_then_rotates_and_parks(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-4-helium"))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 20))
+
+    seen: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers.get("x-goog-api-key") or ""
+        seen.append(key)
+        return _gemini_quota_429() if key == "key-1" else httpx.Response(200, json={"ok": True})
+
+    _mock_bridge(monkeypatch, _handler)
+    resp = client.post(
+        "/v1/bridge/gemini/v1beta/models/gemini-4-helium:generateContent",
+        json={"contents": [{"parts": [{"text": "hi"}]}]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen == ["key-1", "key-1", "key-2"]
+
+    status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
+    expected = quota.next_utc_midnight()
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
+    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5

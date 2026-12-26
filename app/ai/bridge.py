@@ -27,7 +27,6 @@ Design rules:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -52,28 +51,6 @@ BRIDGE_TIMEOUT = 90.0
 MAX_BRIDGE_ATTEMPTS = 4
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"})
 REJECTED_BEFORE_PROCESSING = frozenset({401, 403, 429})
-NON_REPLAYABLE_PATHS = ("/images/", "/videos/", "/audio/speech", "/batches")
-REPLAYABLE_INFERENCE_PATHS = (
-    "/chat/completions",
-    "/completions",
-    "/responses",
-    "/messages",
-    "/embeddings",
-    "/rerank",
-    ":generatecontent",
-    ":generatemessage",
-)
-
-
-def _safe_to_replay(method: str, path: str) -> bool:
-    if method.upper() in IDEMPOTENT_METHODS:
-        return True
-    if method.upper() != "POST":
-        return False
-    normalized = path.lower()
-    if any(segment in normalized for segment in NON_REPLAYABLE_PATHS):
-        return False
-    return any(segment in normalized for segment in REPLAYABLE_INFERENCE_PATHS)
 
 # Headers that belong to the transport hop or to the platform's own control
 # plane and must never be sent to an upstream provider.
@@ -315,10 +292,11 @@ async def _attempt(
     headers: dict[str, str],
     body: bytes | AsyncIterator[bytes],
     body_for_quota: bytes,
-) -> tuple[Response | None, Response | None, str]:
+    park_hinted: bool = False,
+) -> tuple[Response | None, Response | None, str, str]:
     """Send one request with one credential.
 
-    Returns ``(response_to_send, provider_error_response, retry_reason)``.
+    Returns ``(response_to_send, provider_error_response, retry_reason, category)``.
     Provider HTTP error responses are built verbatim so that if every retry
     fails the bridge can return the last original provider error unchanged.
     """
@@ -327,7 +305,7 @@ async def _attempt(
     if model is not None:
         reserved, _reason = await limits.reserve_quota(db, credential.id, model.id)
         if not reserved:
-            return None, None, "quota"
+            return None, None, "quota", ""
 
     api_key = decrypt_secret(credential.secret_encrypted)
     target = build_target_url(base_url, path.encode("latin-1"), raw_query, spec)
@@ -340,7 +318,7 @@ async def _attempt(
         status = upstream.status_code
         if status < 400:
             await mark_success(db, credential)
-            return _stream_response(upstream, client, method), None, ""
+            return _stream_response(upstream, client, method), None, "", ""
         # Only provider error bodies (never successful streams) are collected,
         # so health classification can read them and the exact bytes are still
         # returned verbatim to the caller.
@@ -355,7 +333,8 @@ async def _attempt(
         )
         decision = quota.classify_error(error)
         await apply_quota_state(
-            db, credential, decision, error, instance_id=None, model_id=model.id if model else None
+            db, credential, decision, error, instance_id=None,
+            model_id=model.id if model else None, park_hinted=park_hinted,
         )
         error_headers = response_headers(upstream)
         content_length = upstream.headers.get("content-length")
@@ -365,12 +344,12 @@ async def _attempt(
         await upstream.aclose()
         await client.aclose()
         if status in REJECTED_BEFORE_PROCESSING and decision.rotate:
-            return None, error_response, "auth_or_quota"
+            return None, error_response, "auth_or_quota", decision.category
         if status == 429 and decision.scope == "account":
-            return None, error_response, "account_limit"
-        if status >= 500 and _safe_to_replay(method, path):
-            return None, error_response, "transient"
-        return error_response, None, ""
+            return None, error_response, "account_limit", decision.category
+        if status >= 500 and method.upper() in IDEMPOTENT_METHODS:
+            return None, error_response, "transient", decision.category
+        return error_response, None, "", decision.category
     except (httpx.HTTPError, OSError) as exc:
         await client.aclose()
         error = ProviderCallError(str(exc), code="transport_error", retryable=True)
@@ -379,9 +358,9 @@ async def _attempt(
             db, credential, decision, error, instance_id=None, model_id=model.id if model else None
         )
         if method.upper() in IDEMPOTENT_METHODS:
-            return None, None, "transport"
+            return None, None, "transport", decision.category
         logger.warning("Bridge transport error for %s %s: %s", method, spec.key, exc)
-        return None, None, "transport_fatal"
+        return None, None, "transport_fatal", decision.category
     except Exception:
         await client.aclose()
         if upstream is not None:
@@ -442,6 +421,7 @@ async def forward(
     max_attempts = 1 if single_pass else MAX_BRIDGE_ATTEMPTS
     for current_spec, current_base in chain:
         tried: set[str] = set()
+        verified: set[str] = set()
         # Best-effort model id for per-(credential, model) quota accounting and
         # the provider-advertised RPM/RPD rotation hints. Never blocks anything.
         hint_model = (
@@ -484,7 +464,7 @@ async def forward(
                     no_credentials = True
                     break
             tried.add(credential.id)
-            response, provider_error, reason = await _attempt(
+            response, provider_error, reason, category = await _attempt(
                 db,
                 spec=current_spec,
                 base_url=current_base,
@@ -500,12 +480,24 @@ async def forward(
                 last_provider_response = provider_error
             if response is not None:
                 return response
-            if reason == "transient" and not single_pass:
-                # Retry a replayable request on the same key briefly before
-                # moving to an explicitly configured fallback provider.
-                for retry in range(2):
-                    await asyncio.sleep(0.2 * (retry + 1))
-                    response, provider_error, reason = await _attempt(
+            if (
+                reason == "auth_or_quota"
+                and provider_error is not None
+                and provider_error.status_code == 429
+                and category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                and hint_model is not None
+                and not single_pass
+                and credential.id not in verified
+            ):
+                rpm_hint, rpd_hint = await limits.model_rate_hint(db, hint_model.id)
+                if rpm_hint is not None or rpd_hint is not None:
+                    # One more call on this same key to check it is really at
+                    # its limit. A 429 was rejected before processing, so the
+                    # buffered body can be replayed safely. If the provider
+                    # still refuses, apply_quota_state parks the key until the
+                    # next UTC daily reset and rotation moves on.
+                    verified.add(credential.id)
+                    response, provider_error, reason, category = await _attempt(
                         db,
                         spec=current_spec,
                         base_url=current_base,
@@ -516,13 +508,12 @@ async def forward(
                         headers=headers,
                         body=body,
                         body_for_quota=body_for_quota,
+                        park_hinted=True,
                     )
                     if provider_error is not None:
                         last_provider_response = provider_error
                     if response is not None:
                         return response
-                    if reason != "transient":
-                        break
             if reason == "quota":
                 quota_blocked = True
             elif reason == "account_limit":
@@ -531,11 +522,6 @@ async def forward(
                 break
             elif reason == "transport_fatal":
                 last_error = "The upstream provider could not be reached."
-            elif reason == "transient":
-                # A provider-side overload is shared across its keys. Try an
-                # explicitly configured fallback provider without spending
-                # extra attempts on the same congested service.
-                break
             if single_pass or reason == "transport_fatal":
                 break
 

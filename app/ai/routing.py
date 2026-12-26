@@ -396,8 +396,11 @@ async def select_credential(
 
     When ``model_id`` is given and that model carries provider-reported or
     operator-entered RPM/RPD hints, accounts with remaining budget for that
-    model are preferred. A provider 429 pauses only the affected key and the
-    current request moves directly to another eligible key.
+    model are preferred. When every account is short on budget, the least
+    recently used account serves as the verification call: if the provider
+    still accepts it, the key keeps working; if the provider rejects it,
+    ``apply_quota_state`` parks the key until the next daily reset and
+    rotation moves on.
     """
 
     from app.models import as_utc, utcnow
@@ -513,6 +516,7 @@ async def apply_quota_state(
     *,
     instance_id: str | None,
     model_id: str | None,
+    park_hinted: bool = False,
 ) -> None:
     """Record one failed attempt and move the key to the decided state."""
 
@@ -542,6 +546,26 @@ async def apply_quota_state(
         # A single transient blip must not retire a healthy key.
         credential.status = "healthy"
         credential.cooldown_until = None
+
+    # RPD rotation limit: once the same-key verification call confirms a model
+    # with provider-advertised RPM/RPD hints is really exhausted for this key,
+    # park it until the next UTC daily reset (~24 hours) instead of a short
+    # per-minute pause. The key returns to rotation automatically after the
+    # daily window rolls over. Billing, account-wide and invalid-key outcomes
+    # keep their own handling.
+    if park_hinted and model_id and decision.rotate and decision.category in (
+        quota.RPM,
+        quota.TPM,
+        quota.DAILY,
+        quota.MONTHLY,
+    ):
+        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
+        if rpm_hint is not None or rpd_hint is not None:
+            reset = quota.next_utc_midnight()
+            credential.status = "quota_exhausted"
+            credential.cooldown_until = reset
+            credential.quota_reset_at = reset
+            credential.unavailable_reason = "rpd_rotation"
 
     await db.commit()
     await catalog.record_error(
@@ -781,7 +805,16 @@ async def execute(
             response: ProviderResponse | None = None
             started = time.monotonic()
             rotate = False
-            for retry in range(max(retry_policy.max_attempts, 2)):
+            verified = False
+            # For a model with provider-advertised RPM/RPD hints, a key-scoped
+            # quota refusal gets exactly one more call on the same key to
+            # confirm it really cannot serve before rotation parks it until the
+            # next UTC daily reset. That confirmation is separate from transient
+            # retry budget; the overall request deadline still bounds it.
+            _rpm_hint, _rpd_hint = await limits.model_rate_hint(db, candidate.model_id)
+            model_has_hints = _rpm_hint is not None or _rpd_hint is not None
+            attempt_limit = max(retry_policy.max_attempts, 2) + int(model_has_hints)
+            for retry in range(attempt_limit):
                 if time.monotonic() > deadline:
                     break
                 started = time.monotonic()
@@ -814,6 +847,7 @@ async def execute(
                         exc,
                         instance_id=instance.id,
                         model_id=candidate.model_id,
+                        park_hinted=verified,
                     )
                     await _record(candidate, credential.id, latency, "error", exc.code)
 
@@ -827,8 +861,19 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
-                        # Quota errors are key-scoped: pause this key and
-                        # immediately try another available key in the pool.
+                        if (
+                            not verified
+                            and model_has_hints
+                            and decision.category
+                            in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                        ):
+                            # One more call on this same key to check it is
+                            # really at its limit. If the provider accepts it,
+                            # the key keeps working and nothing is parked.
+                            verified = True
+                            continue
+                        # Quota errors are key-scoped: park this key and try
+                        # another available key in the pool.
                         rotate = True
                         break  # pause this key, try another one
                     if decision.category in (

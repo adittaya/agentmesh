@@ -97,6 +97,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def next_utc_midnight(now: datetime | None = None) -> datetime:
+    now = now or _now()
+    return (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def next_24_hours(now: datetime | None = None) -> datetime:
     now = now or _now()
     return now + timedelta(days=1)
