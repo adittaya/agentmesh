@@ -834,8 +834,9 @@ async def _call_gemini(
                         "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
                     },
                 }
-                if call.get("thoughtSignature"):
-                    normalized["thought_signature"] = call["thoughtSignature"]
+                signature = part.get("thoughtSignature") or call.get("thoughtSignature")
+                if signature:
+                    normalized["thought_signature"] = signature
                 tool_calls.append(normalized)
         return ProviderResponse(
             provider_key=spec.key,
@@ -1389,7 +1390,7 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
             call = part.get("functionCall")
             if isinstance(call, dict):
                 calls = delta.setdefault("tool_calls", [])
-                calls.append({
+                item: dict[str, Any] = {
                     "index": tool_index,
                     "id": f"call_{uuid.uuid4().hex[:16]}",
                     "type": "function",
@@ -1397,7 +1398,11 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
                         "name": str(call.get("name") or ""),
                         "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
                     },
-                })
+                }
+                signature = part.get("thoughtSignature") or call.get("thoughtSignature")
+                if signature:
+                    item["thought_signature"] = signature
+                calls.append(item)
                 tool_index += 1
         finish = _GEMINI_FINISH_REASONS.get(str(candidate.get("finishReason") or ""))
         if delta or finish:

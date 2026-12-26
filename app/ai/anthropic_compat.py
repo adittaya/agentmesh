@@ -256,7 +256,8 @@ async def iter_anthropic_sse(
     input_tokens = 0
     output_tokens = 0
     finish: str | None = None
-    blocks: list[str] = []
+    active: tuple[str, int] | None = None
+    next_index = 0
     tool_blocks: dict[int, dict[str, Any]] = {}
 
     def _start() -> bytes:
@@ -301,39 +302,45 @@ async def iter_anthropic_sse(
                 finish = str(choice["finish_reason"])
             delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
 
-            # Close active text/thinking block before starting another kind.
             content_text = delta.get("content")
             reasoning = delta.get("reasoning_content")
             calls = delta.get("tool_calls")
-            if (reasoning or calls) and blocks and blocks[-1] == "text":
-                yield _event("content_block_stop", {"type": "content_block_stop", "index": len(blocks) - 1})
-                blocks.pop()
-            if (content_text or calls) and blocks and blocks[-1] == "thinking":
-                yield _event("content_block_stop", {"type": "content_block_stop", "index": len(blocks) - 1})
-                blocks.pop()
+
+            async def _close_active() -> AsyncIterator[bytes]:
+                nonlocal active
+                if active is not None:
+                    yield _event("content_block_stop", {
+                        "type": "content_block_stop", "index": active[1]
+                    })
+                    active = None
+
+            async def _open_block(kind: str, block: dict[str, Any]) -> AsyncIterator[bytes]:
+                nonlocal active, next_index
+                if active is not None and active[0] != kind:
+                    async for event in _close_active():
+                        yield event
+                if active is None:
+                    index = next_index
+                    next_index += 1
+                    active = (kind, index)
+                    yield _event("content_block_start", {
+                        "type": "content_block_start", "index": index, "content_block": block
+                    })
 
             if reasoning:
-                if not blocks or blocks[-1] != "thinking":
-                    index = len(blocks)
-                    blocks.append("thinking")
-                    yield _event("content_block_start", {
-                        "type": "content_block_start", "index": index,
-                        "content_block": {"type": "thinking", "thinking": "", "signature": ""},
-                    })
+                async for event in _open_block("thinking", {
+                    "type": "thinking", "thinking": "", "signature": ""
+                }):
+                    yield event
                 yield _event("content_block_delta", {
-                    "type": "content_block_delta", "index": len(blocks) - 1,
+                    "type": "content_block_delta", "index": active[1],
                     "delta": {"type": "thinking_delta", "thinking": reasoning},
                 })
             if content_text:
-                if not blocks or blocks[-1] != "text":
-                    index = len(blocks)
-                    blocks.append("text")
-                    yield _event("content_block_start", {
-                        "type": "content_block_start", "index": index,
-                        "content_block": {"type": "text", "text": ""},
-                    })
+                async for event in _open_block("text", {"type": "text", "text": ""}):
+                    yield event
                 yield _event("content_block_delta", {
-                    "type": "content_block_delta", "index": len(blocks) - 1,
+                    "type": "content_block_delta", "index": active[1],
                     "delta": {"type": "text_delta", "text": content_text},
                 })
             for call in calls if isinstance(calls, list) else []:
@@ -341,11 +348,20 @@ async def iter_anthropic_sse(
                     continue
                 tool_index = int(call.get("index") or 0)
                 fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                if call.get("thought_signature"):
+                    async for event in _open_block("thinking", {
+                        "type": "thinking", "thinking": "", "signature": ""
+                    }):
+                        yield event
+                    yield _event("content_block_delta", {
+                        "type": "content_block_delta", "index": active[1],
+                        "delta": {"type": "signature_delta", "signature": str(call["thought_signature"])},
+                    })
                 if tool_index not in tool_blocks:
-                    if blocks and blocks[-1] == "text":
-                        yield _event("content_block_stop", {"type": "content_block_stop", "index": len(blocks) - 1})
-                        blocks.pop()
-                    index = len(blocks) + len(tool_blocks)
+                    async for event in _close_active():
+                        yield event
+                    index = next_index
+                    next_index += 1
                     tool_blocks[tool_index] = {
                         "index": index,
                         "id": str(call.get("id") or f"toolu_{uuid.uuid4().hex[:16]}"),
@@ -368,9 +384,8 @@ async def iter_anthropic_sse(
                         "delta": {"type": "input_json_delta", "partial_json": partial},
                     })
 
-    for index in reversed(range(len(blocks))):
-        yield _event("content_block_stop", {"type": "content_block_stop", "index": index})
-    blocks.clear()
+    async for event in _close_active():
+        yield event
     for info in sorted(tool_blocks.values(), key=lambda item: item["index"]):
         yield _event("content_block_stop", {"type": "content_block_stop", "index": info["index"]})
 
