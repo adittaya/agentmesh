@@ -36,8 +36,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import catalog, limits, quota
 from app.ai.adapters import ProviderCallError, call_provider
 from app.ai.models import AIModel
-from app.ai.routing import RoutingError, apply_quota_state, mark_success, select_credential
+from app.ai.routing import (
+    CREDENTIAL_ROTATIONS,
+    RoutingError,
+    apply_quota_state,
+    is_credential_available,
+    mark_success,
+    select_credential,
+)
 from app.database import get_db
+from app.models import utcnow
 from app.project_context import get_project_id
 from app.security import decrypt_secret, require_api_scope
 
@@ -48,7 +56,7 @@ profile_router = APIRouter(tags=["AI Gateway"])
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 GATEWAY_TIMEOUT = 90.0
-MAX_KEYS_PER_MODEL = 4
+MAX_KEYS_PER_MODEL = 10
 CREDENTIAL_ROTATION = "round_robin"
 
 
@@ -155,8 +163,14 @@ async def _route_and_call(
     payload: dict[str, Any],
     *,
     allow_profile_fallback: bool = True,
+    profile: dict[str, Any] | None = None,
 ) -> tuple[Any, AIModel]:
     """Pick an account with quota for each candidate model and call the provider.
+
+    A profile's API credential, rotation mode and base URL override are honoured
+    here so the control plane and the OpenAI-compatible gateway agree. A pinned
+    credential is a preference, not a trap: if it is unavailable or the provider
+    rejects it, rotation moves on to the provider's key pool.
 
     Returns the (response, model) that served the request. Raises a
     :class:`GatewayError` when every candidate is exhausted or unreachable.
@@ -164,25 +178,43 @@ async def _route_and_call(
 
     quota_blocked = False
     last_provider_error: GatewayError | None = None
-    overload_retries = 3
+    overload_retries = 2
     fallback_loaded = False
+    pinned_credential_id = str(profile.get("credential_id") or "") if profile else ""
+    rotation = str(profile.get("credential_rotation") or CREDENTIAL_ROTATION) if profile else CREDENTIAL_ROTATION
+    if rotation not in CREDENTIAL_ROTATIONS:
+        rotation = CREDENTIAL_ROTATION
+    profile_base_url = str(profile.get("base_url_override") or "").rstrip("/") if profile else ""
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
             continue
-        base_url, _ = await catalog.effective_urls(db, model.provider_key)
+        base_url = profile_base_url or (await catalog.effective_urls(db, model.provider_key))[0]
         tried: set[str] = set()
         for _ in range(MAX_KEYS_PER_MODEL):
-            try:
-                credential = await select_credential(
-                    db,
-                    model.provider_key,
-                    CREDENTIAL_ROTATION,
-                    exclude=tried,
-                    model_id=model.id,
-                )
-            except RoutingError:
-                break  # no more eligible keys for this provider
+            credential = None
+            if pinned_credential_id and pinned_credential_id not in tried:
+                pinned = await catalog.get_credential(db, pinned_credential_id)
+                if pinned is not None and pinned.provider_key == model.provider_key and is_credential_available(pinned):
+                    credential = pinned
+                    credential.last_used_at = utcnow()
+                    credential.request_count += 1
+                    await db.commit()
+                else:
+                    # A pinned key that cannot serve this provider is skipped
+                    # once; do not re-check it on every rotation round.
+                    tried.add(pinned_credential_id)
+            if credential is None:
+                try:
+                    credential = await select_credential(
+                        db,
+                        model.provider_key,
+                        rotation,
+                        exclude=tried,
+                        model_id=model.id,
+                    )
+                except RoutingError:
+                    break  # no more eligible keys for this provider
             tried.add(credential.id)
             reserved, reason = await limits.reserve_quota(db, credential.id, model.id)
             if not reserved:
@@ -232,6 +264,12 @@ async def _route_and_call(
                         if attempt + 1 < overload_retries:
                             await asyncio.sleep(0.2 * (attempt + 1))
                             continue
+                        # Chat completions are pure inference and rejected before
+                        # processing, so a persistent 5xx on one account can
+                        # safely fail over to another key of the same provider
+                        # before abandoning the model.
+                        if quota.is_safe_to_repeat("chat") and len(tried) < MAX_KEYS_PER_MODEL:
+                            break  # try the next key in the pool
                         next_model = True
                         if decision.category == quota.OVERLOAD and allow_profile_fallback and not fallback_loaded:
                             fallback_loaded = True
@@ -357,7 +395,17 @@ async def gateway_chat_completions(
         )
     requested_model = str(body.get("model") or "")
     try:
+        profile: dict[str, Any] | None = None
         scoped_model = await _profile_token_model(db, principal)
+        if principal.get("profile_id"):
+            profile = next(
+                (
+                    item
+                    for item in await catalog.list_profiles(db)
+                    if item["id"] == str(principal["profile_id"])
+                ),
+                None,
+            )
         profile_route = getattr(request.state, "profile_route", None)
         if profile_route:
             project_id, profile_slug = profile_route
@@ -401,6 +449,7 @@ async def gateway_chat_completions(
             candidates,
             payload,
             allow_profile_fallback=scoped_model is None,
+            profile=profile,
         )
     except GatewayError as exc:
         return _error_response(exc)

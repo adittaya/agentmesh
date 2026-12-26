@@ -974,7 +974,8 @@
         <span class="field-label">Bearer token</span>
         <div class="copy-field"><code>{{ new_profile_token.raw }}</code><button type="button" class="btn btn-sm" data-copy="{{ new_profile_token.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button></div>
       </div>
-      <p class="hint mt-2">Example: <code>curl {{ profile_api_base }}/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'</code></p>
+      <p class="hint mt-2">Example: <code>curl {{ profile_api_base }}/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "User-Agent: agentmesh-client/1.0" -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'</code></p>
+      <p class="hint mt-2">Cloudflare Pages requires a descriptive <code>User-Agent</code> (for example <code>agentmesh-client/1.0</code>); Python's default <code>Python-urllib/*</code> UA is blocked at the edge with HTTP 403 / error 1010.</p>
     </div>
     {% endif %}
     <form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="stack ai-inline-form">

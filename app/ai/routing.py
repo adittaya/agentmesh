@@ -366,7 +366,7 @@ async def resolve_candidates(
     return eligible
 
 
-def _credential_available(credential: AIProviderCredential) -> bool:
+def is_credential_available(credential: AIProviderCredential) -> bool:
     """Whether a key can serve a request right now (used for profile pinning)."""
 
     from app.models import as_utc, utcnow
@@ -376,6 +376,9 @@ def _credential_available(credential: AIProviderCredential) -> bool:
     if credential.cooldown_until is not None and as_utc(credential.cooldown_until) > utcnow():
         return False
     return True
+
+
+_credential_available = is_credential_available
 
 
 async def select_credential(
@@ -436,6 +439,8 @@ async def select_credential(
             row.cooldown_until = None
             row.unavailable_reason = ""
             row.quota_reset_at = None
+            row.status = "healthy"
+            row.consecutive_failures = 0
         available.append(row)
     if not available:
         raise RoutingError(
@@ -685,7 +690,7 @@ async def execute(
         rotation = "round_robin"
     failover = bool(settings.get("allow_cross_provider_failover", True))
     retry_policy = RetryPolicy.from_settings(settings)
-    max_keys = max(1, min(int(settings.get("max_keys_per_model") or 4), 10))
+    max_keys = max(1, min(int(settings.get("max_keys_per_model") or 8), 12))
     timeout = float(settings.get("timeout_seconds") or 45)
     deadline = time.monotonic() + retry_policy.deadline
 
@@ -894,6 +899,16 @@ async def execute(
                         else retry_policy.max_attempts
                     )
                     if retry >= retry_limit - 1:
+                        if (
+                            quota.is_safe_to_repeat(operation)
+                            and decision.category
+                            in (quota.OVERLOAD, quota.SERVER, quota.TIMEOUT, quota.NETWORK)
+                            and len(tried_keys) < max_keys
+                        ):
+                            # A persistent node or transport failure on one key
+                            # does not prove the provider is down for every
+                            # account: try another key before leaving the model.
+                            rotate = True
                         break
                     delay = backoff_delay(retry, exc, retry_policy)
                     if time.monotonic() + delay > deadline:

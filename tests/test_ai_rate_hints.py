@@ -489,6 +489,127 @@ def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
     assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
 
 
+def test_gateway_honours_profile_pinned_key_then_rotates_to_pool(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+    profile_id = client.portal.call(
+        lambda: _add_profile("gemini", model_id, "Pinned profile", credential_id=first)
+    )
+
+    seen: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers.get("x-goog-api-key") or ""
+        seen.append(key)
+        return _gemini_quota_429() if key == "key-1" else _chat_ok()
+
+    _mock_provider(monkeypatch, _handler)
+
+    async def _run() -> Any:
+        from app.routers.ai_gateway import _route_and_call
+
+        async with AsyncSessionLocal() as db:
+            profile = await catalog.get_profile(db, profile_id)
+            model = await catalog.get_model(db, model_id)
+            assert profile is not None and model is not None
+            return await _route_and_call(
+                db,
+                [model],
+                {"messages": [{"role": "user", "content": "hi"}]},
+                profile=catalog.public_profile(profile, model, None),
+            )
+
+    _, served = client.portal.call(_run)
+    assert served.id == model_id
+    assert seen == ["key-1", "key-2"]
+
+
+def test_gateway_fails_over_across_key_pool_on_persistent_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.routers.ai_gateway.asyncio.sleep", _instant)
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    client.portal.call(lambda: _add_key("gemini", "key-3", "Account 3"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+
+    seen: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        key = request.headers.get("x-goog-api-key") or ""
+        seen.append(key)
+        if key in {"key-1", "key-2"}:
+            return httpx.Response(503, json={"error": "This model is currently experiencing high demand."})
+        return _chat_ok()
+
+    _mock_provider(monkeypatch, _handler)
+
+    async def _run() -> Any:
+        from app.routers.ai_gateway import _route_and_call
+
+        async with AsyncSessionLocal() as db:
+            model = await catalog.get_model(db, model_id)
+            assert model is not None
+            return await _route_and_call(
+                db, [model], {"messages": [{"role": "user", "content": "hi"}]}
+            )
+
+    _, served = client.portal.call(_run)
+    assert served.id == model_id
+    assert seen[-1] == "key-3"
+    assert set(seen) == {"key-1", "key-2", "key-3"}
+
+
+def test_mcp_routing_fails_over_across_key_pool_on_persistent_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _instant(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("app.ai.routing.asyncio.sleep", _instant)
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
+    client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
+    model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
+    instance_id = client.portal.call(lambda: _create_routing_instance("gemini", model_id))
+
+    seen: list[str] = []
+
+    async def _capture(spec, api_key, model_, operation, payload=None, **kwargs):
+        seen.append(api_key)
+        if api_key == "key-1":
+            from app.ai.adapters import ProviderCallError
+
+            raise ProviderCallError(
+                "This model is currently experiencing high demand.",
+                code="provider_unavailable",
+                status_code=503,
+            )
+        from app.ai.adapters import ProviderResponse
+
+        return ProviderResponse(provider_key=spec.key, model_id=model_, operation=operation, text="ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _capture)
+
+    async def _run() -> Any:
+        async with AsyncSessionLocal() as db:
+            instance = await catalog.get_instance(db, instance_id)
+            assert instance is not None
+            return await routing.execute(db, instance, "chat", {"prompt": "hi"})
+
+    result = client.portal.call(_run)
+    assert result.response.text == "ok"
+    assert "key-1" in seen and "key-2" in seen
+
+
 def test_bridge_verifies_same_key_then_rotates_and_parks(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
