@@ -105,10 +105,22 @@ function aliasesFor(env, backend) {
   return [...new Set(values)];
 }
 
-function rewriteText(text, aliases, frontendOrigin) {
+export function rewriteText(text, aliases, frontendOrigin) {
   let result = text;
   for (const alias of aliases) {
-    if (alias && alias !== frontendOrigin) result = result.split(alias).join(frontendOrigin);
+    if (!alias || alias === frontendOrigin) continue;
+    result = result.replaceAll(alias, (match, offset, whole) => {
+      const after = whole.slice(offset + match.length, offset + match.length + 90);
+      // Client-facing AI API URLs intentionally point at the direct backend
+      // origin: Cloudflare BIC on *.pages.dev blocks Python-urllib and absent
+      // User-Agent with 403 / error 1010. Keep those URLs in the copy buttons,
+      // setup snippets and profile base URL cards.
+      if (/^\/v1(?:\/|\?|"|'|<|\s|$)/.test(after)
+        || /^\/p\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/v1(?:\/|\?|"|'|<|\s|$)/.test(after)) {
+        return match;
+      }
+      return frontendOrigin;
+    });
   }
   return result;
 }
