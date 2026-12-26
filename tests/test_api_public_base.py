@@ -33,7 +33,13 @@ def test_api_base_url_uses_configured_origin_and_falls_back(
     assert get_api_base_url(request) == RENDER_ORIGIN
 
     monkeypatch.setattr(settings, "api_public_base_url", "")
+    monkeypatch.delenv("RENDER_EXTERNAL_HOSTNAME", raising=False)
     assert get_api_base_url(request) == PAGES_ORIGIN
+
+    # Without API_PUBLIC_BASE_URL, Render's external hostname is preferred so
+    # the pages.dev UI still prints the BIC-free direct origin.
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "agentmesh-y4mf.onrender.com")
+    assert get_api_base_url(request) == RENDER_ORIGIN
 
 
 def test_profile_and_gateway_ui_show_bic_free_api_urls(

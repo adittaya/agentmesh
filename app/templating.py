@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -124,10 +126,26 @@ def get_base_url(request: Request) -> str:
 def get_api_base_url(request: Request) -> str:
     """BIC-free base URL for client-facing API endpoints.
 
-    Falls back to ``get_base_url`` when ``API_PUBLIC_BASE_URL`` is unset.
+    Uses ``API_PUBLIC_BASE_URL`` when configured; otherwise falls back to
+    Render's own external hostname (the direct, BIC-free origin) before falling
+    back to the request's UI origin.
     """
 
-    return (settings.api_public_base_url or get_base_url(request)).rstrip("/")
+    configured = (settings.api_public_base_url or "").strip()
+    if configured:
+        return configured.rstrip("/")
+    render_host = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if render_host:
+        return f"https://{render_host}"
+    return get_base_url(request)
+
+
+logging.getLogger(__name__).info(
+    "API origin config: api_public_base_url=%r public_base_url=%r render_host=%r",
+    settings.api_public_base_url,
+    settings.public_base_url,
+    os.getenv("RENDER_EXTERNAL_HOSTNAME", ""),
+)
 
 
 def project_prefix(request: Request) -> str:
