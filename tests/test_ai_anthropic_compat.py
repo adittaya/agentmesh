@@ -415,6 +415,58 @@ def test_anthropic_tool_call_thought_signature_round_trip(
     assert sent["contents"][2]["parts"][0]["functionResponse"]["response"]["result"] == "18C sunny"
 
 
+def test_openai_tool_call_preserves_thought_signature(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "openai-tools"))
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{
+                    "functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+                    "thoughtSignature": "sig-oai",
+                }]}}]
+            },
+        ),
+    )
+    headers = {"Authorization": "Bearer static-token"}
+    tools = [{
+        "type": "function",
+        "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+    }]
+    first = client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={"model": "openai-tools", "tools": tools, "messages": [{"role": "user", "content": "Paris?"}]},
+    )
+    assert first.status_code == 200, first.text
+    message = first.json()["choices"][0]["message"]
+    assert first.json()["choices"][0]["finish_reason"] == "tool_calls"
+    assert message["tool_calls"][0]["thought_signature"] == "sig-oai"
+
+    second = client.post(
+        "/v1/chat/completions",
+        headers=headers,
+        json={
+            "model": "openai-tools",
+            "tools": tools,
+            "messages": [
+                {"role": "user", "content": "Paris?"},
+                message,
+                {"role": "tool", "tool_call_id": message["tool_calls"][0]["id"], "content": "18C sunny"},
+            ],
+        },
+    )
+    assert second.status_code == 200, second.text
+    sent = json.loads(calls[1].content)
+    assert sent["contents"][1]["parts"][0]["thoughtSignature"] == "sig-oai"
+    assert sent["contents"][2]["parts"][0]["thoughtSignature"] == "sig-oai"
+
+
 def _csrf(client: TestClient, path: str) -> str:
     match = re.search(r'name="csrf_token" value="([^"]+)"', client.get(path).text)
     assert match

@@ -692,7 +692,8 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
             parts.extend({"text": line} for line in text.splitlines() if line.strip())
 
         if isinstance(content, str):
-            _add_text(content)
+            if message.get("role") != "tool":
+                _add_text(content)
         elif isinstance(content, list):
             for part in content:
                 if not isinstance(part, dict):
@@ -736,7 +737,11 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 call_part["thoughtSignature"] = str(call["thought_signature"])
             parts.append(call_part)
         if message.get("role") == "tool":
-            name = str(message.get("name") or "")
+            name = str(
+                message.get("name")
+                or tool_names.get(str(message.get("tool_call_id") or ""))
+                or ""
+            )
             fn_response: dict[str, Any] = {
                 "name": name,
                 "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},

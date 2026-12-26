@@ -353,6 +353,11 @@ def _chat_completion_response(requested_model: str, response: Any, served: AIMod
                         else json.dumps(fn.get("args") or {})
                     ),
                 },
+                **(
+                    {"thought_signature": call["thought_signature"]}
+                    if call.get("thought_signature")
+                    else {}
+                ),
             }
             for call in calls
             if isinstance(call, dict)
