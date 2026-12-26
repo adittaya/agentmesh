@@ -38,7 +38,7 @@ from app.ai.routing import (
 from app.database import get_db
 from app.project_context import get_project_id
 from app.security import decrypt_secret, require_api_scope, require_site_auth, validate_csrf
-from app.templating import flash, get_base_url, render
+from app.templating import flash, get_api_base_url, get_base_url, render
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +192,7 @@ async def _page(
         "ai.html",
         current_page="ai",
         mcp_base=get_base_url(request),
+        api_base=get_api_base_url(request),
         section=section,
         active_tab=_SECTION_TAB.get(section, section),
         sections=SECTIONS,
@@ -947,6 +948,7 @@ async def ai_model_detail(request: Request, model_id: str, db: DbDep):
         "ai_model_detail.html",
         current_page="ai",
         mcp_base=get_base_url(request),
+        api_base=get_api_base_url(request),
         section="model-detail",
         active_tab="catalog",
         sections=SECTIONS,
@@ -1337,6 +1339,7 @@ def _wizard_context(request: Request, *, step_key: str, **extra: Any) -> dict[st
     context: dict[str, Any] = {
         "current_page": "ai",
         "mcp_base": get_base_url(request),
+        "api_base": get_api_base_url(request),
         "step": step_key,
         "step_num": step_num,
         "wizard_steps": _WIZARD_STEPS,

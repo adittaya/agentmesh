@@ -71,6 +71,12 @@ class Settings(BaseSettings):
     dashboard_password: str = ""
 
     public_base_url: str = ""
+    # BIC-free origin shown to API clients. Cloudflare Pages' *.pages.dev zone
+    # always applies Browser Integrity Check (HTTP 403 / error 1010 for
+    # Python-urllib or absent User-Agent), which cannot be disabled. The direct
+    # Render origin is used for client base URLs while the web UI and OAuth
+    # callbacks stay on public_base_url.
+    api_public_base_url: str = ""
     cookie_secure: bool = False
     trust_proxy_headers: bool = True
     # Comma-separated proxy addresses allowed to set X-Forwarded-* headers.
@@ -96,7 +102,7 @@ class Settings(BaseSettings):
     seed_csb_api_key: str = ""
     seed_profile_name: str = "default"
 
-    @field_validator("public_base_url", "supabase_url")
+    @field_validator("public_base_url", "api_public_base_url", "supabase_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         value = value.strip().rstrip("/")

@@ -833,7 +833,7 @@
   <div class="toolbar"><label class="search-field">{{ icon('search') }}<input class="input" type="search" data-search placeholder="Search profiles…"></label></div>
   <div class="list">
     {% for profile in profiles %}
-    {% set profile_api_base = mcp_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
+    {% set profile_api_base = api_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
     <article class="list-item" data-search-row data-search-text="{{ profile.name }} {{ profile.provider_key }} {{ profile.slug }} {{ profile.model.name if profile.model else '' }} {{ profile.use_case_label or '' }}">
       <div class="list-main--grow">
         <strong>{{ profile.name }}</strong>
@@ -963,9 +963,9 @@
 </section>
 
 <section class="card" aria-labelledby="ai-profile-tokens-title">
-  <div class="card-head"><div><h2 id="ai-profile-tokens-title">Connect an app</h2><p class="hint">Use this project-qualified endpoint to target this profile directly. Create a bearer key below for your client.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-tokens-title">Connect an app</h2><p class="hint">Use this project-qualified endpoint to target this profile directly. It uses the direct Render origin so clients with any User-Agent work without Cloudflare's bot-detection block. Create a bearer key below for your client.</p></div></div>
   <div class="card-body stack">
-    {% set profile_api_base = mcp_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
+    {% set profile_api_base = api_base ~ '/p/' ~ profile.project_id ~ '/' ~ profile.slug ~ '/v1' %}
     <div class="field"><span class="label-hint">Profile API base URL</span><div class="copy-field"><code class="mono">{{ profile_api_base }}</code><button type="button" class="btn btn-sm" data-copy="{{ profile_api_base }}" data-copy-label="Profile base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy URL</button></div></div>
     {% if new_profile_token %}
     <div class="info-state">
@@ -974,8 +974,8 @@
         <span class="field-label">Bearer token</span>
         <div class="copy-field"><code>{{ new_profile_token.raw }}</code><button type="button" class="btn btn-sm" data-copy="{{ new_profile_token.raw }}">{{ icon("copy", "icon icon-sm") }} Copy</button></div>
       </div>
-      <p class="hint mt-2">Example: <code>curl {{ profile_api_base }}/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "User-Agent: agentmesh-client/1.0" -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'</code></p>
-      <p class="hint mt-2">Cloudflare Pages requires a descriptive <code>User-Agent</code> (for example <code>agentmesh-client/1.0</code>); Python's default <code>Python-urllib/*</code> UA is blocked at the edge with HTTP 403 / error 1010.</p>
+      <p class="hint mt-2">Example: <code>curl {{ profile_api_base }}/chat/completions -H "Authorization: Bearer {{ new_profile_token.raw }}" -H "Content-Type: application/json" -d '{"messages": [{"role": "user", "content": "Hello"}]}'</code></p>
+      <p class="hint mt-2">This URL goes straight to the application origin — no Cloudflare Browser Integrity Check, so <code>Python-urllib/*</code> and clients without a <code>User-Agent</code> work. If you swap in the <code>*.pages.dev</code> URL instead, send a descriptive <code>User-Agent</code> (for example <code>agentmesh-client/1.0</code>); Cloudflare enforces BIC on <code>pages.dev</code> and cannot disable it.</p>
     </div>
     {% endif %}
     <details class="hint">
@@ -1002,7 +1002,7 @@
 export ANTHROPIC_AUTH_TOKEN="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"
 export ANTHROPIC_API_KEY="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"
 export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
-      <p class="mt-2">If you run behind Cloudflare Pages (<code>*.pages.dev</code>), use a descriptive <code>User-Agent</code> — clients sending <code>Python-urllib/*</code> or no user agent are blocked by Cloudflare at the edge (HTTP 403 / error 1010). Set <code>ANTHROPIC_CUSTOM_HEADERS="User-Agent: agentmesh-client/1.0"</code> in Claude Code if needed.</p>
+      <p class="mt-2">If you choose to use the <code>*.pages.dev</code> URL instead of the direct origin, set a descriptive <code>User-Agent</code>: Claude Code via <code>ANTHROPIC_CUSTOM_HEADERS="User-Agent: agentmesh-client/1.0"</code>, OpenCode via <code>"headers": {"User-Agent": "agentmesh-client/1.0"}</code>. Cloudflare's Browser Integrity Check on <code>pages.dev</code> blocks <code>Python-urllib/*</code> and absent user agents with HTTP 403 / error 1010 and cannot be turned off.</p>
     </details>
     <form method="post" action="/ai/profiles/{{ profile.id }}/tokens" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -1152,12 +1152,12 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
   <div class="card-head"><div><h2 id="ai-gateway-title">Your platform API</h2><p class="hint">This is AgentMesh's own gateway — not an upstream provider. Point any OpenAI-compatible client here, authenticate with a platform API key, and request a model by its id. The gateway routes each request to an account that has quota.</p></div></div>
   <div class="card-body stack">
     <div class="form-grid two">
-      <div class="field"><span class="label-hint">Platform API base URL</span><div class="copy-field"><code class="mono">{{ mcp_base }}/v1</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1" data-copy-label="Base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div></div>
+      <div class="field"><span class="label-hint">Platform API base URL</span><div class="copy-field"><code class="mono">{{ api_base }}/v1</code><button type="button" class="btn btn-sm" data-copy="{{ api_base }}/v1" data-copy-label="Base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div></div>
       <div class="field"><span class="label-hint">Authentication</span><div class="copy-field"><code class="mono">Authorization: Bearer &lt;your API key&gt;</code></div><p class="hint">Use a platform API key (AI gateway scope). Create one under Access keys.</p></div>
     </div>
     <div>
       <span class="label-hint">OpenAI-compatible integration</span>
-      <p class="hint">Set your client's base URL to <code class="mono">{{ mcp_base }}/v1</code>, authenticate with a platform API key, and pass a model id from the <a href="/ai/catalog">Model Catalog</a> (copy it from any model's page). Chat completions and the model list are supported.</p>
+      <p class="hint">Set your client's base URL to <code class="mono">{{ api_base }}/v1</code>, authenticate with a platform API key, and pass a model id from the <a href="/ai/catalog">Model Catalog</a> (copy it from any model's page). Chat completions and the model list are supported.</p>
     </div>
     <div class="action-row"><a class="btn btn-sm" href="/ai/catalog">{{ icon('database') }} Browse models</a><a class="btn btn-sm" href="/keys">{{ icon('key') }} API keys</a></div>
   </div>
@@ -1166,10 +1166,10 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
 <section class="card" aria-labelledby="ai-bridge-title">
   <div class="card-head"><div><h2 id="ai-bridge-title">Transparent API bridge</h2><p class="hint">Forward any provider's native API request verbatim. The provider API stays the source of truth — paths, query strings, JSON fields, unknown parameters, headers, streaming formats and HTTP status codes pass through unchanged.</p></div></div>
   <div class="card-body stack">
-    <div class="field"><span class="label-hint">Bridge base URL</span><div class="copy-field"><code class="mono">{{ mcp_base }}/v1/bridge/&lt;provider&gt;</code><button type="button" class="btn btn-sm" data-copy="{{ mcp_base }}/v1/bridge/" data-copy-label="Bridge prefix copied.">{{ icon('copy', 'icon icon-sm') }} Copy prefix</button></div><p class="hint">Replace <code class="mono">&lt;provider&gt;</code> with a configured provider id from <a href="/ai/providers">Providers &amp; Accounts</a> (built-in or custom). Everything after it is appended to that provider's configured base URL.</p></div>
+    <div class="field"><span class="label-hint">Bridge base URL</span><div class="copy-field"><code class="mono">{{ api_base }}/v1/bridge/&lt;provider&gt;</code><button type="button" class="btn btn-sm" data-copy="{{ api_base }}/v1/bridge/" data-copy-label="Bridge prefix copied.">{{ icon('copy', 'icon icon-sm') }} Copy prefix</button></div><p class="hint">Replace <code class="mono">&lt;provider&gt;</code> with a configured provider id from <a href="/ai/providers">Providers &amp; Accounts</a> (built-in or custom). Everything after it is appended to that provider's configured base URL.</p></div>
     <div class="form-grid two">
-      <div class="field"><span class="label-hint">Native OpenAI request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/openai/chat/completions</code></div>
-      <div class="field"><span class="label-hint">Native Gemini request</span><code class="mono">POST {{ mcp_base }}/v1/bridge/gemini/models/gemini-helium:generateContent</code></div>
+      <div class="field"><span class="label-hint">Native OpenAI request</span><code class="mono">POST {{ api_base }}/v1/bridge/openai/chat/completions</code></div>
+      <div class="field"><span class="label-hint">Native Gemini request</span><code class="mono">POST {{ api_base }}/v1/bridge/gemini/models/gemini-helium:generateContent</code></div>
     </div>
     <p class="hint">Authenticate with your platform API key; the bridge replaces it with the target provider's own credential convention. The capability scanner and catalog are informational only — failed scans, unknown models, new endpoints and unrecognised capabilities never block forwarding. Credentials stay strictly per provider; cross-provider fallback occurs only when explicitly configured on a provider and the endpoints are compatible. Optional headers: <code class="mono">X-AgentMesh-Credential</code> to pin one account and <code class="mono">X-AgentMesh-Routing: round_robin | health_based</code>.</p>
   </div>
@@ -1330,7 +1330,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
         <p class="hint">Provider endpoint: <code>{{ mcp_base }}/AI/&lt;id&gt;/MCP</code></p>
         <p class="hint">Universal endpoint: same route, with multiple providers and logical aliases.</p>
         <p class="hint">No AgentMesh bearer token is required; enabled models define the tool list.</p>
-        <p class="hint">OpenAI-compatible gateway: <code>{{ mcp_base }}/v1</code> with a platform API key.</p>
+        <p class="hint">OpenAI-compatible gateway: <code>{{ api_base }}/v1</code> with a platform API key.</p>
       </div>
     </div>
   </div>

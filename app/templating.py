@@ -121,6 +121,15 @@ def get_base_url(request: Request) -> str:
     return (settings.public_base_url or str(request.base_url)).rstrip("/")
 
 
+def get_api_base_url(request: Request) -> str:
+    """BIC-free base URL for client-facing API endpoints.
+
+    Falls back to ``get_base_url`` when ``API_PUBLIC_BASE_URL`` is unset.
+    """
+
+    return (settings.api_public_base_url or get_base_url(request)).rstrip("/")
+
+
 def project_prefix(request: Request) -> str:
     """Return the URL prefix for the request's active project."""
 

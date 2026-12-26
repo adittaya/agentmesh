@@ -25,6 +25,10 @@ services:
       # Public origin. Render stays private behind the Cloudflare Worker.
       - key: PUBLIC_BASE_URL
         value: https://agentmesh-aoq.pages.dev
+      # Direct origin for client API base URLs: Cloudflare Pages' *.pages.dev
+      # zone enforces Browser Integrity Check (403 / 1010) before our app runs.
+      - key: API_PUBLIC_BASE_URL
+        value: https://agentmesh-y4mf.onrender.com
       # Persistent profiles/task history. Use the Supabase "session pooler"
       # host (IPv4) on port 5432, not the IPv6-only db.* host.
       - key: DATABASE_URL
