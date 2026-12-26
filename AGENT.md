@@ -1,11 +1,17 @@
 # AgentMesh — Unified Agent & Operations Guide
 
-AgentMesh is an MCP bridge and control plane for AI agents. It gives clients a
-stable JSON/HTTPS surface for Colab execution, file transfer, GitHub, Google
-Drive, and external API calls without exposing provider credentials.
+> **Updated 2026-12-26** — profile-centric AI gateway, profile bearer tokens,
+> OpenAI/Anthropic client compatibility, BIC-free client API URLs, HEAD health
+> checks, and the `test-gemini` launcher. See §13 for today's change log.
 
-This is the **single source of truth** for agents and operators. All other
-agent-facing Markdown has been consolidated here.
+AgentMesh is an MCP bridge, AI gateway, and control plane for AI agents. It gives
+clients a stable JSON/HTTPS surface for OpenAI-compatible and Anthropic model
+calls, Colab execution, file transfer, GitHub, Google Drive, and external API
+calls without exposing provider credentials.
+
+This is the **single source of truth** for agents and operators. It is served
+verbatim at `GET /agent.md`. All other agent-facing Markdown has been
+consolidated here.
 
 > Core rule: **large bytes move directly between Colab and Tigris.**
 > MCP messages carry only small JSON, artifact references, and short previews.
@@ -17,9 +23,9 @@ agent-facing Markdown has been consolidated here.
 
 | Item | Value |
 | --- | --- |
-| Public host | `https://agentmesh-aoq.pages.dev` |
-| Front door | Cloudflare Pages + Worker (`cloudflare/pages/_worker.js`) |
-| Backend fallback | Render FastAPI (`BACKEND_ORIGIN` is a Worker secret) |
+| Web UI / OAuth host | `https://agentmesh-aoq.pages.dev` (Cloudflare Pages + Worker, `cloudflare/pages/_worker.js`) |
+| Client AI API origin | `https://agentmesh-y4mf.onrender.com` (Render FastAPI, BIC-free) |
+| Backend fallback | Render FastAPI (`BACKEND_ORIGIN` is a Worker secret; empty by default) |
 | Metadata DB | Cloudflare D1 `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`), bound as `DB` |
 | Legacy DB | Supabase Postgres (`DATABASE_URL`) for the legacy dashboard/API |
 | Object storage | Tigris S3-compatible bucket; metadata mirrored to `__agentmesh_meta/` |
@@ -30,6 +36,14 @@ The Worker handles artifact/presign routes and the edge console itself; every
 other path is proxied to the FastAPI backend. Public MCP and artifact endpoints
 are intentionally **unauthenticated** — access is controlled by each project's
 website toggles and by capability tokens, not by a bearer token.
+
+Client-facing `/v1` and `/p/{project_id}/{profile_slug}/v1` URLs shown and copied
+in the website always use the direct Render origin
+(`https://agentmesh-y4mf.onrender.com`, from `API_PUBLIC_BASE_URL` with
+`RENDER_EXTERNAL_HOSTNAME` fallback). The Pages worker's `rewriteText()` keeps
+those URLs on the Render origin; do not point OpenAI/Anthropic clients at
+`*.pages.dev`, where Cloudflare's Browser Integrity Check can return
+`403 / error code: 1010` before the worker runs.
 
 ### What is retired
 
@@ -51,7 +65,7 @@ website toggles and by capability tokens, not by a bearer token.
 | Token sources | Dashboard-generated API key, or static `CONTROL_API_TOKEN` |
 | Tokenized manifest | `GET /agent.md?token=<ACCESS_TOKEN>` embeds the token in examples |
 | Public docs | `GET /docs` (OpenAPI), `GET /agent.md` (this guide) |
-| Health | `GET /healthz` (liveness/readiness), `GET /api/v1/health` (authenticated) |
+| Health | `GET` or `HEAD /healthz` (public liveness/readiness, 200 healthy / 503 degraded), `GET /api/v1/health` (authenticated) |
 
 Every `/api/v1/*` endpoint except the public download URL requires a token when
 `CONTROL_API_TOKEN` is configured. Dashboard-generated keys can expire or be
@@ -105,6 +119,7 @@ are ignored; a key with no recognized scopes has no API access.
 | `github_mcp` | GitHub MCP tools |
 | `google_drive` | Google Drive MCP tools |
 | `packages` | Package tools and plans |
+| `ai_gateway` | OpenAI-compatible `/v1` and `/p/{project_id}/{profile_slug}/v1` gateway |
 | `admin` | Alias for all capabilities |
 
 A denied call returns HTTP 403 with code `insufficient_scope`; excess calls on
@@ -162,161 +177,155 @@ Colab is degraded. Example symptoms: `create_runtime quota`, `401 on /mcp`,
 `unknown tool`, `artifact list broken`. Use `brief: true` for a compact answer.
 Diagnostics expose only config names/status — never secret values.
 
-### AI model MCPs
+### AI control plane and model profiles
 
-The website also hosts provider-based and universal MCPs for language/model
-providers. These are **separate from the tool MCPs above** and follow the same
-POST JSON-RPC contract:
+The AI workspace has **8 sections**: **Overview** (`/ai`),
+**Providers & Accounts** (`/ai/providers`), **Model Catalog** (`/ai/catalog`),
+**Profiles** (`/ai/profiles`), **Gateway & Routing** (`/ai/gateway`),
+**Analytics** (`/ai/analytics`), **Integrations (MCP)** (`/ai/integrations`),
+**Settings** (`/ai/settings`). All state is per-project in the `ai_*` tables.
+A permanent **Default** project always exists.
 
-- `POST {BASE_URL}/AI/{slug}/MCP` — no AgentMesh bearer token, no project
-  prefix. `{slug}` is the unique id set in AI → MCP Instances.
-- `GET {BASE_URL}/AI/{slug}/MCP` — status probe (instance name, type, policy,
-  providers, transport, methods).
-- Website management: **More → AI Infrastructure** (14 sections). All state is
-  per-project and lives in the `ai_*` tables.
+Manual forms are intentionally minimal: **Provider, provider label, API base
+URL, API credentials, Model ID, profile name, RPM/RPD limits, credential
+assignment, enable/disable, and essential connection/routing settings**. Do not
+ask admins for context/max-output configuration, capability/modality/thinking/
+reasoning configuration, model variant selection, manual model parameter or
+endpoint selection, or serving modes/overrides — those come from discovery.
 
-Two instance types:
-
-- **Provider-based** — locked to exactly one provider. It can never route to a
-  different provider, even if cross-provider failover is enabled.
-- **Universal** — may route across the providers selected on the instance.
-  Agents request a stable logical alias (e.g. `universal-chat`) and routing
-  picks a physical implementation by policy.
+Guided profile creation (5 steps): **1 Profile Information → 2 Select Provider
+→ 3 Connect Account → 4 Discover & Select Model → 5 Review & Create**.
 
 Built-in providers: OpenRouter, Gemini, Groq, OpenAI, Anthropic, DeepSeek,
-xAI Grok, Mistral, Together AI and Fireworks. Each has its own base/discovery
-URL overrides, operations and adapter. **Custom providers** can also be added
-under AI → Providers: you supply the id, base URL, model-list path, protocol
-adapter (OpenAI-compatible / Gemini / Anthropic), auth header and scheme, and
-the operations it supports. Nothing about a custom provider is hardcoded.
-Provider keys are Fernet-encrypted, never rendered after storage, and may be
-stored multiple times per provider with rotation, cooldown and circuit breakers.
+xAI Grok, Mistral, Together AI and Fireworks. **Custom providers** can also be
+added under Providers (id, base URL, model-list path, protocol adapter, auth
+header/scheme). Provider keys are Fernet-encrypted, never rendered after
+storage, and multiple keys per provider form an automatic rotation pool.
 
-Routing policies: `priority` (higher number first), `round_robin`,
-`lowest_cost`, `lowest_latency`, `health_based`, `automatic_failover`. Model
-capabilities come from live provider metadata plus administrator overrides —
-never from model names. Tools are advertised only when an enabled model has the
-capability; unsupported operations are rejected, never emulated.
+**Discovery is automatic; admins never pick metadata.** Live provider API
+fields are authoritative and win over curated official-doc specs
+(`app/ai/provider_docs.py`) and inferred values:
+`provider_api (5) > provider_docs (4) > model_card/runtime_test (3) > inferred (1)`.
+Enrichment is lazy (`enrich_public_model()`); raw provider payloads stay verbatim
+in `AIModel.metadata_json`. Four-state capability detection is
+supported / unsupported / conditional / **unknown** — anything a provider never
+mentioned remains *unknown* with evidence, never guessed from a model name.
 
-API credentials do not have a priority list. The provider's keys are rotated
-by least-recent use, preferring keys with remaining provider-advertised RPM/RPD
-budget for the requested model. These model limits are advisory rotation hints;
-the provider's response remains authoritative. If a hinted model gets a
-key-scoped quota rejection, the gateway makes one immediate confirmation call
-on that same key. A second rejection parks that key until the next UTC daily
-reset, when it becomes eligible again automatically. An accepted confirmation
-clears the cooldown. Account-wide limits are not bypassed by rotating keys.
-Model and profile routing priorities still control implementation selection;
-they do not order API credentials.
-
-**Capability intelligence engine** (`app/ai/discovery.py` + `app/ai/scanner.py`
-+ `app/ai/capabilities.py`). Discovery runs a five-stage pipeline: discovery →
-enrichment → capability normalization → verification → synchronization. Each
-provider has a **discovery adapter** implementing a common interface (catalog
-retrieval, pagination, raw-response retention): OpenRouter/Gemini/Anthropic/
-xAI have dedicated adapters; OpenAI-shaped providers share one; unknown and
-custom providers fall back to a generic adapter that probes every known
-envelope (`data`/`models`/`result`) and follows whichever pagination token a
-response carries. Raw payloads are always preserved verbatim so the catalog can
-be re-evaluated when providers add fields.
-
-Capabilities live in a **dynamic registry** (8 categories, 60+ keys) — data, not
-schema. New capabilities register at runtime (Catalog → *Register a new
-capability*) or persist in `ai_capability_definitions` and reload at startup;
-the model schema never changes. Every detection is **four-state** — supported /
-unsupported / conditional / unknown — with evidence records (source, method,
-confidence, observation time). A capability a provider never mentioned stays
-*unknown*; it is never marked unsupported. Provider-reported and
-administrator-override signals are kept distinct, and overrides are re-applied
-on every rescan so they can never be erased. Input and output modalities are
-stored separately (image *input* is understanding; image *output* is
-generation), and reasoning configuration (effort tiers, token budgets, adaptive
-modes), supported parameters and per-model API endpoints are discovered and
-preserved. Scans run in `full`, `incremental` (only changed payloads),
-single-model `refresh` and opt-in `scheduled` modes; every run is recorded in
-`ai_discovery_runs` with per-stage counts and errors.
-
-One-tap scanning: the **Scan models** / **Incremental sync** buttons on a
-provider call its real `/models` endpoint with a stored key and import every
-model it returns, along with each model's **varieties** (named configurations
-such as reasoning-effort tiers `low/medium/high`, a `thinking` mode, or
-provider-listed routing/serving suffixes like `:batch`). Variety names are
-captured verbatim from provider metadata or entered by the admin — never
-pre-selected or renamed. Selecting a variety when calling a model merges its
-captured option patch into the request. Every model has a detail page
-(`/ai/models/{id}`) with tabs for overview, four-state capabilities with
-evidence, variants, parameters, endpoints, pricing, raw metadata and discovery
-runs.
-
-Navigation is seven areas: **Overview, Providers, Model Catalog, Model Profiles,
-MCP Endpoints, Universal Models, Settings**. Advanced configuration (routing,
-analytics, health, error logs) lives under Settings; capability taxonomy lives
-under Model Catalog. Legacy `/ai/*` URLs redirect to the new routes.
-
-Operator flow: **Add provider → add API key → Scan All Models → activate models
-→ create Model Profiles → create an MCP endpoint → copy its URL.** Agents only
-need that URL; they never supply provider keys. The AI Overview page shows this
-as a setup flow that tracks real progress.
-
-Central concept — **Model Profiles**: a reusable, named configuration under a
-provider that binds a model to *how* it is served — a specific credential (or
-automatic rotation across the provider's keys), an optional model variant, an
-optional base URL override, and a routing priority. One provider hosts many
-profiles; MCP endpoints (provider-based or universal) attach profiles rather than
-raw models. This is what makes "another configuration from the same provider"
-cheap.
-
-Workflow accelerators:
-
-- **Profile API URL** — `/p/{project_id}/{profile_slug}/v1` is project-qualified,
-  so profiles with the same slug in different projects cannot collide. Its
-  bearer key is generated on the profile detail page and shown once.
-
-- **Add API key** — open the provider and click *Add API key*; keys rotate and
-  fail over automatically. No new provider connection is created.
-- **Duplicate** — providers often meter quotas per model. Duplicate an MCP
-  endpoint *or* a Model Profile to clone its configuration under a fresh id
-  (hash-suffixed automatically, or your own). Secrets are never copied — a
-  duplicated profile references an existing credential you choose, then you swap
-  the model or variant. Copies are live immediately. Profiles retain their
-  source profile ID, so routing can identify related copies even after rename.
-- **Test** — an endpoint's detail page has a live playground that runs one real
-  request through the routing engine (same keys, rotation and failover as a live
-  agent call) and reports which model/key served it.
+**RPM/RPD limits live only on `(credential, model)` pairs**
+(`ai_credential_model_quotas`), `NULL`/unlimited by default. The platform adds no
+artificial quota of its own.
 
 ### Resilience: key rotation, quota handling and retries
 
-Every execution runs behind a three-part resilience layer so callers usually get
-a result instead of an error. The pieces are separate modules but integrated:
+API credentials have **no priority list**. Rotation modes are
+`("round_robin", "health_based")` with least-recent-use (LRU) tie-breaking,
+preferring keys with remaining RPM/RPD budget for the requested model.
 
-- **Quota tracking (`app/ai/quota.py`)** classifies each failure into an explicit
-  category — RPM, TPM, daily, monthly, credits, account-wide, invalid, overload,
-  server, timeout, network or permanent — decides whether the limit is
-  key-scoped or account/org-wide, and computes the pause. Provider-project
-  quotas are key-scoped because each API credential belongs to its own project.
-- **Key rotation (`select_credential` / `apply_quota_state`)** picks eligible
-  keys by least-recent use or health, skips disabled, invalid and cooling-down
-  keys, and prefers accounts with remaining provider-advertised RPM/RPD budget
-  for the model. There is no API-key priority order. Key-scoped RPM limits pause
-  the key for the provider's retry window (normally one minute); daily limits
-  use a rolling 24-hour cooldown. The current request moves directly to another
-  eligible key without a same-key confirmation call. On Postgres keys are read
-  with a row lock so concurrent workers cannot both claim the same key.
-- **Retry (`execute`)** retries transient, non-key failures (overload, 5xx,
-  timeout, network) on the same key with exponential backoff, jitter and an
-  overall deadline; honors `Retry-After`; rotates to another key for key-scoped
-  limits; and never retries permanent 4xx. After overload, it tries enabled
-  profile copies whose selected models support the same capability, cycling
-  compatible copies while the request deadline remains. Every new request starts
-  with its normally selected model again. Generation-style operations are not
-  repeated on the same key after an uncertain result.
+- **Quota tracking (`app/ai/quota.py`)** classifies failures as RPM, TPM, daily,
+  monthly, credits, account-wide, invalid, overload, server, timeout, network or
+  permanent, and decides whether the limit is key-scoped or account/org-wide.
+  Provider-project quotas are key-scoped because each credential is its own
+  project.
+- **Same-key verification and RPD parking (`select_credential` /
+  `apply_quota_state`)**: on a key-scoped provider `429` carrying RPM/RPD hints,
+  make **one more call on the same key** to verify it still works. If that
+  succeeds, clear the cooldown; if it fails, rotate to another eligible key and
+  park the exhausted key for ~24h / until the next UTC daily reset
+  (`rpd_rotation`). On Postgres, keys are read with a row lock so concurrent
+  workers cannot claim the same key.
+- **Retry (`execute`)** retries transient non-key failures (overload, 5xx,
+  timeout, network) with backoff, jitter and a deadline; honors `Retry-After`;
+  never retries permanent 4xx; and **never retries after partial streaming
+  delivery**. Cross-provider fallback happens only when explicitly configured.
+  Generation-style operations are not repeated after an uncertain result.
 
-Key states shown in **AI → Health Monitoring**: `active`, `rate_limited`,
+Key states shown in **AI → Analytics**: `active`, `rate_limited`,
 `quota_exhausted`, `temporarily_unavailable`, `invalid`, `disabled`. Cooled-down
-keys restore automatically when their limit resets; `invalid` keys never
-auto-heal and wait for an administrator. Per-key request counts and failover
-events are recorded for accounting. Rotation only ever uses keys legitimately
-configured for the project — it is not a way around account-level billing.
+keys restore automatically; `invalid` keys wait for an administrator. Rotation
+only uses keys legitimately configured for the project — it is not a way around
+account-level billing.
+
+### Profile API, bearer tokens and client setup
+
+**Golden rule:** if the real provider accepts a valid request, AgentMesh must
+not reject, restrict, or unnecessarily rewrite it. Preserve methods, paths,
+query, headers, body fields, streaming, errors and status verbatim. Discovery
+metadata is informational only.
+
+- **Transparent forwarding bridge** — `/v1/bridge/{provider}` and
+  `/v1/bridge/{provider}/{path:path}` forward native provider requests verbatim
+  (headers, body, query, streaming, status). Use it for native Gemini
+  `generationConfig` (e.g. `thinkingConfig.thinkingLevel: "XHIGH"`) or any
+  provider-specific field.
+- **OpenAI-compatible gateway** — `/v1/chat/completions`, `/v1/models`,
+  `/v1/messages`, `/v1/messages/count_tokens`, with matching profile-qualified
+  routes `/p/{project_id}/{profile_slug}/v1/...`. Requests require the
+  `ai_gateway` scope. `GATEWAY_TIMEOUT = 90.0`.
+- **Enterprise key compatibility** — OpenAI `/v1/chat/completions` streaming
+  and Anthropic Messages `/v1/messages` (Claude Code native), `x-api-key`,
+  tools, system prompts, multi-turn conversations, SSE (`message_delta` +
+  `message_stop`, idle `ping` events), and Gemini `thoughtSignature` round trips
+  across tool turns. Anthropic upstream + Anthropic client is verbatim
+  passthrough; other upstreams use normalized translation. OpenAI→Gemini
+  translation drops only OpenAI-only fields Gemini rejects (e.g.
+  `stream_options`, unsupported JSON Schema keywords in tool parameters) —
+  never native `generationConfig`.
+
+**Profile bearer tokens** (`am_pt_...`) are generated on the profile detail
+page, stored only as a SHA-256 hash, and shown once. They carry
+`scopes: ["ai_gateway"]` and `principal["profile_id"]`:
+
+- `GET/POST /p/{project_id}/{profile_slug}/v1/...` is pinned to that one
+  profile/model; the body's `model` label (e.g. `agentmesh/gemini-4-helium#default`)
+  is ignored so OpenCode and Claude Code client labels work.
+- Plain `/v1/...` accepts only that profile's `provider_model_id` or its
+  prefix-stripped alias; other models return `403 model_not_allowed`.
+- `/v1/bridge/{provider}` allows only the profile's provider; other providers
+  return `403 provider_not_allowed`.
+
+**OpenCode** — export the token in the shell that launches OpenCode (or put the
+literal `am_pt_` token in `settings.apiKey` with file mode `600`); pasting the
+token into the UI alone does not supply `{env:AGENTMESH_API_KEY}`:
+
+```bash
+export AGENTMESH_API_KEY="am_pt_YOUR_KEY"
+```
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "agentmesh/gemini-4-helium",
+  "providers": {
+    "agentmesh": {
+      "name": "AgentMesh",
+      "env": ["AGENTMESH_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://agentmesh-y4mf.onrender.com/p/default/ai-studio/v1",
+        "apiKey": "{env:AGENTMESH_API_KEY}"
+      },
+      "models": {
+        "gemini-4-helium": { "name": "Gemini 4 Helium", "modelID": "models/gemini-4-helium" }
+      }
+    }
+  }
+}
+```
+
+**Claude Code** — set `ANTHROPIC_BASE_URL` to the same profile URL and
+`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` to the `am_pt_` token; any
+`ANTHROPIC_MODEL` label is accepted on the profile-qualified route.
+
+**Local launcher:** `test-gemini` (repo root, symlinked at `~/.local/bin/test-gemini`)
+loads `AGENTMESH_API_KEY` from `~/.config/opencode/custom-api.env` and opens
+OpenCode with `agentmesh/gemini-4-helium` already selected;
+`test-gemini run "Reply with exactly OK."` is a one-shot check.
+
+**Latency:** reasoning models such as Gemini 4 Helium spend 30–90s thinking
+before emitting the first token (direct Google and via AgentMesh measure the
+same). Use `HEAD /healthz` for uptime monitoring (`200` healthy, `503`
+degraded, empty body); `GET /healthz` returns JSON details. A 5-minute monitor
+also keeps a free-tier Render instance warm.
 
 ---
 
@@ -532,8 +541,9 @@ with the understanding that it invalidates legacy encrypted provider tokens.
 
 ## 10. Security and limits
 
-- HTTPS/HSTS; `COOKIE_SECURE=true` in production; strict same-origin CSP;
-  `X-Content-Type-Options`, `X-Frame-Options`, referrer/permissions policies.
+- HTTPS/HSTS; `COOKIE_SECURE=true` in production; strict same-origin CSP with
+  `script-src 'self'`; `X-Content-Type-Options`, `X-Frame-Options`,
+  referrer/permissions policies.
 - CSRF token on every state-changing dashboard action; signed 12h session
   cookie; in-process rate limiting on `/api/v1/*`.
 - Provider credentials stay server-side and encrypted; MCP clients never see
@@ -574,13 +584,24 @@ Fast rules:
   healthy; fix/redeploy the backend integration.
 - `401` in a browser at `/mcp` is the dashboard, not MCP. Use POST to
   `/Collab/MCP`.
+- `Invalid or missing API token.` (401) on a profile URL → `AGENTMESH_API_KEY`
+  is unset in the process that launched OpenCode, or `settings.apiKey` is
+  missing. Export the env var or use the literal `am_pt_` token with mode `600`.
+- `403 model_not_allowed` on plain `/v1` → the token is scoped to one profile
+  model; use the profile-qualified URL or that model's exact ID.
+- `403` / Cloudflare error `1010` on `*.pages.dev` → Browser Integrity Check
+  blocks generic or absent User-Agents; switch to the Render origin
+  `https://agentmesh-y4mf.onrender.com` (or set a descriptive `User-Agent`).
+- `403 provider_not_allowed` on `/v1/bridge/{provider}` → the profile token is
+  scoped to a different provider.
 
 ---
 
 ## 12. Decisions and open items
 
-- Keep the Cloudflare edge as the public front door; Render remains a fallback
-  until the Python app and long-lived Colab/WebSocket paths are replaced.
+- Keep Cloudflare Pages `https://agentmesh-aoq.pages.dev` as the web UI and
+  OAuth callback host, but serve client-facing AI API URLs from the BIC-free
+  Render origin `https://agentmesh-y4mf.onrender.com`.
 - Keep direct Colab ↔ Tigris transfer; never reintroduce byte proxying.
 - `system_fix_guide` stays edge-handled so it survives backend degradation.
 - Open: retire Render/Supabase after parity; edge-native Colab execution;

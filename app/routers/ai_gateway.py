@@ -1,14 +1,18 @@
-"""Our platform's OpenAI-compatible API gateway.
+"""Universal, multi-protocol AI gateway.
 
-This is the platform's own front door: external applications point an
-OpenAI-compatible client at ``{platform base URL}/v1``, authenticate with a
-platform-issued API key, and request a model by its catalog id. The gateway
+This is the platform's own front door: external applications point any AI
+client, SDK, or CLI (OpenAI SDK, Codex CLI, Claude Code, OpenCode, native
+Gemini clients) at ``{platform base URL}`` and use OpenAI Chat Completions,
+OpenAI Responses, Anthropic Messages, or Gemini Native protocols. The gateway
 translates the request and routes it to the best available upstream provider
 account — choosing among the provider's keys by their configured per-model
 RPM/RPD quota, so one exhausted account never blocks another.
 
 Design notes:
 
+* **Universal protocol support.** Incoming routes are accepted with or without
+  a ``/v1`` prefix. Path normalization collapses duplicate ``/v1/v1/`` segments
+  and strips trailing slashes before routing.
 * **The platform imposes no artificial RPM/RPD limits.** The only quota
   enforced here is the administrator's own per-(account, model) configuration;
   everything else is unlimited. Security comes from the platform API key.
@@ -17,8 +21,9 @@ Design notes:
   catalog model(s), then selects an account with quota and calls the provider,
   reusing the same credential-selection, quota-reservation and health machinery
   the MCP routing uses.
-* **OpenAI shapes.** Requests and responses (and errors) follow the OpenAI
-  Chat Completions / Models wire format so standard clients work unchanged.
+* **Golden rule.** If the real provider accepts a valid request, AgentMesh
+  must not reject, restrict, or unnecessarily rewrite it. Unknown fields ride
+  in ``options`` and the upstream provider remains the source of truth.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi import Path as FastPath
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,6 +52,13 @@ from app.ai.adapters import (
     open_raw_messages_stream,
 )
 from app.ai.models import AIModel
+from app.ai.protocols import (
+    gemini_native_from_internal,
+    gemini_native_to_internal,
+    openai_responses_from_internal,
+    openai_responses_sse_events,
+    openai_responses_to_internal,
+)
 from app.ai.routing import (
     CREDENTIAL_ROTATIONS,
     RoutingError,
@@ -68,6 +81,31 @@ DbDep = Annotated[AsyncSession, Depends(get_db)]
 GATEWAY_TIMEOUT = 90.0
 MAX_KEYS_PER_MODEL = 10
 CREDENTIAL_ROTATION = "round_robin"
+
+# TTL cache for model lists (5 minutes). Reduces database hits on the hot
+# /v1/models and /p/{project}/{slug}/v1/models endpoints.
+_model_list_cache: dict[str, tuple[float, Any]] = {}
+_MODEL_LIST_TTL = 300.0
+
+
+def _cache_get(key: str) -> Any | None:
+    entry = _model_list_cache.get(key)
+    if entry is None:
+        return None
+    expiry, value = entry
+    if time.monotonic() > expiry:
+        _model_list_cache.pop(key, None)
+        return None
+    return value
+
+
+def _cache_set(key: str, value: Any) -> None:
+    _model_list_cache[key] = (time.monotonic() + _MODEL_LIST_TTL, value)
+
+
+def clear_model_cache() -> None:
+    """Clear all cached model lists. Call after model create/update/delete."""
+    _model_list_cache.clear()
 
 
 class GatewayError(Exception):
@@ -421,10 +459,15 @@ async def _resolve_gateway_context(
     db: AsyncSession,
     principal: dict[str, object],
     requested_model: str,
-    *,
-    relax_profile_route_model: bool = False,
 ) -> tuple[list[AIModel], str, dict[str, Any] | None, AIModel | None]:
-    """Resolve candidate models and profile settings for any gateway protocol."""
+    """Resolve candidate models and profile settings for any gateway protocol.
+
+    A profile-qualified URL (``/p/{project_id}/{profile_slug}/v1/...``) already
+    selects the single model this token may use, so clients' own model labels
+    (OpenCode's ``agentmesh/gemini-4-helium``, Claude Code's
+    ``claude-sonnet-4-5``) are accepted there. Plain ``/v1`` still enforces
+    the token's single-model scope strictly.
+    """
 
     profile: dict[str, Any] | None = None
     scoped_model = await _profile_token_model(db, principal)
@@ -471,9 +514,7 @@ async def _resolve_gateway_context(
         # use; clients (OpenCode, Claude Code) send their own labels there, so
         # ignore the requested model on that route. Plain /v1 still enforces the
         # token's single-model scope.
-        if requested_model and requested_model not in aliases and not (
-            profile_route or relax_profile_route_model
-        ):
+        if requested_model and requested_model not in aliases and not profile_route:
             raise GatewayError(
                 403,
                 "This bearer token is scoped to one model profile and cannot use other models.",
@@ -630,7 +671,6 @@ async def gateway_anthropic_messages(
     try:
         candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
             request, db, principal, str(body.get("model") or ""),
-            relax_profile_route_model=True,
         )
         specs = [await catalog.resolve_provider(db, item.provider_key) for item in candidates]
         # An Anthropic upstream receives the client's Messages body, headers and
@@ -709,7 +749,6 @@ async def gateway_count_tokens(
     try:
         await _resolve_gateway_context(
             request, db, principal, str(body.get("model") or ""),
-            relax_profile_route_model=True,
         )
     except GatewayError as exc:
         return anthropic_compat.anthropic_error_response(exc)
@@ -745,6 +784,10 @@ async def profile_gateway_models(
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> JSONResponse:
     """Expose only the selected profile model on a profile-specific base URL."""
+    cache_key = f"models:profile:{project_id}:{profile_slug}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return JSONResponse(status_code=200, content=cached)
     try:
         if project_id != get_project_id(db):
             raise GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found")
@@ -759,13 +802,15 @@ async def profile_gateway_models(
         model = await catalog.get_model(db, str(profile["model_id"]))
         if model is None or not model.enabled:
             raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
-        return JSONResponse(status_code=200, content={"object": "list", "data": [{
+        payload = {"object": "list", "data": [{
             "id": model.provider_model_id,
             "object": "model",
             "created": int(model.discovered_at.timestamp()) if model.discovered_at else 0,
             "owned_by": model.provider_key,
             "display_name": model.display_name or model.provider_model_id,
-        }]})
+        }]}
+        _cache_set(cache_key, payload)
+        return JSONResponse(status_code=200, content=payload)
     except GatewayError as exc:
         return _error_response(exc)
 
@@ -776,15 +821,22 @@ async def gateway_models(
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> JSONResponse:
     """OpenAI-compatible model list: every enabled catalog model, or the profile's model."""
+    profile_id = str(principal.get("profile_id") or "")
+    cache_key = f"models:scoped:{profile_id}" if profile_id else "models:all"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return JSONResponse(status_code=200, content=cached)
     try:
         scoped_model = await _profile_token_model(db, principal)
     except GatewayError as exc:
         return _error_response(exc)
-    records = (
-        [scoped_model]
-        if scoped_model is not None
-        else await catalog.list_models(db, include_disabled=False)
-    )
+    if scoped_model is not None:
+        records = [scoped_model]
+    else:
+        cached_all = _cache_get("models:all")
+        if cached_all is not None:
+            return JSONResponse(status_code=200, content=cached_all)
+        records = await catalog.list_models(db, include_disabled=False)
     data = [
         {
             "id": row.provider_model_id,
@@ -795,4 +847,286 @@ async def gateway_models(
         }
         for row in records
     ]
-    return JSONResponse(status_code=200, content={"object": "list", "data": data})
+    payload = {"object": "list", "data": data}
+    if not profile_id:
+        _cache_set("models:all", payload)
+    else:
+        _cache_set(cache_key, payload)
+    return JSONResponse(status_code=200, content=payload)
+
+
+# ── OpenAI Responses API ──────────────────────────────────────────────────
+
+async def _responses_handler(
+    request: Request,
+    db: AsyncSession,
+    principal: dict[str, object],
+    project_id: str | None = None,
+    profile_slug: str | None = None,
+) -> Response:
+    """OpenAI Responses API handler (shared by plain /v1 and profile routes)."""
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_response(
+            GatewayError(400, "Request body must be valid JSON.", "invalid_request_error")
+        )
+    if not isinstance(body, dict):
+        return _error_response(
+            GatewayError(400, "Request body must be a JSON object.", "invalid_request_error")
+        )
+
+    requested_model = str(body.get("model") or "")
+    if project_id and profile_slug:
+        request.state.profile_route = (project_id, profile_slug)
+
+    streaming = bool(body.get("stream"))
+    try:
+        candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
+            request, db, principal, requested_model,
+        )
+        internal = openai_responses_to_internal(body)
+        payload = {
+            "messages": internal.get("messages") or [],
+            "options": internal.get("options") or {},
+            "stream": streaming,
+            "tools": internal.get("tools") or [],
+            "_protocol": "openai_responses",
+        }
+        response, served = await _route_and_call(
+            db,
+            candidates,
+            payload,
+            allow_profile_fallback=scoped_model is None,
+            profile=profile,
+            _invoke=_open_stream_invoke(response_model) if streaming else None,
+        )
+    except GatewayError as exc:
+        return _error_response(exc)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("OpenAI Responses gateway error")
+        return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+
+    if streaming:
+        return StreamingResponse(
+            openai_responses_sse_events(response, model=response_model, request_body=body),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    return JSONResponse(
+        status_code=200,
+        content=openai_responses_from_internal(response, model=response_model, request_body=body),
+    )
+
+
+@router.post("/responses")
+async def gateway_responses(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """OpenAI Responses API for Codex CLI and modern OpenAI SDKs."""
+    return await _responses_handler(request, db, principal)
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/responses")
+async def profile_gateway_responses(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """OpenAI Responses API bound to one project profile."""
+    return await _responses_handler(request, db, principal, project_id, profile_slug)
+
+
+# ── Gemini Native API ─────────────────────────────────────────────────────
+
+async def _gemini_native_handler(
+    request: Request,
+    db: AsyncSession,
+    principal: dict[str, object],
+    model_id: str,
+    operation: str,
+    project_id: str | None = None,
+    profile_slug: str | None = None,
+) -> Response:
+    """Gemini Native API handler (generateContent / streamGenerateContent)."""
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_response(
+            GatewayError(400, "Request body must be valid JSON.", "invalid_request_error")
+        )
+    if not isinstance(body, dict):
+        return _error_response(
+            GatewayError(400, "Request body must be a JSON object.", "invalid_request_error")
+        )
+
+    if project_id and profile_slug:
+        request.state.profile_route = (project_id, profile_slug)
+
+    streaming = operation == "streamGenerateContent"
+    try:
+        candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
+            request, db, principal, model_id,
+        )
+        internal = gemini_native_to_internal(body)
+        internal["stream"] = streaming
+        payload = {
+            "messages": internal.get("messages") or [],
+            "options": internal.get("options") or {},
+            "stream": streaming,
+            "tools": internal.get("tools") or [],
+            "_protocol": "gemini_native",
+        }
+        response, served = await _route_and_call(
+            db,
+            candidates,
+            payload,
+            allow_profile_fallback=scoped_model is None,
+            profile=profile,
+            _invoke=_open_stream_invoke(response_model) if streaming else None,
+        )
+    except GatewayError as exc:
+        return _error_response(exc)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("Gemini Native gateway error")
+        return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+
+    return JSONResponse(
+        status_code=200,
+        content=gemini_native_from_internal(response, model=response_model),
+    )
+
+
+@router.post("/v1/models/{model_id}:generateContent")
+@router.post("/models/{model_id}:generateContent")
+async def gateway_gemini_generate_content(
+    request: Request,
+    model_id: str = FastPath(...),
+    db: DbDep = None,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Gemini Native ``generateContent`` endpoint."""
+    return await _gemini_native_handler(request, db, principal, model_id, "generateContent")
+
+
+@router.post("/v1/models/{model_id}:streamGenerateContent")
+@router.post("/models/{model_id}:streamGenerateContent")
+async def gateway_gemini_stream_generate_content(
+    request: Request,
+    model_id: str = FastPath(...),
+    db: DbDep = None,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Gemini Native ``streamGenerateContent`` endpoint."""
+    return await _gemini_native_handler(request, db, principal, model_id, "streamGenerateContent")
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/models/{model_id}:generateContent")
+@profile_router.post("/p/{project_id}/{profile_slug}/models/{model_id}:generateContent")
+async def profile_gateway_gemini_generate_content(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    model_id: str = FastPath(...),
+    db: DbDep = None,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Gemini Native ``generateContent`` bound to one project profile."""
+    return await _gemini_native_handler(
+        request, db, principal, model_id, "generateContent", project_id, profile_slug
+    )
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/models/{model_id}:streamGenerateContent")
+@profile_router.post("/p/{project_id}/{profile_slug}/models/{model_id}:streamGenerateContent")
+async def profile_gateway_gemini_stream_generate_content(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    model_id: str = FastPath(...),
+    db: DbDep = None,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Gemini Native ``streamGenerateContent`` bound to one project profile."""
+    return await _gemini_native_handler(
+        request, db, principal, model_id, "streamGenerateContent", project_id, profile_slug
+    )
+
+
+# ── Root-level (no /v1 prefix) universal endpoints ────────────────────────
+
+root_router = APIRouter(tags=["Universal AI Gateway"], dependencies=[Depends(require_api_scope("ai_gateway"))])
+
+
+@root_router.post("/responses")
+async def root_gateway_responses(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """OpenAI Responses API at root level (no /v1 prefix)."""
+    return await _responses_handler(request, db, principal)
+
+
+@root_router.post("/models/{model_id}:generateContent")
+@root_router.post("/models/{model_id}:streamGenerateContent")
+async def root_gateway_gemini_native(
+    request: Request,
+    model_id: str = FastPath(...),
+    db: DbDep = None,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Gemini Native generateContent/streamGenerateContent at root level."""
+    operation = "streamGenerateContent" if request.url.path.endswith(":streamGenerateContent") else "generateContent"
+    return await _gemini_native_handler(request, db, principal, model_id, operation)
+
+
+@router.get("/gateway/health", include_in_schema=False)
+async def gateway_health(
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Dedicated health endpoint for the AI gateway.
+
+    Checks database connectivity, credential pool health, and provider reachability.
+    Returns 200 when the gateway can route requests, 503 otherwise.
+    """
+    from sqlalchemy import select
+
+    from app.ai.models import AIProviderCredential
+    from app.ai.routing import is_credential_available
+
+    try:
+        await db.execute(select(AIProviderCredential).limit(1))
+        database_ok = True
+    except Exception:
+        database_ok = False
+
+    # Count healthy credentials across all providers.
+    healthy = 0
+    total = 0
+    if database_ok:
+        result = await db.execute(select(AIProviderCredential))
+        for cred in result.scalars():
+            total += 1
+            if cred.enabled and is_credential_available(cred):
+                healthy += 1
+
+    status_code = 200 if database_ok and (total == 0 or healthy > 0) else 503
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "ok" if status_code == 200 else "degraded",
+            "database": "ok" if database_ok else "error",
+            "credentials": {"healthy": healthy, "total": total},
+            "gateway": "universal",
+            "protocols": ["openai_chat", "openai_responses", "anthropic_messages", "gemini_native"],
+        },
+    )

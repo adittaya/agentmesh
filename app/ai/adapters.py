@@ -29,6 +29,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 45.0
 MAX_RESPONSE_CHARS = 100_000
 
+# Connection pool limits shared by every httpx client. Keeps TCP/TLS connections
+# warm across sequential calls to the same provider without a module-level
+# singleton that would break test monkeypatching.
+HTTPX_LIMITS = httpx.Limits(
+    max_keepalive_connections=20,
+    max_connections=50,
+    keepalive_expiry=30.0,
+)
+
 
 def retry_after_seconds(value: str | None) -> float | None:
     """Parse an HTTP Retry-After value in either supported wire format."""
@@ -168,7 +177,9 @@ async def _request(
     if files is not None:
         headers.pop("Content-Type", None)
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout, limits=HTTPX_LIMITS
+        ) as client:
             response = await client.request(
                 method, url, headers=headers, json=payload if files is None else None, files=files
             )
@@ -730,7 +741,12 @@ def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
 
 
 def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build Gemini multi-turn ``contents``, including tool calls and results."""
+    """Build Gemini multi-turn ``contents``, including tool calls and results.
+
+    Thought signatures are keyed by *call ID* (not function name), so that
+    multi-turn conversations where the same function is called repeatedly keep
+    the correct ``thoughtSignature`` on every tool call and tool result.
+    """
 
     messages = payload.get("messages") or []
     tool_names: dict[str, str] = {}
@@ -740,11 +756,12 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         for call in message.get("tool_calls") or []:
             if isinstance(call, dict):
+                call_id = str(call.get("id") or "")
                 fn = call.get("function") if isinstance(call.get("function"), dict) else call
-                if call.get("id") and fn.get("name"):
-                    tool_names[str(call["id"])] = str(fn["name"])
+                if call_id and fn.get("name"):
+                    tool_names[call_id] = str(fn["name"])
                     if call.get("thought_signature"):
-                        tool_signatures[str(fn["name"])] = str(call["thought_signature"])
+                        tool_signatures[call_id] = str(call["thought_signature"])
 
     simple = len(messages) <= 1 and not any(
         isinstance(m, dict) and (m.get("tool_calls") or m.get("role") == "tool")
@@ -782,7 +799,8 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         }
                     })
                 elif kind == "tool_result":
-                    name = str(part.get("name") or tool_names.get(str(part.get("tool_use_id") or "")) or "")
+                    tool_use_id = str(part.get("tool_use_id") or "")
+                    name = str(part.get("name") or tool_names.get(tool_use_id) or "")
                     result = part.get("content")
                     text = _text_of(result)
                     response: dict[str, Any] = {"result": text or json.dumps(result or {})}
@@ -790,8 +808,10 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         response["error"] = True
                     fn_response: dict[str, Any] = {"name": name, "response": response}
                     result_part: dict[str, Any] = {"functionResponse": fn_response}
-                    if tool_signatures.get(name):
-                        result_part["thoughtSignature"] = tool_signatures[name]
+                    # Match by call ID, not function name, so repeated calls to
+                    # the same function each get their own thought signature.
+                    if tool_use_id and tool_signatures.get(tool_use_id):
+                        result_part["thoughtSignature"] = tool_signatures[tool_use_id]
                     parts.append(result_part)
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
@@ -810,9 +830,10 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 call_part["thoughtSignature"] = str(call["thought_signature"])
             parts.append(call_part)
         if message.get("role") == "tool":
+            tool_call_id = str(message.get("tool_call_id") or "")
             name = str(
                 message.get("name")
-                or tool_names.get(str(message.get("tool_call_id") or ""))
+                or tool_names.get(tool_call_id)
                 or ""
             )
             fn_response: dict[str, Any] = {
@@ -820,8 +841,8 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},
             }
             result_part: dict[str, Any] = {"functionResponse": fn_response}
-            if tool_signatures.get(name):
-                result_part["thoughtSignature"] = tool_signatures[name]
+            if tool_call_id and tool_signatures.get(tool_call_id):
+                result_part["thoughtSignature"] = tool_signatures[tool_call_id]
             parts.append(result_part)
         if parts:
             contents.append({"role": role, "parts": parts})
@@ -1221,7 +1242,7 @@ async def open_chat_stream(
     url, payload = _native_stream_body(spec, body, model, base_url)
     headers = auth_headers(spec, api_key)
     headers["Accept"] = "text/event-stream"
-    client = httpx.AsyncClient(timeout=timeout)
+    client = httpx.AsyncClient(timeout=timeout, limits=HTTPX_LIMITS)
     try:
         request = httpx.Request("POST", url, headers=headers, json=payload)
         response = await client.send(request, stream=True)
@@ -1327,7 +1348,7 @@ async def open_raw_messages_stream(
     if extra_headers:
         headers.update(extra_headers)
     headers["Accept"] = "text/event-stream"
-    client = httpx.AsyncClient(timeout=timeout)
+    client = httpx.AsyncClient(timeout=timeout, limits=HTTPX_LIMITS)
     try:
         request = httpx.Request(
             "POST",
@@ -1349,7 +1370,6 @@ async def open_raw_messages_stream(
             error = _response_error(response)
         finally:
             await response.aclose()
-            await client.aclose()
         raise error
     return ChatStream(
         spec=spec,

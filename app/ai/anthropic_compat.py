@@ -47,7 +47,13 @@ _CLAUDE_ONLY_KEYS: frozenset[str] = frozenset(
 
 
 def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
-    """Translate an Anthropic Messages request into the internal payload."""
+    """Translate an Anthropic Messages request into the internal payload.
+
+    Thinking signatures are matched to the tool use that immediately follows
+    them in the content array, so Claude Code's replay of ``thinking`` blocks
+    with ``signature`` survives translation into the internal payload and on
+    into Gemini's required ``thoughtSignature`` on tool calls and results.
+    """
 
     messages: list[dict[str, Any]] = []
     system = _text_of(body.get("system"))
@@ -62,7 +68,9 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
         text_parts: list[str] = []
         parts: list[dict[str, Any]] = []
         tool_calls: list[dict[str, Any]] = []
-        signatures: list[str] = []
+        # Pending thinking signatures, in order of appearance. Each tool_use
+        # block consumes the most recent pending signature.
+        pending_signatures: list[str] = []
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
@@ -73,7 +81,7 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
                 # Claude Code replays reasoning signatures verbatim; Gemini
                 # 4 Helium requires them on subsequent tool-call turns.
                 if isinstance(block.get("signature"), str) and block["signature"]:
-                    signatures.append(block["signature"])
+                    pending_signatures.append(block["signature"])
                 continue
             elif kind == "image":
                 source = block.get("source") if isinstance(block.get("source"), dict) else {}
@@ -92,8 +100,8 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
                         "arguments": json.dumps(block.get("input") or {}),
                     },
                 }
-                if signatures:
-                    call["thought_signature"] = signatures[min(len(tool_calls), len(signatures) - 1)]
+                if pending_signatures:
+                    call["thought_signature"] = pending_signatures.pop()
                 tool_calls.append(call)
             elif kind == "tool_result":
                 parts.append({

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager, suppress
 from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -20,7 +22,11 @@ from app.config import BASE_DIR, settings
 from app.database import engine, get_db, init_db
 from app.exceptions import AppError
 from app.features.packages.router import router as package_router
-from app.middleware import SimpleRateLimitMiddleware, TrustedProxyHeadersMiddleware
+from app.middleware import (
+    PathNormalizationMiddleware,
+    SimpleRateLimitMiddleware,
+    TrustedProxyHeadersMiddleware,
+)
 from app.routers import (
     accounts,
     agent_files,
@@ -169,7 +175,18 @@ app = FastAPI(
 
 if settings.trust_proxy_headers:
     app.add_middleware(TrustedProxyHeadersMiddleware)
+app.add_middleware(PathNormalizationMiddleware)
 app.add_middleware(SimpleRateLimitMiddleware)
+
+# CORS for browser-based AI clients (OpenAI SDK in browser, etc.).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Request-Id"],
+)
 
 app.add_middleware(
     SessionMiddleware,
@@ -194,6 +211,7 @@ app.include_router(package_router)
 app.include_router(mcp_public.router)
 app.include_router(ai_gateway.router)
 app.include_router(ai_gateway.profile_router)
+app.include_router(ai_gateway.root_router)
 app.include_router(ai_bridge.router)
 app.include_router(projects.router)
 app.include_router(projects.public_router)
@@ -231,6 +249,17 @@ for _project_api_router in (
         prefix="/{project_id}",
         include_in_schema=False,
     )
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next: Any) -> Any:
+    """Add a request ID to every response for distributed tracing."""
+
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers.setdefault("X-Request-Id", request_id)
+    return response
 
 
 @app.middleware("http")
@@ -354,6 +383,36 @@ async def favicon() -> FileResponse:
 @app.get("/robots.txt", include_in_schema=False)
 async def robots() -> Any:
     return RedirectResponse("/static/robots.txt", status_code=307)
+
+
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
+async def catch_all_debug(request: Request, path: str) -> JSONResponse:
+    """Catch-all for unmatched routes: logs method, path, headers and returns 404.
+
+    Helps troubleshoot client mismatches (wrong base URL, missing /v1, etc.).
+    Registered last so all specific routes take precedence.
+    """
+    logger.warning(
+        "Unmatched route: %s %s | headers=%s",
+        request.method,
+        request.url.path,
+        dict(request.headers),
+    )
+    return JSONResponse(
+        status_code=404,
+        content={
+            "error": {
+                "message": f"No route matches {request.method} {request.url.path}.",
+                "type": "not_found_error",
+                "code": "route_not_found",
+                "details": {
+                    "method": request.method,
+                    "path": request.url.path,
+                    "suggested_base": "https://agentmesh-y4mf.onrender.com/v1",
+                },
+            }
+        },
+    )
 
 
 @app.exception_handler(AppError)

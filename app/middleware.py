@@ -55,6 +55,42 @@ class TrustedProxyHeadersMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class PathNormalizationMiddleware(BaseHTTPMiddleware):
+    """Normalize incoming request paths so AI clients hit the right routes.
+
+    - Strips trailing slashes (except the root ``/``).
+    - Collapses accidental duplicate ``/v1/v1/`` segments to a single ``/v1/``.
+    - Preserves profile-qualified ``/p/{project_id}/{profile_slug}/v1/...``
+      structure and all other routes untouched.
+    """
+
+    _V1_DUPLICATE = __import__("re").compile(r"/v1/v1/")
+
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Response]) -> Response:
+        path = request.url.path
+        normalized = path
+
+        # Collapse duplicate /v1/v1/ → /v1/ anywhere in the path.
+        while "/v1/v1/" in normalized:
+            normalized = self._V1_DUPLICATE.sub("/v1/", normalized)
+
+        # Strip trailing slash (keep root "/").
+        if len(normalized) > 1 and normalized.endswith("/"):
+            normalized = normalized.rstrip("/")
+
+        if normalized != path:
+            request.scope["path"] = normalized
+            # Rebuild raw_path so downstream routing matches the normalized path.
+            raw = request.scope.get("raw_path")
+            if isinstance(raw, bytes):
+                query = b""
+                if b"?" in raw:
+                    raw, query = raw.split(b"?", 1)
+                request.scope["raw_path"] = normalized.encode("latin-1") + (b"?" + query if query else b"")
+
+        return await call_next(request)
+
+
 class SimpleRateLimitMiddleware(BaseHTTPMiddleware):
     """Best-effort in-process rate limiting for API/integration endpoints.
 

@@ -231,6 +231,9 @@ class AICredentialModelQuota(Base):
     __table_args__ = (
         UniqueConstraint("credential_id", "model_id", name="uq_ai_credential_model_quota"),
         Index("ix_ai_quota_provider", "project_id", "provider_key"),
+        # Composite index for the hot quota lookup path: (credential, model, enabled)
+        # supports the get_quota() query that filters on all three columns.
+        Index("ix_ai_quota_lookup", "credential_id", "model_id", "enabled"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
