@@ -309,6 +309,8 @@ async def _diag_origin():
     from app.config import settings
 
     return {
+        "pid": os.getpid(),
+        "settings_id": id(settings),
         "api_public_base_url": settings.api_public_base_url,
         "public_base_url": settings.public_base_url,
         "render_external_hostname": os.getenv("RENDER_EXTERNAL_HOSTNAME", ""),
