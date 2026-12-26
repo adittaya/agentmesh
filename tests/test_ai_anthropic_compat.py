@@ -136,6 +136,8 @@ def test_anthropic_messages_stream_emits_full_event_sequence(
             "model": "claude-stream",
             "max_tokens": 64,
             "stream": True,
+            "system": "Be brief.",
+            "thinking": {"type": "enabled", "budget_tokens": 10000},
             "messages": [{"role": "user", "content": "hi"}],
         },
     )
@@ -143,6 +145,11 @@ def test_anthropic_messages_stream_emits_full_event_sequence(
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.headers["cache-control"] == "no-cache"
     assert ":streamGenerateContent?alt=sse" in str(calls[0].url)
+    sent = json.loads(calls[0].content)
+    assert sent["systemInstruction"] == {"parts": [{"text": "Be brief."}]}
+    assert "system" not in sent["generationConfig"]
+    assert "options" not in sent["generationConfig"]
+    assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "HIGH"
     events = _events(resp.text)
     assert [name for name, _ in events] == [
         "message_start",

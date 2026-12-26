@@ -1056,6 +1056,9 @@ def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
     """Merge ``extra_body`` over an OpenAI-shaped streaming request body."""
 
     merged = {key: value for key, value in body.items() if key != "extra_body" and value is not None}
+    options = body.get("options")
+    if isinstance(options, dict):
+        merged.update({key: value for key, value in options.items() if value is not None})
     extra = body.get("extra_body")
     if isinstance(extra, dict):
         merged.update({key: value for key, value in extra.items() if value is not None})
@@ -1080,7 +1083,7 @@ def _native_stream_body(
         "options": {
             key: value
             for key, value in merged.items()
-            if key not in {"messages", "model", "stream", "tools"}
+            if key not in {"messages", "model", "stream", "tools", "system", "extra_body", "options"}
         },
         "stream": True,
         "tools": merged.get("tools") or [],
