@@ -661,6 +661,7 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
     messages = payload.get("messages") or []
     tool_names: dict[str, str] = {}
+    tool_signatures: dict[str, str] = {}
     for message in messages:
         if not isinstance(message, dict):
             continue
@@ -669,6 +670,8 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 fn = call.get("function") if isinstance(call.get("function"), dict) else call
                 if call.get("id") and fn.get("name"):
                     tool_names[str(call["id"])] = str(fn["name"])
+                    if call.get("thought_signature"):
+                        tool_signatures[str(fn["name"])] = str(call["thought_signature"])
 
     simple = len(messages) <= 1 and not any(
         isinstance(m, dict) and (m.get("tool_calls") or m.get("role") == "tool")
@@ -711,7 +714,10 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     response: dict[str, Any] = {"result": text or json.dumps(result or {})}
                     if part.get("is_error"):
                         response["error"] = True
-                    parts.append({"functionResponse": {"name": name, "response": response}})
+                    fn_response: dict[str, Any] = {"name": name, "response": response}
+                    if tool_signatures.get(name):
+                        fn_response["thoughtSignature"] = tool_signatures[name]
+                    parts.append({"functionResponse": fn_response})
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
@@ -720,19 +726,22 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 args = json.loads(str(fn.get("arguments") or "{}"))
             except ValueError:
                 args = {}
-            parts.append({
-                "functionCall": {
-                    "name": str(fn.get("name") or ""),
-                    "args": args if isinstance(args, dict) else {},
-                }
-            })
+            function_call: dict[str, Any] = {
+                "name": str(fn.get("name") or ""),
+                "args": args if isinstance(args, dict) else {},
+            }
+            if call.get("thought_signature"):
+                function_call["thoughtSignature"] = str(call["thought_signature"])
+            parts.append({"functionCall": function_call})
         if message.get("role") == "tool":
-            parts.append({
-                "functionResponse": {
-                    "name": str(message.get("name") or ""),
-                    "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},
-                }
-            })
+            name = str(message.get("name") or "")
+            fn_response: dict[str, Any] = {
+                "name": name,
+                "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},
+            }
+            if tool_signatures.get(name):
+                fn_response["thoughtSignature"] = tool_signatures[name]
+            parts.append({"functionResponse": fn_response})
         if parts:
             contents.append({"role": role, "parts": parts})
     if not contents and payload.get("prompt"):
@@ -815,8 +824,19 @@ async def _call_gemini(
                 continue
             if isinstance(part.get("text"), str):
                 text_parts.append(part["text"])
-            if isinstance(part.get("functionCall"), dict):
-                tool_calls.append(part["functionCall"])
+            call = part.get("functionCall")
+            if isinstance(call, dict):
+                normalized: dict[str, Any] = {
+                    "id": f"call_{uuid.uuid4().hex[:16]}",
+                    "type": "function",
+                    "function": {
+                        "name": str(call.get("name") or ""),
+                        "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
+                    },
+                }
+                if call.get("thoughtSignature"):
+                    normalized["thought_signature"] = call["thoughtSignature"]
+                tool_calls.append(normalized)
         return ProviderResponse(
             provider_key=spec.key,
             model_id=model,

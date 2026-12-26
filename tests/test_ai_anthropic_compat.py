@@ -102,9 +102,15 @@ def test_anthropic_messages_translates_tools_system_and_thinking_for_gemini(
     contents = sent["contents"]
     assert contents[0]["parts"] == [{"text": "ping example.com"}]
     assert contents[1]["role"] == "model"
-    assert contents[1]["parts"][0] == {"functionCall": {"name": "ping", "args": {"host": "example.com"}}}
+    assert contents[1]["parts"][0] == {
+        "functionCall": {"name": "ping", "args": {"host": "example.com"}, "thoughtSignature": "sig"}
+    }
     assert contents[2]["parts"][0] == {
-        "functionResponse": {"name": "ping", "response": {"result": "pong"}}
+        "functionResponse": {
+            "name": "ping",
+            "response": {"result": "pong"},
+            "thoughtSignature": "sig",
+        }
     }
 
 
@@ -328,6 +334,87 @@ def test_anthropic_profile_url_accepts_client_model_label_and_count_tokens(
     )
     assert counted.status_code == 200, counted.text
     assert counted.json()["input_tokens"] >= 1
+
+
+def test_anthropic_tool_call_thought_signature_round_trip(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "claude-tools"))
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={
+                "candidates": [{
+                    "content": {"parts": [
+                        {"functionCall": {
+                            "name": "get_weather",
+                            "args": {"city": "Paris"},
+                            "thoughtSignature": "sig-abc",
+                        }}
+                    ]}
+                }]
+            },
+        ),
+    )
+    headers = {"x-api-key": "static-token", "anthropic-version": "2023-06-01"}
+    first = client.post(
+        "/v1/messages",
+        headers=headers,
+        json={
+            "model": "claude-tools",
+            "max_tokens": 128,
+            "tools": [{
+                "name": "get_weather",
+                "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            }],
+            "messages": [{"role": "user", "content": "Weather in Paris?"}],
+        },
+    )
+    assert first.status_code == 200, first.text
+    blocks = first.json()["content"]
+    assert first.json()["stop_reason"] == "tool_use"
+    assert blocks[0]["type"] == "thinking"
+    assert blocks[0]["signature"] == "sig-abc"
+    assert blocks[1] == {
+        "type": "tool_use",
+        "id": blocks[1]["id"],
+        "name": "get_weather",
+        "input": {"city": "Paris"},
+    }
+
+    second = client.post(
+        "/v1/messages",
+        headers=headers,
+        json={
+            "model": "claude-tools",
+            "max_tokens": 128,
+            "tools": [{
+                "name": "get_weather",
+                "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+            }],
+            "messages": [
+                {"role": "user", "content": "Weather in Paris?"},
+                {"role": "assistant", "content": blocks},
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": blocks[1]["id"],
+                        "content": "18C sunny",
+                    }],
+                },
+            ],
+        },
+    )
+    assert second.status_code == 200, second.text
+    assert len(calls) == 2
+    sent = json.loads(calls[1].content)
+    assert sent["contents"][1]["parts"][0]["functionCall"]["thoughtSignature"] == "sig-abc"
+    assert sent["contents"][2]["parts"][0]["functionResponse"]["thoughtSignature"] == "sig-abc"
+    assert sent["contents"][2]["parts"][0]["functionResponse"]["response"]["result"] == "18C sunny"
 
 
 def _csrf(client: TestClient, path: str) -> str:

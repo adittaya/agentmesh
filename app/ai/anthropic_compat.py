@@ -62,6 +62,7 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
         text_parts: list[str] = []
         parts: list[dict[str, Any]] = []
         tool_calls: list[dict[str, Any]] = []
+        signatures: list[str] = []
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
@@ -69,7 +70,11 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
             if kind == "text" and isinstance(block.get("text"), str):
                 text_parts.append(block["text"])
             elif kind in {"thinking", "redacted_thinking"}:
-                continue  # reasoning traces are not replayed as prompt text
+                # Claude Code replays reasoning signatures verbatim; Gemini
+                # 4 Helium requires them on subsequent tool-call turns.
+                if isinstance(block.get("signature"), str) and block["signature"]:
+                    signatures.append(block["signature"])
+                continue
             elif kind == "image":
                 source = block.get("source") if isinstance(block.get("source"), dict) else {}
                 if source.get("type") == "base64" and isinstance(source.get("data"), str):
@@ -79,14 +84,17 @@ def anthropic_payload(body: dict[str, Any]) -> dict[str, Any]:
                         "data": source["data"],
                     })
             elif kind == "tool_use":
-                tool_calls.append({
+                call: dict[str, Any] = {
                     "id": str(block.get("id") or ""),
                     "type": "function",
                     "function": {
                         "name": str(block.get("name") or ""),
                         "arguments": json.dumps(block.get("input") or {}),
                     },
-                })
+                }
+                if signatures:
+                    call["thought_signature"] = signatures[min(len(tool_calls), len(signatures) - 1)]
+                tool_calls.append(call)
             elif kind == "tool_result":
                 parts.append({
                     "type": "tool_result",
@@ -151,10 +159,25 @@ def anthropic_response(requested_model: str, response: ProviderResponse) -> dict
     content: list[dict[str, Any]] = []
     if response.text:
         content.append({"type": "text", "text": response.text})
+    signature = next(
+        (
+            str(call["thought_signature"])
+            for call in response.tool_calls or []
+            if isinstance(call, dict) and call.get("thought_signature")
+        ),
+        "",
+    )
+    if signature:
+        # Claude Code replays thinking signatures on the next turn, which lets
+        # AgentMesh forward Gemini's required thoughtSignature for tool calls.
+        content.append({"type": "thinking", "thinking": "", "signature": signature})
     for call in response.tool_calls or []:
         fn = call.get("function") if isinstance(call.get("function"), dict) else call
+        raw_args = fn.get("arguments")
+        if raw_args is None:
+            raw_args = json.dumps(fn.get("args") or {})
         try:
-            args = json.loads(str(fn.get("arguments") or "{}"))
+            args = json.loads(str(raw_args or "{}"))
         except ValueError:
             args = {}
         content.append({

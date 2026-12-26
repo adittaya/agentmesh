@@ -24,6 +24,7 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -337,6 +338,26 @@ async def _route_and_call(
 
 
 def _chat_completion_response(requested_model: str, response: Any, served: AIModel) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "assistant", "content": response.text or ""}
+    calls = getattr(response, "tool_calls", None) or []
+    if calls:
+        message["tool_calls"] = [
+            {
+                "id": str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}"),
+                "type": "function",
+                "function": {
+                    "name": str(fn.get("name") or ""),
+                    "arguments": str(
+                        fn.get("arguments")
+                        if fn.get("arguments") is not None
+                        else json.dumps(fn.get("args") or {})
+                    ),
+                },
+            }
+            for call in calls
+            if isinstance(call, dict)
+            for fn in [call.get("function") if isinstance(call.get("function"), dict) else call]
+        ]
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}",
         "object": "chat.completion",
@@ -345,8 +366,8 @@ def _chat_completion_response(requested_model: str, response: Any, served: AIMod
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": response.text or ""},
-                "finish_reason": "stop",
+                "message": message,
+                "finish_reason": "tool_calls" if calls else "stop",
             }
         ],
         "usage": _map_usage(getattr(response, "usage", None)),
