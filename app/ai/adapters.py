@@ -547,8 +547,79 @@ _GEMINI_HANDLED_OPTION_KEYS: frozenset[str] = frozenset(
         "model",
         "stop_sequences",
         "thinking",
+        # OpenAI Chat streaming knob (stream_options.include_usage); Gemini's
+        # generationConfig has no equivalent and rejects the field.
+        "stream_options",
     }
 )
+
+
+# JSON Schema / OpenAPI keywords Gemini's ``Schema`` does not accept in
+# ``function_declarations.parameters``. OpenAI clients emit these in their tool
+# schemas; drop only unsupported keywords during OpenAI -> Gemini translation
+# so all supported schema fields still reach the provider verbatim. Native
+# Gemini requests forwarded through /v1/bridge are never rewritten.
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS: frozenset[str] = frozenset(
+    {
+        "$schema",
+        "$id",
+        "$ref",
+        "$comment",
+        "$defs",
+        "definitions",
+        "additionalProperties",
+        "additionalItems",
+        "unevaluatedProperties",
+        "patternProperties",
+        "dependencies",
+        "dependentSchemas",
+        "contains",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "const",
+        "if",
+        "then",
+        "else",
+        "uniqueItems",
+        "multipleOf",
+        "readOnly",
+        "writeOnly",
+        "deprecated",
+        "examples",
+        "contentEncoding",
+        "contentMediaType",
+        "discriminator",
+        "xml",
+        "externalDocs",
+    }
+)
+
+
+def _gemini_tool_schema(schema: Any) -> Any:
+    """Strip JSON Schema keywords absent from Gemini's ``Schema`` recursively."""
+
+    if isinstance(schema, list):
+        return [_gemini_tool_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    cleaned = {
+        key: _gemini_tool_schema(value)
+        for key, value in schema.items()
+        if key not in _GEMINI_UNSUPPORTED_SCHEMA_KEYS
+    }
+    for nested in ("properties", "patternProperties"):
+        if isinstance(cleaned.get(nested), dict):
+            cleaned[nested] = {
+                name: _gemini_tool_schema(value)
+                for name, value in cleaned[nested].items()
+            }
+    for nested in ("items", "additionalProperties", "not", "if", "then", "else", "contains"):
+        if nested in cleaned:
+            cleaned[nested] = _gemini_tool_schema(cleaned[nested])
+    for nested in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        if isinstance(cleaned.get(nested), list):
+            cleaned[nested] = [_gemini_tool_schema(item) for item in cleaned[nested]]
+    return cleaned
 
 
 def _anthropic_thinking_level(options: dict[str, Any]) -> str | None:
@@ -650,7 +721,9 @@ def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
             {
                 "name": str(function.get("name") or ""),
                 "description": str(function.get("description") or ""),
-                "parameters": function.get("parameters") or function.get("input_schema") or {},
+                "parameters": _gemini_tool_schema(
+                    function.get("parameters") or function.get("input_schema") or {}
+                ),
             }
         )
     return [{"function_declarations": declarations}] if declarations else []

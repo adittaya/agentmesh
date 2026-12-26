@@ -981,22 +981,30 @@
     <details class="hint">
       <summary><strong>Connect OpenCode or Claude Code</strong></summary>
       <p class="mt-2">Generate a key above, then point your client at the profile base URL. Both clients support streaming, tools, and multi-turn conversations. Claude Code speaks the native Anthropic Messages protocol at <code>/v1/messages</code>; OpenCode speaks OpenAI-compatible <code>/v1/chat/completions</code>.</p>
-      <p class="mt-2"><strong>OpenCode</strong> — set <code>AGENTMESH_API_KEY</code> to your <code>am_pt_</code> key and add to <code>~/.config/opencode/opencode.json</code>:</p>
+      <p class="mt-2"><strong>OpenCode</strong> — export <code>AGENTMESH_API_KEY</code> in the shell that launches OpenCode, then add this to <code>~/.config/opencode/opencode.json</code>:</p>
+      <pre class="mono"><code>export AGENTMESH_API_KEY="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"</code></pre>
       <pre class="mono"><code>{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "agentmesh/{{ (profile_model.provider_model_id if profile_model else profile.model_id) | replace('models/', '') }}",
   "providers": {
     "agentmesh": {
       "name": "AgentMesh",
       "env": ["AGENTMESH_API_KEY"],
       "package": "@opencode/ai/providers/openai-compatible",
-      "settings": { "baseURL": "{{ profile_api_base }}" },
+      "settings": {
+        "baseURL": "{{ profile_api_base }}",
+        "apiKey": "{env:AGENTMESH_API_KEY}"
+      },
       "models": {
-        "{{ profile_model.provider_model_id if profile_model else profile.model_id }}": {
-          "name": "{{ profile.name }}"
+        "{{ (profile_model.provider_model_id if profile_model else profile.model_id) | replace('models/', '') }}": {
+          "name": "{{ profile.name }}",
+          "modelID": "{{ profile_model.provider_model_id if profile_model else profile.model_id }}"
         }
       }
     }
   }
 }</code></pre>
+      <p class="hint mt-2">If you don't want to export an environment variable, replace <code>"{env:AGENTMESH_API_KEY}"</code> with the literal <code>am_pt_</code> token and set the file permissions to <code>600</code>. Pasting the token into the OpenCode UI alone does not supply <code>{env:AGENTMESH_API_KEY}</code> — that causes <code>Invalid or missing API token</code> (401).</p>
       <p class="mt-2"><strong>Claude Code</strong> — the profile URL already picks the model, so your client's <code>ANTHROPIC_MODEL</code> label is accepted:</p>
       <pre class="mono"><code>export ANTHROPIC_BASE_URL="{{ profile_api_base }}"
 export ANTHROPIC_AUTH_TOKEN="{{ new_profile_token.raw if new_profile_token else 'am_pt_YOUR_KEY' }}"

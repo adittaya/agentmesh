@@ -136,7 +136,11 @@ def test_gateway_forwards_unknown_fields_and_native_xhigh_verbatim(
     sent = json.loads(calls[0].content)
     assert sent["generationConfig"] == {
         **native_config,
-        **{key: value for key, value in unknown_top_level.items()},
+        **{
+            key: value
+            for key, value in unknown_top_level.items()
+            if key != "stream_options"
+        },
         "futureExtraBodyKey": "provider-decides",
     }
     assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
@@ -194,6 +198,103 @@ def test_gateway_forwards_all_options_to_openai_compatible_provider(
             assert sent[key] == value, key
     assert sent["futureExtraOption"] == {"nested": True}
     assert sent["prediction"] == {"type": "content"}
+
+
+def test_gemini_translation_drops_unsupported_openai_tool_schema_and_stream_options(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode/OpenAI tool schemas are translated to Gemini's Schema subset.
+
+    Native Gemini generationConfig fields and every supported schema keyword
+    still reach the provider verbatim; only JSON Schema keywords Gemini rejects
+    and the OpenAI-only ``stream_options`` knob are dropped.
+    """
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "gw-gemini-tools"))
+
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}},
+        ),
+    )
+
+    parameters = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": False,
+        "title": "Args",
+        "properties": {
+            "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 11,
+                "const": 2,
+                "default": 3,
+                "nullable": False,
+            },
+            "items": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "readOnly": True},
+                "uniqueItems": True,
+            },
+        },
+        "required": ["count"],
+        "propertyOrdering": ["count", "items"],
+    }
+    body = {
+        "model": "gw-gemini-tools",
+        "messages": [{"role": "user", "content": "hello"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "Look up a value",
+                    "parameters": parameters,
+                },
+            }
+        ],
+        "stream_options": {"include_usage": True},
+        "extra_body": {"generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}}},
+    }
+    resp = client.post("/v1/chat/completions", json=body)
+    assert resp.status_code == 200, resp.text
+    sent = json.loads(calls[0].content)
+    assert "stream_options" not in sent["generationConfig"]
+    assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
+    params = sent["tools"][0]["function_declarations"][0]["parameters"]
+    assert "$schema" not in params
+    assert "additionalProperties" not in params
+    assert params["title"] == "Args"
+    assert params["required"] == ["count"]
+    assert params["propertyOrdering"] == ["count", "items"]
+    assert params["properties"]["count"] == {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 3,
+        "nullable": False,
+    }
+    assert params["properties"]["items"] == {
+        "type": "array",
+        "items": {"type": "string", "minLength": 1},
+    }
+
+    # Streaming path uses the same translation.
+    calls.clear()
+    resp = client.post("/v1/chat/completions", json={**body, "stream": True})
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+    assert calls[0].url.path.endswith("/models/gw-gemini-tools:streamGenerateContent")
+    streamed = json.loads(calls[0].content)
+    assert "stream_options" not in streamed.get("generationConfig", {})
+    assert streamed["tools"][0]["function_declarations"][0]["parameters"] == params
 
 
 def test_adapters_preserve_unknown_and_future_options_without_validation() -> None:
