@@ -715,9 +715,10 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     if part.get("is_error"):
                         response["error"] = True
                     fn_response: dict[str, Any] = {"name": name, "response": response}
+                    result_part: dict[str, Any] = {"functionResponse": fn_response}
                     if tool_signatures.get(name):
-                        fn_response["thoughtSignature"] = tool_signatures[name]
-                    parts.append({"functionResponse": fn_response})
+                        result_part["thoughtSignature"] = tool_signatures[name]
+                    parts.append(result_part)
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
@@ -730,18 +731,20 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "name": str(fn.get("name") or ""),
                 "args": args if isinstance(args, dict) else {},
             }
+            call_part: dict[str, Any] = {"functionCall": function_call}
             if call.get("thought_signature"):
-                function_call["thoughtSignature"] = str(call["thought_signature"])
-            parts.append({"functionCall": function_call})
+                call_part["thoughtSignature"] = str(call["thought_signature"])
+            parts.append(call_part)
         if message.get("role") == "tool":
             name = str(message.get("name") or "")
             fn_response: dict[str, Any] = {
                 "name": name,
                 "response": {"result": content if isinstance(content, str) else json.dumps(content or {})},
             }
+            result_part: dict[str, Any] = {"functionResponse": fn_response}
             if tool_signatures.get(name):
-                fn_response["thoughtSignature"] = tool_signatures[name]
-            parts.append({"functionResponse": fn_response})
+                result_part["thoughtSignature"] = tool_signatures[name]
+            parts.append(result_part)
         if parts:
             contents.append({"role": role, "parts": parts})
     if not contents and payload.get("prompt"):

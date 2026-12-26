@@ -103,14 +103,12 @@ def test_anthropic_messages_translates_tools_system_and_thinking_for_gemini(
     assert contents[0]["parts"] == [{"text": "ping example.com"}]
     assert contents[1]["role"] == "model"
     assert contents[1]["parts"][0] == {
-        "functionCall": {"name": "ping", "args": {"host": "example.com"}, "thoughtSignature": "sig"}
+        "functionCall": {"name": "ping", "args": {"host": "example.com"}},
+        "thoughtSignature": "sig",
     }
     assert contents[2]["parts"][0] == {
-        "functionResponse": {
-            "name": "ping",
-            "response": {"result": "pong"},
-            "thoughtSignature": "sig",
-        }
+        "functionResponse": {"name": "ping", "response": {"result": "pong"}},
+        "thoughtSignature": "sig",
     }
 
 
@@ -412,8 +410,8 @@ def test_anthropic_tool_call_thought_signature_round_trip(
     assert second.status_code == 200, second.text
     assert len(calls) == 2
     sent = json.loads(calls[1].content)
-    assert sent["contents"][1]["parts"][0]["functionCall"]["thoughtSignature"] == "sig-abc"
-    assert sent["contents"][2]["parts"][0]["functionResponse"]["thoughtSignature"] == "sig-abc"
+    assert sent["contents"][1]["parts"][0]["thoughtSignature"] == "sig-abc"
+    assert sent["contents"][2]["parts"][0]["thoughtSignature"] == "sig-abc"
     assert sent["contents"][2]["parts"][0]["functionResponse"]["response"]["result"] == "18C sunny"
 
 
