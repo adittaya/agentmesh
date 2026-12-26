@@ -454,10 +454,15 @@ async def _resolve_gateway_context(
         if scoped_model is None or not scoped_model.enabled:
             raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
     if scoped_model is not None:
+        # OpenAI clients (including persisted OpenCode sessions) commonly send
+        # the bare model ID without Gemini's "models/" prefix. Both forms name
+        # the same single model this profile token is scoped to.
+        provider_model_id = str(scoped_model.provider_model_id or "").strip()
         aliases = {
             value
             for value in (
-                scoped_model.provider_model_id,
+                provider_model_id,
+                provider_model_id.removeprefix("models/"),
                 (scoped_model.display_name or "").strip(),
             )
             if value

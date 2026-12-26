@@ -227,6 +227,52 @@ def test_profile_token_scopes_gateway_chat_to_its_model(
     assert json.loads(calls[-1].content)["model"] == "pt-other"
 
 
+def test_profile_token_accepts_bare_gemini_model_id(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clients sending gemini-4-helium instead of models/gemini-4-helium still work."""
+
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    allowed_id = client.portal.call(lambda: _add_model("gemini", "models/pt-helium"))
+    other_id = client.portal.call(lambda: _add_model("gemini", "models/pt-other"))
+    profile_id = client.portal.call(lambda: _add_profile("gemini", allowed_id, "Helium"))
+    detail_path = f"/ai/profiles/detail/{profile_id}"
+    assert other_id
+
+    client.post(
+        f"/ai/profiles/{profile_id}/tokens",
+        data={"csrf_token": _csrf(client, detail_path), "name": "opencode"},
+        follow_redirects=False,
+    )
+    raw = re.search(r"am_pt_[A-Za-z0-9_\-]+", client.get(detail_path).text).group(0)
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "ok"}]}}], "usageMetadata": {}},
+        ),
+    )
+    headers = {"Authorization": f"Bearer {raw}"}
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+
+    for model_id in ("models/pt-helium", "pt-helium"):
+        ok = client.post("/v1/chat/completions", json={**body, "model": model_id}, headers=headers)
+        assert ok.status_code == 200, ok.text
+    assert len(calls) == 2
+    assert all(json.loads(call.content)["contents"] for call in calls)
+
+    denied = client.post(
+        "/v1/chat/completions",
+        json={**body, "model": "pt-other"},
+        headers=headers,
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "model_not_allowed"
+    assert len(calls) == 2
+
+
 def test_profile_token_bridge_allows_only_its_provider(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
