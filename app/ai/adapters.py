@@ -558,6 +558,8 @@ _GEMINI_HANDLED_OPTION_KEYS: frozenset[str] = frozenset(
         "model",
         "stop_sequences",
         "thinking",
+        # Internal protocol marker — must never reach the provider.
+        "_protocol",
         # OpenAI Chat streaming knob (stream_options.include_usage); Gemini's
         # generationConfig has no equivalent and rejects the field.
         "stream_options",
@@ -1175,13 +1177,26 @@ class ChatStream:
             await self.client.aclose()
 
 
-def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
-    """Merge ``extra_body`` over an OpenAI-shaped streaming request body."""
+_INTERNAL_KEYS: frozenset[str] = frozenset({"_protocol"})
 
-    merged = {key: value for key, value in body.items() if key != "extra_body" and value is not None}
+
+def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
+    """Merge ``extra_body`` over an OpenAI-shaped streaming request body.
+
+    Internal protocol markers (``_protocol``) are stripped so they never reach
+    an upstream provider as an unknown request field.
+    """
+
+    merged = {
+        key: value
+        for key, value in body.items()
+        if key != "extra_body" and key not in _INTERNAL_KEYS and value is not None
+    }
     options = body.get("options")
     if isinstance(options, dict):
-        merged.update({key: value for key, value in options.items() if value is not None})
+        merged.update(
+            {key: value for key, value in options.items() if key not in _INTERNAL_KEYS and value is not None}
+        )
     extra = body.get("extra_body")
     if isinstance(extra, dict):
         merged.update({key: value for key, value in extra.items() if value is not None})

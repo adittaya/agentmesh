@@ -1008,8 +1008,8 @@ async def _gemini_native_handler(
 @router.post("/models/{model_id}:generateContent")
 async def gateway_gemini_generate_content(
     request: Request,
+    db: DbDep,
     model_id: str = FastPath(...),
-    db: DbDep = None,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> Response:
     """Gemini Native ``generateContent`` endpoint."""
@@ -1020,8 +1020,8 @@ async def gateway_gemini_generate_content(
 @router.post("/models/{model_id}:streamGenerateContent")
 async def gateway_gemini_stream_generate_content(
     request: Request,
+    db: DbDep,
     model_id: str = FastPath(...),
-    db: DbDep = None,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> Response:
     """Gemini Native ``streamGenerateContent`` endpoint."""
@@ -1034,8 +1034,8 @@ async def profile_gateway_gemini_generate_content(
     project_id: str,
     profile_slug: str,
     request: Request,
+    db: DbDep,
     model_id: str = FastPath(...),
-    db: DbDep = None,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> Response:
     """Gemini Native ``generateContent`` bound to one project profile."""
@@ -1050,8 +1050,8 @@ async def profile_gateway_gemini_stream_generate_content(
     project_id: str,
     profile_slug: str,
     request: Request,
+    db: DbDep,
     model_id: str = FastPath(...),
-    db: DbDep = None,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> Response:
     """Gemini Native ``streamGenerateContent`` bound to one project profile."""
@@ -1079,8 +1079,8 @@ async def root_gateway_responses(
 @root_router.post("/models/{model_id}:streamGenerateContent")
 async def root_gateway_gemini_native(
     request: Request,
+    db: DbDep,
     model_id: str = FastPath(...),
-    db: DbDep = None,
     principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
 ) -> Response:
     """Gemini Native generateContent/streamGenerateContent at root level."""

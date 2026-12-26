@@ -37,6 +37,7 @@ from app.ai.routing import (
 )
 from app.database import get_db
 from app.project_context import get_project_id
+from app.routers.ai_gateway import clear_model_cache
 from app.security import decrypt_secret, require_api_scope, require_site_auth, validate_csrf
 from app.templating import flash, get_api_base_url, get_base_url, render
 
@@ -852,6 +853,7 @@ async def ai_add_manual_model(
         flash(request, str(exc), "error")
     else:
         flash(request, "Model added to the catalog.")
+    clear_model_cache()
     return _redirect(request, "/ai/catalog")
 
 
@@ -865,6 +867,7 @@ async def ai_toggle_model(
 ):
     _guard(request, csrf_token)
     await catalog.set_model_enabled(db, model_id, enabled in {"on", "true", "1"})
+    clear_model_cache()
     return _redirect(request, "/ai/catalog")
 
 
@@ -881,6 +884,7 @@ async def ai_save_capabilities(
     overrides = {key: key in selected for key in CAPABILITIES}
     if not await catalog.set_model_capabilities(db, model_id, overrides):
         raise HTTPException(status_code=404, detail="Model not found.")
+    clear_model_cache()
     flash(request, "Capability overrides saved. They win over every future rescan.")
     return _redirect(request, f"/ai/models/{model_id}")
 
@@ -921,6 +925,7 @@ async def ai_save_variants(
         variants.append({"id": vid, "label": label or vid, "params": params})
     if not await catalog.set_model_variants(db, model_id, variants):
         raise HTTPException(status_code=404, detail="Model not found.")
+    clear_model_cache()
     flash(request, f"Saved {len(variants)} variety name(s) for this model.")
     return _redirect(request, "/ai/catalog")
 
@@ -996,6 +1001,7 @@ async def ai_refresh_model(
         flash(request, f"Refreshed {record.provider_model_id} from {record.provider_key}.")
     else:
         flash(request, f"{record.provider_model_id} is already up to date.")
+    clear_model_cache()
     return _redirect(request, f"/ai/models/{model_id}")
 
 
