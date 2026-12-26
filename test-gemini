@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Launch OpenCode directly in the AgentMesh ai-studio profile (Gemini 4 Helium).
+# Launch OpenCode in the AgentMesh ai-studio profile (Gemini 4 Helium).
+# The default model in ~/.config/opencode/opencode.json is already set to
+# agentmesh/gemini-4-helium; "test-gemini run <prompt>" pins it explicitly.
 set -euo pipefail
 
 if [ -z "${AGENTMESH_API_KEY:-}" ] && [ -f "$HOME/.config/opencode/custom-api.env" ]; then
@@ -7,4 +9,8 @@ if [ -z "${AGENTMESH_API_KEY:-}" ] && [ -f "$HOME/.config/opencode/custom-api.en
 fi
 : "${AGENTMESH_API_KEY:?Set AGENTMESH_API_KEY to your am_pt_ profile token}"
 
-exec opencode -m agentmesh/gemini-4-helium "$@"
+if [ "${1:-}" = "run" ]; then
+  shift
+  exec opencode run -m agentmesh/gemini-4-helium "$@"
+fi
+exec opencode "$@"
