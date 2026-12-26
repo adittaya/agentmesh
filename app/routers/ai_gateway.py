@@ -998,6 +998,13 @@ async def _gemini_native_handler(
         logger.exception("Gemini Native gateway error")
         return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
 
+    if streaming:
+        return StreamingResponse(
+            iter_chat_sse(response),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
     return JSONResponse(
         status_code=200,
         content=gemini_native_from_internal(response, model=response_model),
