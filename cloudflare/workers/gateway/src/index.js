@@ -2860,6 +2860,8 @@ function modelsListPayload(records) {
   return {
     object: "list",
     data: records.map((row) => {
+      const ctx = row.context_window;
+      const maxOut = row.max_output_tokens;
       const entry = {
         id: row.provider_model_id,
         object: "model",
@@ -2867,8 +2869,18 @@ function modelsListPayload(records) {
         owned_by: row.provider_key,
         display_name: row.display_name || row.provider_model_id,
       };
-      if (row.context_window != null) entry.context_length = row.context_window;
-      if (row.max_output_tokens != null) entry.max_output_tokens = row.max_output_tokens;
+      if (ctx != null) {
+        entry.context_length = ctx;
+        entry.context_window = ctx;
+        entry.max_input_tokens = ctx;
+      }
+      if (maxOut != null) entry.max_output_tokens = maxOut;
+      if (ctx != null || maxOut != null) {
+        const limit = {};
+        if (ctx != null) limit.context = ctx;
+        if (maxOut != null) limit.output = maxOut;
+        entry.limit = limit;
+      }
       return entry;
     }),
   };

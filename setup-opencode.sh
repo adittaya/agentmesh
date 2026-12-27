@@ -71,7 +71,7 @@ if [[ "$HTTP_CODE" != "200" ]]; then
     exit 1
 fi
 
-# Parse the authorized model list
+# Parse the authorized model list (including context_window/max_output_tokens when exposed)
 python3 - "$TMP/models.json" "$TMP/models.tsv" <<'PY'
 import json, sys
 
@@ -96,15 +96,17 @@ for model in models:
 
     seen.add(model_id)
     display = model.get("display_name") or model_id
-    result.append((model_id, display))
+    ctx = model.get("context_length") or model.get("context_window") or model.get("max_input_tokens")
+    out = model.get("max_output_tokens")
+    result.append((model_id, display, ctx, out))
 
 if not result:
     raise SystemExit("No authorized models returned.")
 
 with open(sys.argv[2], "w") as f:
-    for model_id, display in result:
+    for item in result:
         # JSON encoding avoids delimiter/newline ambiguity.
-        f.write(json.dumps([model_id, display]) + "\n")
+        f.write(json.dumps(list(item)) + "\n")
 PY
 
 mapfile -t MODELS < "$TMP/models.tsv"
@@ -116,9 +118,13 @@ echo "======================================"
 
 for i in "${!MODELS[@]}"; do
     readarray -t ITEM < <(
-        python3 -c 'import json,sys; x=json.loads(sys.argv[1]); print(x[0]); print(x[1])' "${MODELS[$i]}"
+        python3 -c 'import json,sys; x=json.loads(sys.argv[1]); print(x[0]); print(x[1]); print("" if x[2] is None else x[2]); print("" if x[3] is None else x[3])' "${MODELS[$i]}"
     )
-    printf "  %d. %s\n" "$((i+1))" "${ITEM[1]}"
+    if [[ -n "${ITEM[2]}" ]]; then
+        printf "  %d. %s (context: %s)\n" "$((i+1))" "${ITEM[1]}" "${ITEM[2]}"
+    else
+        printf "  %d. %s\n" "$((i+1))" "${ITEM[1]}"
+    fi
 done
 
 echo "======================================"
@@ -137,11 +143,13 @@ done
 SELECTED_JSON="${MODELS[$((CHOICE-1))]}"
 
 readarray -t SELECTED < <(
-    python3 -c 'import json,sys; x=json.loads(sys.argv[1]); print(x[0]); print(x[1])' "$SELECTED_JSON"
+    python3 -c 'import json,sys; x=json.loads(sys.argv[1]); print(x[0]); print(x[1]); print("" if x[2] is None else x[2]); print("" if x[3] is None else x[3])' "$SELECTED_JSON"
 )
 
 MODEL_ID="${SELECTED[0]}"
 DISPLAY_NAME="${SELECTED[1]}"
+CONTEXT_LIMIT="${SELECTED[2]}"
+OUTPUT_LIMIT="${SELECTED[3]}"
 
 # Create a safe OpenCode model alias.
 MODEL_ALIAS=$(python3 - "$MODEL_ID" <<'PY'
@@ -171,6 +179,8 @@ export AM_MODEL="$MODEL_ID"
 export AM_ALIAS="$MODEL_ALIAS"
 export AM_DISPLAY="$DISPLAY_NAME"
 export AM_PROVIDER="$PROVIDER"
+export AM_CONTEXT="$CONTEXT_LIMIT"
+export AM_OUTPUT="$OUTPUT_LIMIT"
 
 # Configure OpenCode
 python3 <<'PY'
@@ -183,6 +193,20 @@ config = json.loads(path.read_text())
 provider_id = os.environ["AM_PROVIDER"]
 model_id = os.environ["AM_MODEL"]
 alias = os.environ["AM_ALIAS"]
+ctx_raw = os.environ.get("AM_CONTEXT", "").strip()
+out_raw = os.environ.get("AM_OUTPUT", "").strip()
+
+model_entry = {
+    "name": os.environ["AM_DISPLAY"],
+    "modelID": model_id,
+}
+limits = {}
+if ctx_raw.isdigit() and int(ctx_raw) > 0:
+    limits["context"] = int(ctx_raw)
+if out_raw.isdigit() and int(out_raw) > 0:
+    limits["output"] = int(out_raw)
+if limits:
+    model_entry["limit"] = limits
 
 providers = config.setdefault("providers", {})
 
@@ -198,10 +222,7 @@ providers[provider_id] = {
         "User-Agent": "agentmesh-client/1.0"
     },
     "models": {
-        alias: {
-            "name": os.environ["AM_DISPLAY"],
-            "modelID": model_id
-        }
+        alias: model_entry
     }
 }
 

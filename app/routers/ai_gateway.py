@@ -866,6 +866,22 @@ async def profile_gateway_count_tokens(
 
 
 def _model_list_entry(row: AIModel) -> dict[str, Any]:
+    ctx = row.context_window
+    max_out = row.max_output_tokens
+    if ctx is None or max_out is None:
+        from app.ai.provider_docs import enrich_public_model
+
+        enriched = enrich_public_model({
+            "provider_key": row.provider_key,
+            "provider_model_id": row.provider_model_id,
+            "display_name": row.display_name,
+            "context_window": ctx,
+            "max_output_tokens": max_out,
+        })
+        if ctx is None:
+            ctx = enriched.get("context_window")
+        if max_out is None:
+            max_out = enriched.get("max_output_tokens")
     entry: dict[str, Any] = {
         "id": row.provider_model_id,
         "object": "model",
@@ -873,10 +889,19 @@ def _model_list_entry(row: AIModel) -> dict[str, Any]:
         "owned_by": row.provider_key,
         "display_name": row.display_name or row.provider_model_id,
     }
-    if row.context_window is not None:
-        entry["context_length"] = row.context_window
-    if row.max_output_tokens is not None:
-        entry["max_output_tokens"] = row.max_output_tokens
+    if ctx is not None:
+        entry["context_length"] = ctx
+        entry["context_window"] = ctx
+        entry["max_input_tokens"] = ctx
+    if max_out is not None:
+        entry["max_output_tokens"] = max_out
+    if ctx is not None or max_out is not None:
+        limits: dict[str, int] = {}
+        if ctx is not None:
+            limits["context"] = ctx
+        if max_out is not None:
+            limits["output"] = max_out
+        entry["limit"] = limits
     return entry
 
 
