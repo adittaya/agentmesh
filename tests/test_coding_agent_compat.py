@@ -367,6 +367,77 @@ def test_tool_choice_translated_not_forwarded_raw(
     }
 
 
+def test_chat_multiturn_signature_restored_from_durable_vault(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode-style clients strip thought_signature on replay; the durable
+    Postgres vault restores it onto the Gemini functionCall part."""
+    from app.ai import adapters as _adapters
+
+    _setup_gemini(client)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent = json.loads(req.content)
+        has_response = any(
+            "functionResponse" in part
+            for content in sent.get("contents", [])
+            for part in content.get("parts", [])
+        )
+        if has_response:
+            return _gemini_json([{"text": "It is sunny in Paris."}])
+        return _gemini_json([{
+            "functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+            "thoughtSignature": "sig-db-1",
+        }])
+
+    calls = _mock_provider(monkeypatch, handler)
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get weather",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    }]
+    r1 = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "Weather in Paris? Use get_weather."}],
+        "tools": tools,
+    })
+    assert r1.status_code == 200, r1.text
+    call = r1.json()["choices"][0]["message"]["tool_calls"][0]
+    assert call["thought_signature"] == "sig-db-1"
+    call_id = call["id"]
+
+    # Simulate a client that dropped the field + cold in-process cache:
+    # restoration must come from the durable vault.
+    _adapters._GEMINI_SIGNATURE_VAULT.clear()
+    stripped_call = {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+    }
+    r2 = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [
+            {"role": "user", "content": "Weather in Paris? Use get_weather."},
+            {"role": "assistant", "content": "", "tool_calls": [stripped_call]},
+            {"role": "tool", "tool_call_id": call_id, "content": "Sunny, 24C"},
+        ],
+        "tools": tools,
+    })
+    assert r2.status_code == 200, r2.text
+    sent2 = json.loads(calls[-1].content)
+    fc_parts = [
+        p for c in sent2["contents"] for p in c.get("parts", []) if "functionCall" in p
+    ]
+    assert fc_parts and fc_parts[0].get("thoughtSignature") == "sig-db-1", sent2
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

@@ -630,3 +630,25 @@ class AIErrorLog(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
+
+
+class AIThoughtSignature(Base):
+    """Durable Gemini thought-signature vault, keyed by tool call id.
+
+    Some clients (OpenCode, Codex with fallback metadata) strip unknown
+    fields such as ``thought_signature`` and reasoning items when replaying
+    history, which loses the signature Gemini strictly requires on
+    functionCall parts. Storing signatures server-side by call id lets the
+    gateway restore them on replay regardless of client behavior. Rows are
+    written once when a signature is first seen and read on subsequent
+    turns; the in-process cache in adapters is checked first.
+    """
+
+    __tablename__ = "ai_thought_signatures"
+
+    call_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    signature: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )

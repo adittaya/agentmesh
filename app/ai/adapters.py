@@ -768,6 +768,64 @@ def gemini_signature_for(call_id: Any) -> str | None:
     return _GEMINI_SIGNATURE_VAULT.get(str(call_id)) if call_id else None
 
 
+async def persist_gemini_signature(call_id: Any, signature: Any, provider_key: str = "") -> None:
+    """Write a newly seen signature to the durable Postgres vault."""
+
+    if not call_id or not signature:
+        return
+    try:
+        from app.ai.models import AIThoughtSignature
+        from app.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            existing = await db.get(AIThoughtSignature, str(call_id))
+            if existing is None:
+                db.add(AIThoughtSignature(
+                    call_id=str(call_id), signature=str(signature), provider_key=provider_key
+                ))
+                await db.commit()
+    except Exception:
+        logger.debug("thought signature persist failed", exc_info=True)
+
+
+async def prime_gemini_signatures(messages: Any) -> None:
+    """Load any missing signatures for history call ids from Postgres."""
+
+    ids: list[str] = []
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or []:
+            if isinstance(call, dict) and call.get("id"):
+                ids.append(str(call["id"]))
+        content = message.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "tool_result" and part.get("tool_use_id"):
+                    ids.append(str(part["tool_use_id"]))
+        if message.get("role") == "tool" and message.get("tool_call_id"):
+            ids.append(str(message["tool_call_id"]))
+    missing = [i for i in dict.fromkeys(ids) if i not in _GEMINI_SIGNATURE_VAULT]
+    if not missing:
+        return
+    try:
+        from sqlalchemy import select
+
+        from app.ai.models import AIThoughtSignature
+        from app.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as db:
+            rows = (
+                await db.scalars(
+                    select(AIThoughtSignature).where(AIThoughtSignature.call_id.in_(missing))
+                )
+            ).all()
+            for row in rows:
+                _GEMINI_SIGNATURE_VAULT[row.call_id] = row.signature
+    except Exception:
+        logger.debug("thought signature prime failed", exc_info=True)
+
+
 def _sanitize_gemini_function_name(name: Any) -> str:
     """Map a client tool name onto Gemini's function-name pattern.
 
@@ -942,8 +1000,13 @@ def _gemini_contents(
                 "args": args if isinstance(args, dict) else {},
             }
             call_part: dict[str, Any] = {"functionCall": function_call}
-            if call.get("thought_signature"):
-                call_part["thoughtSignature"] = str(call["thought_signature"])
+            _call_sig = (
+                call.get("thought_signature")
+                or tool_signatures.get(str(call.get("id") or ""))
+                or gemini_signature_for(str(call.get("id") or ""))
+            )
+            if _call_sig:
+                call_part["thoughtSignature"] = str(_call_sig)
             parts.append(call_part)
         if message.get("role") == "tool":
             tool_call_id = str(message.get("tool_call_id") or "")
@@ -1038,6 +1101,7 @@ async def _call_gemini(
     base_url: str,
     timeout: float,
 ) -> ProviderResponse:
+    await prime_gemini_signatures(payload.get("messages"))
     base = _base(spec, base_url)
     model_path = _model_id(model)
     if operation == "embed":
@@ -1100,6 +1164,7 @@ async def _call_gemini(
                 if signature:
                     normalized["thought_signature"] = signature
                     register_gemini_signature(normalized.get("id"), signature)
+                    await persist_gemini_signature(normalized.get("id"), signature, spec.key)
                 tool_calls.append(normalized)
         return ProviderResponse(
             provider_key=spec.key,
@@ -1429,6 +1494,7 @@ async def open_chat_stream(
     the stream belongs to the client and is never retried or rotated.
     """
 
+    await prime_gemini_signatures(body.get("messages"))
     url, payload, tool_name_map = _native_stream_body(spec, body, model, base_url)
     headers = auth_headers(spec, api_key)
     headers["Accept"] = "text/event-stream"
@@ -1706,6 +1772,7 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
                 if signature:
                     item["thought_signature"] = signature
                     register_gemini_signature(item.get("id"), signature)
+                    await persist_gemini_signature(item.get("id"), signature, stream.spec.key)
                 calls.append(item)
                 tool_index += 1
         finish = _GEMINI_FINISH_REASONS.get(str(candidate.get("finishReason") or ""))

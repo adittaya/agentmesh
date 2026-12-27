@@ -1271,6 +1271,16 @@ function registerGeminiSignature(callId, signature) {
   if (env?.SIGVAULT) {
     track(env.SIGVAULT.put(String(callId), String(signature), { expirationTtl: 86400 }).catch(() => {}));
   }
+  // Durable Postgres copy (strongly consistent): survives isolate/KV
+  // propagation gaps that otherwise lose signatures on later turns.
+  if (env?.SUPABASE_URL && subrequestBudgetOk()) {
+    track(sbInsert(env, "ai_thought_signatures", {
+      call_id: String(callId),
+      signature: String(signature),
+      provider_key: "gemini",
+      created_at: new Date().toISOString(),
+    }).catch(() => {}));
+  }
 }
 function geminiSignatureFor(callId) {
   return callId ? signatureVault.get(String(callId)) : undefined;
@@ -1296,6 +1306,20 @@ async function primeSignatureVault(payload) {
       if (v) signatureVault.set(id, v);
     } catch { /* noop */ }
   }));
+  // Strongly-consistent fallback: durable Postgres vault.
+  const stillMissing = [...ids].filter(
+    (id) => !signatureVault.has(id) && /^[A-Za-z0-9_\-]+$/.test(id),
+  );
+  if (stillMissing.length && env?.SUPABASE_URL && subrequestBudgetOk()) {
+    try {
+      const rows = await sbSelect(env, "ai_thought_signatures", {
+        select: "call_id,signature",
+        filters: { call_id: `in.(${stillMissing.map((id) => `"${id}"`).join(",")})` },
+        limit: 100,
+      });
+      for (const row of rows || []) signatureVault.set(row.call_id, row.signature);
+    } catch { /* noop */ }
+  }
 }
 
 function geminiContents(payload, maps) {
@@ -1350,7 +1374,8 @@ function geminiContents(payload, maps) {
       let args = {};
       try { args = JSON.parse(String(fn.arguments || "{}")); } catch { args = {}; }
       const callPart = { functionCall: { name: geminiSafeName(fn.name || "", maps), args: args && typeof args === "object" ? args : {} } };
-      if (call.thought_signature) callPart.thoughtSignature = String(call.thought_signature);
+      const callSig = call.thought_signature || toolSignatures[String(call.id || "")] || geminiSignatureFor(call.id || "");
+      if (callSig) callPart.thoughtSignature = String(callSig);
       parts.push(callPart);
     }
     if (message.role === "tool") {
