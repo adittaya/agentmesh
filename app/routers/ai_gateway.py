@@ -267,7 +267,16 @@ async def _route_and_call(
                         exclude=tried,
                         model_id=model.id,
                     )
-                except RoutingError:
+                except RoutingError as exc:
+                    # No eligible key for this provider — all keys are in
+                    # cooldown, invalid, or already tried. Preserve the reason
+                    # so the final error is diagnostic rather than generic.
+                    last_provider_error = GatewayError(
+                        503,
+                        f"No eligible API key for provider '{model.provider_key}': {exc.message}",
+                        "upstream_error",
+                        "credential_unavailable",
+                    )
                     break  # no more eligible keys for this provider
             tried.add(credential.id)
             reserved, reason = await limits.reserve_quota(db, credential.id, model.id)
@@ -372,7 +381,13 @@ async def _route_and_call(
         )
     if last_provider_error is not None:
         raise last_provider_error
-    raise GatewayError(503, "No upstream account is available for this model.", "server_error", "no_capacity")
+    raise GatewayError(
+        503,
+        "No upstream account is available for this model: no eligible credentials "
+        "(all keys in cooldown, invalid, or exhausted).",
+        "server_error",
+        "no_capacity",
+    )
 
 
 def _chat_completion_response(requested_model: str, response: Any, served: AIModel) -> dict[str, Any]:

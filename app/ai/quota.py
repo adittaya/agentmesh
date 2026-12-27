@@ -223,8 +223,10 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
         )
 
     # Provider overload / server errors. The key itself is fine, so we do not
-    # hold it out of rotation; routing retries in place with backoff and a
-    # circuit breaker retires it only after repeated failures.
+    # hold it out of rotation permanently; routing retries in place with
+    # backoff and a circuit breaker retires it only after repeated failures.
+    # A short cooldown prevents immediately re-hammering an overloaded model
+    # on the next request while other keys are tried.
     if status in (503, 529) or (_OVERLOAD_RE.search(message) and status and status >= 500):
         return QuotaDecision(
             category=OVERLOAD,
@@ -232,7 +234,7 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             retryable=True,
             rotate=False,
             status="healthy",
-            pause=None,
+            pause=_pause_from_retry_after(error, floor=5.0, ceiling=300.0),
             reset_at=None,
             detail=message or "The provider is temporarily overloaded.",
         )

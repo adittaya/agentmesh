@@ -741,6 +741,9 @@ async def execute(
     # quota for the requested model was exhausted, so the final failure can
     # report a rate-limit outcome instead of a generic "nothing attempted".
     quota_blocked = False
+    # Set when select_credential cannot find any eligible key (all in cooldown,
+    # invalid, or already tried). Preserves the reason for the final error.
+    credential_unavailable_reason: str | None = None
 
     async def _record(
         candidate: Any,
@@ -894,6 +897,9 @@ async def execute(
                         # This provider has no more eligible keys (all paused, invalid
                         # or already tried). That is a routing outcome, not a model
                         # attempt, so move to the next candidate without recording.
+                        credential_unavailable_reason = (
+                            f"No eligible API key for provider '{candidate.provider_key}'"
+                        )
                         break
             tried_keys.add(credential.id)
 
@@ -1221,6 +1227,14 @@ async def execute(
         raise RoutingError(
             "Every API key for this model has reached its configured RPM or RPD limit.",
             "quota_exhausted",
+        )
+    if not attempts and credential_unavailable_reason:
+        # No eligible credential was available at all (all keys in cooldown,
+        # invalid, or already tried) — report the specific reason rather than
+        # a generic "model unavailable".
+        raise RoutingError(
+            credential_unavailable_reason,
+            "credential_unavailable",
         )
     raise RoutingError(
         f"All model attempts failed: {last.get('error')}",

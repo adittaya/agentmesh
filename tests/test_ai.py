@@ -1337,7 +1337,10 @@ def test_quota_classification_covers_every_category() -> None:
 
     # Transient provider problems: retried on the same key, key stays healthy.
     overload = classify_error(ProviderCallError("overloaded", code="provider_unavailable", status_code=503, retryable=True))
-    assert (overload.category, overload.rotate, overload.pause) == (quota.OVERLOAD, False, None)
+    assert overload.category == quota.OVERLOAD
+    assert overload.rotate is False
+    assert overload.pause is not None
+    assert overload.pause.total_seconds() >= 5
     server = classify_error(ProviderCallError("boom", code="provider_unavailable", status_code=500, retryable=True))
     assert server.category == quota.SERVER
     timeout = classify_error(ProviderCallError("timed out", code="timeout", status_code=408, retryable=True))
