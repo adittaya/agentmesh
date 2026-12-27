@@ -208,14 +208,21 @@ async def openai_responses_sse_events(
     """
     response_id = response_id or f"resp_{uuid.uuid4().hex}"
     created = int(time.time())
+    seq = 0
 
-    yield _sse_event("response.created", {
+    def _ev(event: str, data: dict[str, Any]) -> str:
+        nonlocal seq
+        current = seq
+        seq += 1
+        return _sse_event(event, {"sequence_number": current, **data})
+
+    yield _ev("response.created", {
         "response": {
             "id": response_id, "object": "response", "created_at": created,
             "model": model, "status": "in_progress", "output": [], "usage": {},
         },
     })
-    yield _sse_event("response.in_progress", {
+    yield _ev("response.in_progress", {
         "response": {
             "id": response_id, "object": "response", "created_at": created,
             "model": model, "status": "in_progress", "output": [], "usage": {},
@@ -230,6 +237,9 @@ async def openai_responses_sse_events(
         usage: dict[str, Any] | None = None
         reasoning_id: str | None = None
         message_id: str | None = None
+        message_output_index: int | None = None
+        next_output_index = 0
+        fc_items: dict[int, dict[str, Any]] = {}
         reasoning_text = ""
         reasoning_done = False
 
@@ -239,16 +249,16 @@ async def openai_responses_sse_events(
                 return []
             reasoning_done = True
             return [
-                _sse_event("response.reasoning_summary_text.done", {
+                _ev("response.reasoning_summary_text.done", {
                     "id": response_id, "item_id": reasoning_id,
                     "output_index": 0, "summary_index": 0, "text": reasoning_text,
                 }),
-                _sse_event("response.reasoning_summary_part.done", {
+                _ev("response.reasoning_summary_part.done", {
                     "id": response_id, "item_id": reasoning_id,
                     "output_index": 0, "summary_index": 0,
                     "part": {"type": "summary_text", "text": reasoning_text},
                 }),
-                _sse_event("response.output_item.done", {
+                _ev("response.output_item.done", {
                     "id": response_id, "output_index": 0,
                     "item": {
                         "id": reasoning_id, "type": "reasoning",
@@ -284,17 +294,18 @@ async def openai_responses_sse_events(
                     if reasoning:
                         if not reasoning_id:
                             reasoning_id = f"rs_{uuid.uuid4().hex[:24]}"
-                            yield _sse_event("response.output_item.added", {
+                            next_output_index = 1
+                            yield _ev("response.output_item.added", {
                                 "id": response_id, "output_index": 0,
                                 "item": {"id": reasoning_id, "type": "reasoning", "summary": []},
                             })
-                            yield _sse_event("response.reasoning_summary_part.added", {
+                            yield _ev("response.reasoning_summary_part.added", {
                                 "id": response_id, "item_id": reasoning_id,
                                 "output_index": 0, "summary_index": 0,
                                 "part": {"type": "summary_text", "text": ""},
                             })
                         reasoning_text += str(reasoning)
-                        yield _sse_event("response.reasoning_summary_text.delta", {
+                        yield _ev("response.reasoning_summary_text.delta", {
                             "id": response_id, "item_id": reasoning_id,
                             "output_index": 0, "summary_index": 0, "delta": str(reasoning),
                         })
@@ -304,12 +315,22 @@ async def openai_responses_sse_events(
                             yield event
                         if message_id is None:
                             message_id = f"msg_{uuid.uuid4().hex[:24]}"
+                            message_output_index = next_output_index
+                            next_output_index += 1
+                            yield _ev("response.output_item.added", {
+                                "id": response_id,
+                                "output_index": message_output_index,
+                                "item": {
+                                    "id": message_id, "type": "message",
+                                    "role": "assistant", "status": "in_progress", "content": [],
+                                },
+                            })
                         text_parts.append(str(content))
-                        yield _sse_event("response.output_text.delta", {
+                        yield _ev("response.output_text.delta", {
                             "id": response_id,
                             "item_id": message_id,
                             "delta": str(content),
-                            "output_index": 1 if reasoning_id else 0,
+                            "output_index": message_output_index,
                             "content_index": 0,
                         })
                     for call in delta.get("tool_calls") or []:
@@ -317,8 +338,46 @@ async def openai_responses_sse_events(
                             for event in _close_reasoning_events():
                                 yield event
                             tool_calls.append(call)
+                            tool_index = int(call.get("index") or 0)
+                            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                            if tool_index not in fc_items:
+                                call_id = str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}")
+                                item_id = f"fc_{uuid.uuid4().hex[:24]}"
+                                out_idx = next_output_index
+                                next_output_index += 1
+                                fc_items[tool_index] = {
+                                    "item_id": item_id,
+                                    "output_index": out_idx,
+                                    "call_id": call_id,
+                                    "name": str(fn.get("name") or ""),
+                                    "args": "",
+                                    "thought_signature": str(call["thought_signature"]) if call.get("thought_signature") else None,
+                                }
+                                yield _ev("response.output_item.added", {
+                                    "id": response_id,
+                                    "output_index": out_idx,
+                                    "item": {
+                                        "id": item_id, "type": "function_call",
+                                        "call_id": call_id, "name": fc_items[tool_index]["name"],
+                                        "arguments": "", "status": "in_progress",
+                                    },
+                                })
+                            item = fc_items[tool_index]
+                            if call.get("thought_signature"):
+                                item["thought_signature"] = str(call["thought_signature"])
+                            if fn.get("name") and not item["name"]:
+                                item["name"] = str(fn["name"])
+                            fragment = fn.get("arguments")
+                            if isinstance(fragment, str) and fragment:
+                                item["args"] += fragment
+                                yield _ev("response.function_call_arguments.delta", {
+                                    "id": response_id,
+                                    "item_id": item["item_id"],
+                                    "output_index": item["output_index"],
+                                    "delta": fragment,
+                                })
         except Exception as exc:  # noqa: BLE001 - surfaced as response.failed below
-            yield _sse_event("response.failed", {
+            yield _ev("response.failed", {
                 "id": response_id,
                 "type": "response.failed",
                 "response": {
@@ -332,25 +391,53 @@ async def openai_responses_sse_events(
 
         for event in _close_reasoning_events():
             yield event
+        for item in sorted(fc_items.values(), key=lambda x: x["output_index"]):
+            done_item: dict[str, Any] = {
+                "id": item["item_id"],
+                "type": "function_call",
+                "call_id": item["call_id"],
+                "name": item["name"],
+                "arguments": item["args"] or "{}",
+                "status": "completed",
+            }
+            if item.get("thought_signature"):
+                done_item["encrypted_content"] = item["thought_signature"]
+            yield _ev("response.function_call_arguments.done", {
+                "id": response_id,
+                "item_id": item["item_id"],
+                "output_index": item["output_index"],
+                "name": item["name"],
+                "arguments": item["args"] or "{}",
+            })
+            yield _ev("response.output_item.done", {
+                "id": response_id,
+                "output_index": item["output_index"],
+                "item": done_item,
+            })
+        assembled_calls = [
+            {
+                "id": item["call_id"],
+                "function": {
+                    "name": item["name"],
+                    "arguments": item["args"] or "{}",
+                },
+                **({"thought_signature": item["thought_signature"]} if item.get("thought_signature") else {}),
+            }
+            for _idx, item in sorted(fc_items.items(), key=lambda kv: kv[0])
+        ]
         assembled = ProviderResponse(
             provider_key="",
             model_id=model,
             operation="chat",
             text="".join(text_parts),
-            tool_calls=[
-                {
-                    "id": str(c.get("id") or f"call_{i}"),
-                    "function": {
-                        "name": str((c.get("function") or {}).get("name") or ""),
-                        "arguments": str((c.get("function") or {}).get("arguments") or "{}"),
-                    },
-                    **({"thought_signature": c["thought_signature"]} if c.get("thought_signature") else {}),
-                }
-                for i, c in enumerate(tool_calls)
-            ],
+            tool_calls=assembled_calls,
             usage=usage or {},
         )
         final = openai_responses_from_internal(assembled, model=model, request_body=request_body, response_id=response_id)
+        for item in fc_items.values():
+            for out_item in final["output"]:
+                if out_item.get("type") == "function_call" and out_item.get("call_id") == item["call_id"]:
+                    out_item["id"] = item["item_id"]
         if message_id:
             for item in final["output"]:
                 if item.get("type") == "message":
@@ -361,7 +448,7 @@ async def openai_responses_sse_events(
                 "type": "reasoning",
                 "summary": [{"type": "summary_text", "text": reasoning_text}],
             })
-        yield _sse_event("response.completed", {"response": final})
+        yield _ev("response.completed", {"response": final})
         yield "data: [DONE]\n\n"
         return
 
@@ -372,7 +459,7 @@ async def openai_responses_sse_events(
     while pos < len(text):
         chunk = text[pos:pos + chunk_size]
         pos += chunk_size
-        yield _sse_event("response.output_text.delta", {
+        yield _ev("response.output_text.delta", {
             "id": response_id,
             "delta": chunk,
             "output_index": 0,
@@ -380,7 +467,7 @@ async def openai_responses_sse_events(
         })
 
     final = openai_responses_from_internal(response, model=model, request_body=request_body, response_id=response_id)
-    yield _sse_event("response.completed", {"response": final})
+    yield _ev("response.completed", {"response": final})
     yield "data: [DONE]\n\n"
 
 

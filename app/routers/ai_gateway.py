@@ -989,7 +989,7 @@ async def _responses_handler(
             async def _lazy_responses() -> Any:
                 rid = f"resp_{uuid.uuid4().hex}"
                 yield (
-                    f"event: response.created\ndata: {json.dumps({'id': rid, 'object': 'response', 'created': int(time.time()), 'model': response_model, 'output': [], 'usage': {}}, ensure_ascii=False)}\n\n"
+                    f"event: response.created\ndata: {json.dumps({'type': 'response.created', 'sequence_number': 0, 'response': {'id': rid, 'object': 'response', 'created_at': int(time.time()), 'model': response_model, 'status': 'in_progress', 'output': [], 'usage': {}}}, ensure_ascii=False)}\n\n"
                 ).encode()
                 try:
                     stream, _served = await _route_and_call(
@@ -1002,7 +1002,7 @@ async def _responses_handler(
                     )
                 except GatewayError as exc:
                     yield (
-                        f"event: response.failed\ndata: {json.dumps({'id': rid, 'type': 'response.failed', 'response': {'id': rid, 'object': 'response', 'status': 'failed', 'model': response_model, 'error': {'code': exc.code, 'message': exc.message}}}, ensure_ascii=False)}\n\n"
+                        f"event: response.failed\ndata: {json.dumps({'type': 'response.failed', 'sequence_number': 1, 'id': rid, 'response': {'id': rid, 'object': 'response', 'status': 'failed', 'model': response_model, 'error': {'code': exc.code, 'message': exc.message}}}, ensure_ascii=False)}\n\n"
                     ).encode()
                     yield b"data: [DONE]\n\n"
                     return
