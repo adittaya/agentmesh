@@ -1078,6 +1078,10 @@ async def ai_create_profile(
     slug: Annotated[str, Form()] = "",
     rpm_limit: Annotated[str, Form()] = "",
     rpd_limit: Annotated[str, Form()] = "",
+    tpm_limit: Annotated[str, Form()] = "",
+    concurrency_limit: Annotated[str, Form()] = "",
+    quota_mode: Annotated[str, Form()] = "manual",
+    quota_scope: Annotated[str, Form()] = "key",
 ):
     _guard(request, csrf_token)
     try:
@@ -1095,7 +1099,14 @@ async def ai_create_profile(
             priority=int(priority or 100),
             slug=slug,
         )
-        if record.credential_id and (rpm_limit.strip() or rpd_limit.strip()):
+        if record.credential_id and (
+            rpm_limit.strip()
+            or rpd_limit.strip()
+            or tpm_limit.strip()
+            or concurrency_limit.strip()
+            or quota_mode != "manual"
+            or quota_scope != "key"
+        ):
             await limits.set_quota(
                 db,
                 provider_key=record.provider_key,
@@ -1103,6 +1114,10 @@ async def ai_create_profile(
                 model_id=record.model_id,
                 rpm_limit=_parse_limit(rpm_limit),
                 rpd_limit=_parse_limit(rpd_limit),
+                tpm_limit=_parse_limit(tpm_limit),
+                concurrency_limit=_parse_limit(concurrency_limit),
+                quota_mode=quota_mode if quota_mode in limits.QUOTA_MODES else "manual",
+                quota_scope=quota_scope if quota_scope in limits.QUOTA_SCOPES else "key",
             )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
@@ -1126,6 +1141,10 @@ async def ai_update_profile(
     enabled: Annotated[str, Form()] = "",
     rpm_limit: Annotated[str, Form()] = "",
     rpd_limit: Annotated[str, Form()] = "",
+    tpm_limit: Annotated[str, Form()] = "",
+    concurrency_limit: Annotated[str, Form()] = "",
+    quota_mode: Annotated[str, Form()] = "manual",
+    quota_scope: Annotated[str, Form()] = "key",
 ):
     _guard(request, csrf_token)
     try:
@@ -1152,10 +1171,15 @@ async def ai_update_profile(
                 and credential.provider_key == record.provider_key
                 and model.provider_key == record.provider_key
             ):
-                has_limit_input = bool(rpm_limit.strip() or rpd_limit.strip())
+                has_limit_input = bool(
+                    rpm_limit.strip()
+                    or rpd_limit.strip()
+                    or tpm_limit.strip()
+                    or concurrency_limit.strip()
+                    or quota_mode != "manual"
+                    or quota_scope != "key"
+                )
                 existing_quota = await limits.get_quota(db, record.credential_id, record.model_id)
-                # Opt-in: don't create a quota row for blank/unlimited input.
-                # If a row already exists and admin cleared both fields, update it to unlimited.
                 if has_limit_input or existing_quota is not None:
                     await limits.set_quota(
                         db,
@@ -1164,6 +1188,10 @@ async def ai_update_profile(
                         model_id=record.model_id,
                         rpm_limit=_parse_limit(rpm_limit),
                         rpd_limit=_parse_limit(rpd_limit),
+                        tpm_limit=_parse_limit(tpm_limit),
+                        concurrency_limit=_parse_limit(concurrency_limit),
+                        quota_mode=quota_mode if quota_mode in limits.QUOTA_MODES else "manual",
+                        quota_scope=quota_scope if quota_scope in limits.QUOTA_SCOPES else "key",
                     )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
