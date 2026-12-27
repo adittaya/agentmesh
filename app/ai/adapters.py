@@ -520,22 +520,51 @@ async def _scoring_rerank(
     return result
 
 
+def _extract_inline_media(part: dict[str, Any]) -> dict[str, str] | None:
+    """Convert OpenAI/Anthropic/internal media parts to Gemini inline_data (in-memory only)."""
+    kind = str(part.get("type") or "")
+    if kind in {"image", "audio", "video"} and isinstance(part.get("data"), str) and part["data"]:
+        return {
+            "mime_type": str(part.get("mime") or "application/octet-stream"),
+            "data": part["data"],
+        }
+    if kind == "image" and isinstance(part.get("source"), dict):
+        src = part["source"]
+        if src.get("type") == "base64" and isinstance(src.get("data"), str) and src["data"]:
+            return {
+                "mime_type": str(src.get("media_type") or "image/png"),
+                "data": src["data"],
+            }
+    if kind in {"image_url", "input_image"}:
+        raw_url = part.get("image_url")
+        if isinstance(raw_url, dict):
+            raw_url = raw_url.get("url")
+        if isinstance(raw_url, str) and raw_url.startswith("data:"):
+            header, sep, b64 = raw_url.partition(",")
+            if sep and b64:
+                mime = header[5:].split(";", 1)[0] or "image/png"
+                return {"mime_type": mime, "data": b64}
+    return None
+
+
 def _gemini_parts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     messages = payload.get("messages") or []
     parts: list[dict[str, Any]] = []
     for text in _text_of_messages(messages).splitlines():
         if text.strip():
             parts.append({"text": text})
-    for kind in ("image", "audio", "video"):
-        for media in _media_parts(messages, kind):
-            parts.append(
-                {
-                    "inline_data": {
-                        "mime_type": media["mime"],
-                        "data": media["data"],
-                    }
-                }
-            )
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            media = _extract_inline_media(part)
+            if media is not None:
+                parts.append({"inline_data": media})
     if not parts and payload.get("prompt"):
         parts.append({"text": str(payload["prompt"])})
     return parts
@@ -961,13 +990,8 @@ def _gemini_contents(
                 kind = str(part.get("type") or "text")
                 if kind == "text" and isinstance(part.get("text"), str):
                     _add_text(part["text"])
-                elif kind in {"image", "audio", "video"} and isinstance(part.get("data"), str):
-                    parts.append({
-                        "inline_data": {
-                            "mime_type": str(part.get("mime") or "application/octet-stream"),
-                            "data": part["data"],
-                        }
-                    })
+                elif (media := _extract_inline_media(part)) is not None:
+                    parts.append({"inline_data": media})
                 elif kind == "tool_result":
                     tool_use_id = str(part.get("tool_use_id") or "")
                     name = (
@@ -987,6 +1011,12 @@ def _gemini_contents(
                     if tool_use_id and tool_signatures.get(tool_use_id):
                         result_part["thoughtSignature"] = tool_signatures[tool_use_id]
                     parts.append(result_part)
+                    if isinstance(result, list):
+                        for sub in result:
+                            if isinstance(sub, dict):
+                                sub_media = _extract_inline_media(sub)
+                                if sub_media is not None:
+                                    parts.append({"inline_data": sub_media})
         for call in message.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue

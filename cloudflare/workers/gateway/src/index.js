@@ -1238,6 +1238,27 @@ function geminiTools(tools, maps) {
   return declarations.length ? [{ function_declarations: declarations }] : [];
 }
 
+function extractInlineMedia(part) {
+  if (!part || typeof part !== "object") return null;
+  const kind = String(part.type || "");
+  if (["image", "audio", "video"].includes(kind) && typeof part.data === "string" && part.data) {
+    return { mime_type: String(part.mime || "application/octet-stream"), data: part.data };
+  }
+  if (kind === "image" && part.source && typeof part.source === "object" && part.source.type === "base64" && typeof part.source.data === "string") {
+    return { mime_type: String(part.source.media_type || "image/png"), data: part.source.data };
+  }
+  if (kind === "image_url" || kind === "input_image") {
+    const rawUrl = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
+    if (typeof rawUrl === "string" && rawUrl.startsWith("data:")) {
+      const match = rawUrl.match(/^data:([^;,]+)?(?:;base64)?,([\s\S]+)$/);
+      if (match && match[2]) {
+        return { mime_type: match[1] || "image/png", data: match[2] };
+      }
+    }
+  }
+  return null;
+}
+
 function geminiParts(payload) {
   const parts = [];
   for (const line of textOfMessages(payload.messages || []).split("\n")) {
@@ -1247,9 +1268,8 @@ function geminiParts(payload) {
     const content = message?.content;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
-      if (part && typeof part === "object" && ["image", "audio", "video"].includes(part.type) && typeof part.data === "string") {
-        parts.push({ inline_data: { mime_type: String(part.mime || "application/octet-stream"), data: part.data } });
-      }
+      const media = extractInlineMedia(part);
+      if (media) parts.push({ inline_data: media });
     }
   }
   if (!parts.length && payload.prompt) parts.push({ text: String(payload.prompt) });
@@ -1356,8 +1376,8 @@ function geminiContents(payload, maps) {
         if (!part || typeof part !== "object") continue;
         const kind = String(part.type || "text");
         if (kind === "text" && typeof part.text === "string") addText(part.text);
-        else if (["image", "audio", "video"].includes(kind) && typeof part.data === "string") {
-          parts.push({ inline_data: { mime_type: String(part.mime || "application/octet-stream"), data: part.data } });
+        else if (extractInlineMedia(part)) {
+          parts.push({ inline_data: extractInlineMedia(part) });
         } else if (kind === "tool_result") {
           const toolUseId = String(part.tool_use_id || "");
           const response = { result: textOf(part.content) || JSON.stringify(part.content ?? {}) };
@@ -1365,6 +1385,12 @@ function geminiContents(payload, maps) {
           const resultPart = { functionResponse: { name: part.name ? geminiSafeName(part.name, maps) : (toolNames[toolUseId] || ""), response } };
           if (toolUseId && toolSignatures[toolUseId]) resultPart.thoughtSignature = toolSignatures[toolUseId];
           parts.push(resultPart);
+          if (Array.isArray(part.content)) {
+            for (const sub of part.content) {
+              const subMedia = extractInlineMedia(sub);
+              if (subMedia) parts.push({ inline_data: subMedia });
+            }
+          }
         }
       }
     }
