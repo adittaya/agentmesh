@@ -1249,6 +1249,20 @@ function geminiParts(payload) {
   return parts;
 }
 
+// Server-side thought-signature vault: some clients (Codex with fallback
+// model metadata) drop reasoning items from replayed history, losing the
+// signature Gemini requires on functionCall parts. Keyed by call ID,
+// registered whenever a Gemini signature is first seen, consulted on replay.
+const signatureVault = new Map();
+function registerGeminiSignature(callId, signature) {
+  if (!callId || !signature) return;
+  if (signatureVault.size > 1000) signatureVault.clear();
+  signatureVault.set(String(callId), String(signature));
+}
+function geminiSignatureFor(callId) {
+  return callId ? signatureVault.get(String(callId)) : undefined;
+}
+
 function geminiContents(payload, maps) {
   const messages = payload.messages || [];
   const toolNames = {};
@@ -1261,7 +1275,8 @@ function geminiContents(payload, maps) {
       const callId = String(call.id || "");
       if (callId && fn.name) {
         toolNames[callId] = geminiSafeName(fn.name, maps);
-        if (call.thought_signature) toolSignatures[callId] = String(call.thought_signature);
+        const sig = call.thought_signature || geminiSignatureFor(callId);
+        if (sig) toolSignatures[callId] = String(sig);
       }
     }
   }
@@ -1565,7 +1580,8 @@ function responsesToInternal(body) {
             arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}),
           },
         };
-        if (pendingSignatures.length) call.thought_signature = pendingSignatures.shift();
+        const pendingSig = pendingSignatures.length ? pendingSignatures.shift() : geminiSignatureFor(call.id);
+        if (pendingSig) call.thought_signature = pendingSig;
         messages.push({ role: "assistant", content: "", tool_calls: [call] });
         continue;
       }
@@ -1646,13 +1662,21 @@ function responsesFromInternal(response, model, responseId = null) {
       status: "completed",
     });
   }
+  const mappedUsage = mapUsageOpenAI(response.usage);
   return {
     id: responseId || `resp_${crypto.randomUUID().replace(/-/g, "")}`,
     object: "response",
-    created: Math.floor(Date.now() / 1000),
+    created_at: Math.floor(Date.now() / 1000),
     model,
+    status: "completed",
     output,
-    usage: mapUsageOpenAI(response.usage),
+    // Responses usage uses input/output token keys (strict parsers reject
+    // Chat-style prompt/completion keys here).
+    usage: {
+      input_tokens: mappedUsage.prompt_tokens,
+      output_tokens: mappedUsage.completion_tokens,
+      total_tokens: mappedUsage.total_tokens,
+    },
   };
 }
 
@@ -1803,7 +1827,10 @@ async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
         function: { name: restoreGeminiToolName(call.name || "", payload._geminiToolNameMap), arguments: JSON.stringify(call.args || {}) },
       };
       const signature = part.thoughtSignature || call.thoughtSignature;
-      if (signature) normalized.thought_signature = signature;
+      if (signature) {
+        normalized.thought_signature = signature;
+        registerGeminiSignature(normalized.id, signature);
+      }
       toolCalls.push(normalized);
     }
   }
@@ -1967,7 +1994,10 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
             function: { name: restoreGeminiToolName(call.name || "", streamHandle.toolNameMap), arguments: JSON.stringify(call.args || {}) },
           };
           const signature = part.thoughtSignature || call.thoughtSignature;
-          if (signature) item.thought_signature = signature;
+          if (signature) {
+            item.thought_signature = signature;
+            registerGeminiSignature(item.id, signature);
+          }
           delta.tool_calls.push(item);
           toolIndex += 1;
         }
@@ -2089,7 +2119,19 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
     }
   }
   try {
-    for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+    const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
+    let pendingChunk = chunkIter.next();
+    for (;;) {
+      const raced = await Promise.race([pendingChunk, sleep(15000).then(() => "__idle__")]);
+      if (raced === "__idle__") {
+        // Periodic empty chunk: resets event-based client watchdogs
+        // (OpenCode/Codex) during long upstream thinking pauses.
+        yield openAIChunkFrame(requestedModel, chunkId, created, { content: "" });
+        continue;
+      }
+      if (raced.done) break;
+      pendingChunk = chunkIter.next();
+      const chunk = raced.value;
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
       yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
     }
@@ -2256,12 +2298,29 @@ async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
 
 async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
   const responseId = `resp_${crypto.randomUUID().replace(/-/g, "")}`;
-  yield `event: response.created\ndata: ${JSON.stringify({ id: responseId, object: "response", created: Math.floor(Date.now() / 1000), model: requestedModel, output: [], usage: {} })}\n\n`;
+  const createdAt = Math.floor(Date.now() / 1000);
+  // Canonical Responses streaming envelopes: every data payload carries
+  // `type` + `sequence_number` (Codex's serde parser rejects events whose
+  // data lacks `type`, regardless of the SSE `event:` line).
+  let seq = 0;
+  const ev = (type, fields = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...fields })}\n\n`;
+  const baseResponse = (status, output = [], usage = null) => ({
+    id: responseId,
+    object: "response",
+    created_at: createdAt,
+    model: requestedModel,
+    status,
+    output,
+    usage,
+  });
+  yield ev("response.created", { response: baseResponse("in_progress") });
+  yield ev("response.in_progress", { response: baseResponse("in_progress") });
   const textParts = [];
   const toolCalls = [];
   let usage = null;
   let nextOutputIndex = 0;
   let messageIndex = null;
+  let messageItemId = null;
   const fcItems = new Map();
   // Reasoning (thought summaries) streams as proper Responses reasoning
   // events so clients like Codex show activity during long thinking instead
@@ -2288,16 +2347,16 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
         if (!reasoningId) {
           reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
           nextOutputIndex = 1;
-          yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } })}\n\n`;
-          yield `event: response.reasoning_summary_part.added\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } })}\n\n`;
+          yield ev("response.output_item.added", { output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } });
+          yield ev("response.reasoning_summary_part.added", { item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } });
         }
-        yield `event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, delta: "" })}\n\n`;
+        yield ev("response.reasoning_summary_text.delta", { item_id: reasoningId, output_index: 0, summary_index: 0, delta: "" });
       }
       if (openError) throw openError;
       streamHandle = opened;
     } catch (err) {
       console.error("responses stream open error", err?.message || err);
-      yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
+      yield ev("response.failed", { response: { ...baseResponse("failed"), error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } });
       yield "data: [DONE]\n\n";
       return;
     }
@@ -2305,12 +2364,32 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
   async function* closeReasoning() {
     if (!reasoningId || reasoningDone) return;
     reasoningDone = true;
-    yield `event: response.reasoning_summary_text.done\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, text: reasoningText })}\n\n`;
-    yield `event: response.reasoning_summary_part.done\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: reasoningText } })}\n\n`;
-    yield `event: response.output_item.done\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] } })}\n\n`;
+    yield ev("response.reasoning_summary_text.done", { item_id: reasoningId, output_index: 0, summary_index: 0, text: reasoningText });
+    yield ev("response.reasoning_summary_part.done", { item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: reasoningText } });
+    yield ev("response.output_item.done", { output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] } });
   }
   try {
-  for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+  const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
+  let pendingChunk = chunkIter.next();
+  for (;;) {
+    const raced = await Promise.race([pendingChunk, sleep(15000).then(() => "__idle__")]);
+    if (raced === "__idle__") {
+      // Periodic reasoning events during long thinking pauses: Codex's
+      // stream watchdog is event-based (comments don't reset it).
+      if (!reasoningId) {
+        reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+        nextOutputIndex = 1;
+        yield ev("response.output_item.added", { output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } });
+        yield ev("response.reasoning_summary_part.added", { item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } });
+      }
+      if (!reasoningDone) {
+        yield ev("response.reasoning_summary_text.delta", { item_id: reasoningId, output_index: 0, summary_index: 0, delta: "" });
+      }
+      continue;
+    }
+    if (raced.done) break;
+    pendingChunk = chunkIter.next();
+    const chunk = raced.value;
     if (chunk.usage) usage = chunk.usage;
     const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
     const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
@@ -2318,20 +2397,21 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
       if (!reasoningId) {
         reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
         nextOutputIndex = 1;
-        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } })}\n\n`;
-        yield `event: response.reasoning_summary_part.added\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } })}\n\n`;
+        yield ev("response.output_item.added", { output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } });
+        yield ev("response.reasoning_summary_part.added", { item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } });
       }
       reasoningText += delta.reasoning_content;
-      yield `event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, delta: delta.reasoning_content })}\n\n`;
+      yield ev("response.reasoning_summary_text.delta", { item_id: reasoningId, output_index: 0, summary_index: 0, delta: delta.reasoning_content });
     }
     if (delta.content) {
       yield* closeReasoning();
       if (messageIndex === null) {
         messageIndex = nextOutputIndex++;
-        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: messageIndex, item: { id: `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`, type: "message", role: "assistant", status: "in_progress", content: [] } })}\n\n`;
+        messageItemId = `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+        yield ev("response.output_item.added", { output_index: messageIndex, item: { id: messageItemId, type: "message", role: "assistant", status: "in_progress", content: [] } });
       }
       textParts.push(delta.content);
-      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: messageIndex, content_index: 0 })}\n\n`;
+      yield ev("response.output_text.delta", { item_id: messageItemId, output_index: messageIndex, content_index: 0, delta: delta.content });
     }
     for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
       yield* closeReasoning();
@@ -2349,26 +2429,27 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
           thought_signature: call.thought_signature ? String(call.thought_signature) : null,
         };
         fcItems.set(toolIndex, item);
-        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: "", status: "in_progress" } })}\n\n`;
+        yield ev("response.output_item.added", { output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: "", status: "in_progress" } });
       }
       if (call.thought_signature) item.thought_signature = String(call.thought_signature);
       if (fn.name && !item.name) item.name = String(fn.name);
       const fragment = typeof fn.arguments === "string" ? fn.arguments : "";
       if (fragment) {
         item.args += fragment;
-        yield `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({ id: responseId, item_id: item.itemId, output_index: item.outputIndex, delta: fragment })}\n\n`;
+        yield ev("response.function_call_arguments.delta", { item_id: item.itemId, output_index: item.outputIndex, delta: fragment });
       }
     }
   }
   } catch (err) {
     console.error("responses stream error", err?.message || err);
-    yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
+    yield ev("response.failed", { response: { ...baseResponse("failed"), error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } });
     yield "data: [DONE]\n\n";
     return;
   }
   yield* closeReasoning();
   for (const item of [...fcItems.values()].sort((a, b) => a.outputIndex - b.outputIndex)) {
-    yield `event: response.output_item.done\ndata: ${JSON.stringify({ id: responseId, output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: item.args || "{}", status: "completed" } })}\n\n`;
+    yield ev("response.function_call_arguments.done", { item_id: item.itemId, output_index: item.outputIndex, name: item.name, arguments: item.args || "{}" });
+    yield ev("response.output_item.done", { output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: item.args || "{}", status: "completed" } });
   }
   const assembled = {
     text: textParts.join(""),
@@ -2381,10 +2462,20 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
     model_id: requestedModel,
   };
   const finalResponse = responsesFromInternal(assembled, requestedModel, responseId);
+  // Align completed-output item IDs with the streamed added events: strict
+  // clients (Codex) track items by ID and reject mismatches.
+  for (const item of fcItems.values()) {
+    const target = finalResponse.output.find((i) => i.type === "function_call" && i.call_id === item.callId);
+    if (target) target.id = item.itemId;
+  }
+  if (messageItemId) {
+    const msgItem = finalResponse.output.find((i) => i.type === "message");
+    if (msgItem) msgItem.id = messageItemId;
+  }
   if (reasoningText) {
     finalResponse.output.unshift({ id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] });
   }
-  yield `event: response.completed\ndata: ${JSON.stringify(finalResponse)}\n\n`;
+  yield ev("response.completed", { response: finalResponse });
   yield "data: [DONE]\n\n";
 }
 

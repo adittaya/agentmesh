@@ -749,6 +749,25 @@ def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[
     return config
 
 
+# Server-side thought-signature vault: some clients (Codex with fallback
+# model metadata) drop reasoning items from replayed history, losing the
+# signature Gemini requires on functionCall parts. Keyed by call ID,
+# registered whenever a Gemini signature is first seen, consulted on replay.
+_GEMINI_SIGNATURE_VAULT: dict[str, str] = {}
+
+
+def register_gemini_signature(call_id: Any, signature: Any) -> None:
+    if not call_id or not signature:
+        return
+    if len(_GEMINI_SIGNATURE_VAULT) > 1000:
+        _GEMINI_SIGNATURE_VAULT.clear()
+    _GEMINI_SIGNATURE_VAULT[str(call_id)] = str(signature)
+
+
+def gemini_signature_for(call_id: Any) -> str | None:
+    return _GEMINI_SIGNATURE_VAULT.get(str(call_id)) if call_id else None
+
+
 def _sanitize_gemini_function_name(name: Any) -> str:
     """Map a client tool name onto Gemini's function-name pattern.
 
@@ -852,7 +871,9 @@ def _gemini_contents(
                 if call_id and fn.get("name"):
                     tool_names[call_id] = _gemini_safe_function_name(fn["name"], forward)
                     if call.get("thought_signature"):
-                        tool_signatures[call_id] = str(call["thought_signature"])
+                        _sig = call.get("thought_signature") or gemini_signature_for(call_id)
+                        if _sig:
+                            tool_signatures[call_id] = str(_sig)
 
     simple = len(messages) <= 1 and not any(
         isinstance(m, dict) and (m.get("tool_calls") or m.get("role") == "tool")
@@ -1078,6 +1099,7 @@ async def _call_gemini(
                 signature = part.get("thoughtSignature") or call.get("thoughtSignature")
                 if signature:
                     normalized["thought_signature"] = signature
+                    register_gemini_signature(normalized.get("id"), signature)
                 tool_calls.append(normalized)
         return ProviderResponse(
             provider_key=spec.key,
@@ -1683,6 +1705,7 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
                 signature = part.get("thoughtSignature") or call.get("thoughtSignature")
                 if signature:
                     item["thought_signature"] = signature
+                    register_gemini_signature(item.get("id"), signature)
                 calls.append(item)
                 tool_index += 1
         finish = _GEMINI_FINISH_REASONS.get(str(candidate.get("finishReason") or ""))

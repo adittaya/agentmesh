@@ -17,7 +17,7 @@ import time
 import uuid
 from typing import Any, AsyncIterator
 
-from app.ai.adapters import ProviderResponse
+from app.ai.adapters import ProviderResponse, _map_usage, gemini_signature_for
 
 # ---------------------------------------------------------------------------
 # OpenAI Responses API <-> internal payload
@@ -68,8 +68,9 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
                         else json.dumps(item.get("arguments") or {}),
                     },
                 }
-                if pending_signatures:
-                    call["thought_signature"] = pending_signatures.pop(0)
+                pending_sig = pending_signatures.pop(0) if pending_signatures else gemini_signature_for(call.get("id"))
+                if pending_sig:
+                    call["thought_signature"] = pending_sig
                 messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
                 continue
             if item_type == "function_call_output":
@@ -170,10 +171,17 @@ def openai_responses_from_internal(
     return {
         "id": response_id,
         "object": "response",
-        "created": created,
+        "created_at": created,
         "model": model,
+        "status": "completed",
         "output": output,
-        "usage": response.usage or {},
+        # Responses usage uses input/output token keys (strict parsers
+        # reject Chat-style prompt/completion keys here).
+        "usage": {
+            "input_tokens": _map_usage(response.usage)["prompt_tokens"],
+            "output_tokens": _map_usage(response.usage)["completion_tokens"],
+            "total_tokens": _map_usage(response.usage)["total_tokens"],
+        },
     }
 
 
@@ -193,12 +201,16 @@ async def openai_responses_sse_events(
     created = int(time.time())
 
     yield _sse_event("response.created", {
-        "id": response_id,
-        "object": "response",
-        "created": created,
-        "model": model,
-        "output": [],
-        "usage": {},
+        "response": {
+            "id": response_id, "object": "response", "created_at": created,
+            "model": model, "status": "in_progress", "output": [], "usage": {},
+        },
+    })
+    yield _sse_event("response.in_progress", {
+        "response": {
+            "id": response_id, "object": "response", "created_at": created,
+            "model": model, "status": "in_progress", "output": [], "usage": {},
+        },
     })
 
     if hasattr(response, "spec"):
@@ -208,6 +220,7 @@ async def openai_responses_sse_events(
         tool_calls: list[dict[str, Any]] = []
         usage: dict[str, Any] | None = None
         reasoning_id: str | None = None
+        message_id: str | None = None
         reasoning_text = ""
         reasoning_done = False
 
@@ -280,9 +293,12 @@ async def openai_responses_sse_events(
                     if content:
                         for event in _close_reasoning_events():
                             yield event
+                        if message_id is None:
+                            message_id = f"msg_{uuid.uuid4().hex[:24]}"
                         text_parts.append(str(content))
                         yield _sse_event("response.output_text.delta", {
                             "id": response_id,
+                            "item_id": message_id,
                             "delta": str(content),
                             "output_index": 1 if reasoning_id else 0,
                             "content_index": 0,
@@ -326,13 +342,17 @@ async def openai_responses_sse_events(
             usage=usage or {},
         )
         final = openai_responses_from_internal(assembled, model=model, request_body=request_body, response_id=response_id)
+        if message_id:
+            for item in final["output"]:
+                if item.get("type") == "message":
+                    item["id"] = message_id
         if reasoning_text:
             final["output"].insert(0, {
                 "id": reasoning_id,
                 "type": "reasoning",
                 "summary": [{"type": "summary_text", "text": reasoning_text}],
             })
-        yield _sse_event("response.completed", final)
+        yield _sse_event("response.completed", {"response": final})
         yield "data: [DONE]\n\n"
         return
 
@@ -351,11 +371,15 @@ async def openai_responses_sse_events(
         })
 
     final = openai_responses_from_internal(response, model=model, request_body=request_body, response_id=response_id)
-    yield _sse_event("response.completed", final)
+    yield _sse_event("response.completed", {"response": final})
     yield "data: [DONE]\n\n"
 
 
 def _sse_event(event: str, data: Any) -> str:
+    # Canonical Responses envelopes carry `type` inside the data payload
+    # (strict clients like Codex reject events without it).
+    if isinstance(data, dict):
+        data = {"type": event, **data}
     payload = json.dumps(data, ensure_ascii=False)
     return f"event: {event}\ndata: {payload}\n\n"
 
