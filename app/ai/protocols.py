@@ -39,12 +39,46 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(instructions, str) and instructions.strip():
         messages.insert(0, {"role": "system", "content": instructions})
 
+    # Thought signatures ride Responses reasoning items as encrypted_content.
+    # Queue them FIFO and attach each to the next function_call so multi-turn
+    # Gemini tool use keeps its required thoughtSignature (mirrors the
+    # Worker's responsesToInternal).
+    pending_signatures: list[str] = []
     raw_input = body.get("input")
     if isinstance(raw_input, str) and raw_input.strip():
         messages.append({"role": "user", "content": raw_input})
     elif isinstance(raw_input, list):
         for item in raw_input:
             if not isinstance(item, dict):
+                continue
+            item_type = str(item.get("type") or "")
+            if item_type == "reasoning":
+                sig = item.get("encrypted_content") or item.get("signature")
+                if isinstance(sig, str) and sig:
+                    pending_signatures.append(sig)
+                continue
+            if item_type == "function_call":
+                call: dict[str, Any] = {
+                    "id": str(item.get("call_id") or item.get("id") or ""),
+                    "type": "function",
+                    "function": {
+                        "name": str(item.get("name") or ""),
+                        "arguments": item.get("arguments")
+                        if isinstance(item.get("arguments"), str)
+                        else json.dumps(item.get("arguments") or {}),
+                    },
+                }
+                if pending_signatures:
+                    call["thought_signature"] = pending_signatures.pop(0)
+                messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+                continue
+            if item_type == "function_call_output":
+                out = item.get("output")
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(item.get("call_id") or ""),
+                    "content": out if isinstance(out, str) else json.dumps(out or ""),
+                })
                 continue
             role = item.get("role", "user")
             if role not in {"user", "assistant", "system", "tool"}:
@@ -56,17 +90,21 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(block, dict) and isinstance(block.get("text"), str):
                         text_parts.append(block["text"])
                 content = "\n".join(text_parts)
-            messages.append({"role": role, "content": content})
+            messages.append({"role": role, "content": str(content or "")})
 
     options: dict[str, Any] = {}
     for key in (
         "temperature", "top_p", "max_output_tokens", "max_tokens",
-        "stop", "seed", "presence_penalty", "frequency_penalty",
+        "stop", "seed", "presence_penalty", "frequency_penalty", "tool_choice",
     ):
         if body.get(key) is not None:
             options[key] = body[key]
     if body.get("previous_response_id"):
         options["previous_response_id"] = str(body["previous_response_id"])
+    text_block = body.get("text")
+    text_format = text_block.get("format") if isinstance(text_block, dict) else None
+    if isinstance(text_format, dict) and text_format.get("type") not in (None, "text"):
+        options["response_format"] = dict(text_format)
 
     tools = body.get("tools")
     if isinstance(tools, list) and tools:
@@ -92,24 +130,39 @@ def openai_responses_from_internal(
     created = int(time.time())
 
     output: list[dict[str, Any]] = []
-    message: dict[str, Any] = {"type": "message", "role": "assistant", "content": []}
+    calls = [c for c in (response.tool_calls or []) if isinstance(c, dict)]
+
+    # Reasoning items first, one per Gemini thought signature, carried as
+    # encrypted_content so clients replaying output items (Codex) return the
+    # signature with the next request's function_call history.
+    for call in calls:
+        if call.get("thought_signature"):
+            output.append({
+                "id": f"rs_{uuid.uuid4().hex[:24]}",
+                "type": "reasoning",
+                "encrypted_content": str(call["thought_signature"]),
+                "summary": [],
+            })
 
     if response.text:
-        message["content"].append({"type": "output_text", "text": response.text})
+        output.append({
+            "type": "message",
+            "id": f"msg_{uuid.uuid4().hex[:24]}",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": response.text, "annotations": []}],
+        })
 
-    for call in response.tool_calls or []:
-        if not isinstance(call, dict):
-            continue
+    for call in calls:
         fn = call.get("function") if isinstance(call.get("function"), dict) else call
-        message["content"].append({
+        output.append({
             "type": "function_call",
+            "id": f"fc_{uuid.uuid4().hex[:24]}",
             "call_id": str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}"),
             "name": str(fn.get("name") or ""),
             "arguments": str(fn.get("arguments") or "{}"),
+            "status": "completed",
         })
-
-    if message["content"]:
-        output.append(message)
 
     return {
         "id": response_id,
@@ -122,12 +175,16 @@ def openai_responses_from_internal(
 
 
 async def openai_responses_sse_events(
-    response: ProviderResponse, *, model: str, request_body: dict[str, Any]
+    response: Any, *, model: str, request_body: dict[str, Any]
 ) -> AsyncIterator[str]:
     """Yield SSE events for an OpenAI Responses API streaming response.
 
-    Emits: ``response.created``, ``response.output_text.delta`` (xN),
-    ``response.completed``.
+    Streaming gateway calls hand us a ``ChatStream``; translate its
+    normalized OpenAI chunks into Responses events (including reasoning
+    items with thought signatures as ``encrypted_content``). A completed
+    ``ProviderResponse`` (non-streaming-shaped) falls back to slicing text.
+    Mid-stream upstream failures emit ``response.failed`` instead of a
+    silently truncated stream.
     """
     response_id = f"resp_{uuid.uuid4().hex}"
     created = int(time.time())
@@ -141,8 +198,143 @@ async def openai_responses_sse_events(
         "usage": {},
     })
 
-    text = response.text or ""
-    total_chunks = max(1, response.streamed_chunks or 1)
+    if hasattr(response, "spec"):
+        from app.ai.adapters import iter_chat_sse
+
+        text_parts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        usage: dict[str, Any] | None = None
+        reasoning_id: str | None = None
+        reasoning_text = ""
+        reasoning_done = False
+
+        def _close_reasoning_events() -> list[str]:
+            nonlocal reasoning_done
+            if not reasoning_id or reasoning_done:
+                return []
+            reasoning_done = True
+            return [
+                _sse_event("response.reasoning_summary_text.done", {
+                    "id": response_id, "item_id": reasoning_id,
+                    "output_index": 0, "summary_index": 0, "text": reasoning_text,
+                }),
+                _sse_event("response.reasoning_summary_part.done", {
+                    "id": response_id, "item_id": reasoning_id,
+                    "output_index": 0, "summary_index": 0,
+                    "part": {"type": "summary_text", "text": reasoning_text},
+                }),
+                _sse_event("response.output_item.done", {
+                    "id": response_id, "output_index": 0,
+                    "item": {
+                        "id": reasoning_id, "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": reasoning_text}],
+                    },
+                }),
+            ]
+
+        try:
+            async for frame in iter_chat_sse(response):
+                for line in frame.decode("utf-8", errors="replace").splitlines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(payload)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    if isinstance(chunk.get("error"), dict):
+                        raise RuntimeError(str(chunk["error"].get("message") or "Upstream stream failed."))
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices")
+                    choice = choices[0] if isinstance(choices, list) and choices else {}
+                    if not isinstance(choice, dict):
+                        continue
+                    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                    reasoning = delta.get("reasoning_content")
+                    if reasoning:
+                        if not reasoning_id:
+                            reasoning_id = f"rs_{uuid.uuid4().hex[:24]}"
+                            yield _sse_event("response.output_item.added", {
+                                "id": response_id, "output_index": 0,
+                                "item": {"id": reasoning_id, "type": "reasoning", "summary": []},
+                            })
+                            yield _sse_event("response.reasoning_summary_part.added", {
+                                "id": response_id, "item_id": reasoning_id,
+                                "output_index": 0, "summary_index": 0,
+                                "part": {"type": "summary_text", "text": ""},
+                            })
+                        reasoning_text += str(reasoning)
+                        yield _sse_event("response.reasoning_summary_text.delta", {
+                            "id": response_id, "item_id": reasoning_id,
+                            "output_index": 0, "summary_index": 0, "delta": str(reasoning),
+                        })
+                    content = delta.get("content")
+                    if content:
+                        for event in _close_reasoning_events():
+                            yield event
+                        text_parts.append(str(content))
+                        yield _sse_event("response.output_text.delta", {
+                            "id": response_id,
+                            "delta": str(content),
+                            "output_index": 1 if reasoning_id else 0,
+                            "content_index": 0,
+                        })
+                    for call in delta.get("tool_calls") or []:
+                        if isinstance(call, dict):
+                            for event in _close_reasoning_events():
+                                yield event
+                            tool_calls.append(call)
+        except Exception as exc:  # noqa: BLE001 - surfaced as response.failed below
+            yield _sse_event("response.failed", {
+                "id": response_id,
+                "type": "response.failed",
+                "response": {
+                    "id": response_id, "object": "response", "status": "failed",
+                    "model": model,
+                    "error": {"code": "stream_error", "message": str(exc)},
+                },
+            })
+            yield "data: [DONE]\n\n"
+            return
+
+        for event in _close_reasoning_events():
+            yield event
+        assembled = ProviderResponse(
+            provider_key="",
+            model_id=model,
+            operation="chat",
+            text="".join(text_parts),
+            tool_calls=[
+                {
+                    "id": str(c.get("id") or f"call_{i}"),
+                    "function": {
+                        "name": str((c.get("function") or {}).get("name") or ""),
+                        "arguments": str((c.get("function") or {}).get("arguments") or "{}"),
+                    },
+                    **({"thought_signature": c["thought_signature"]} if c.get("thought_signature") else {}),
+                }
+                for i, c in enumerate(tool_calls)
+            ],
+            usage=usage or {},
+        )
+        final = openai_responses_from_internal(assembled, model=model, request_body=request_body)
+        if reasoning_text:
+            final["output"].insert(0, {
+                "id": reasoning_id,
+                "type": "reasoning",
+                "summary": [{"type": "summary_text", "text": reasoning_text}],
+            })
+        yield _sse_event("response.completed", final)
+        yield "data: [DONE]\n\n"
+        return
+
+    text = getattr(response, "text", "") or ""
+    total_chunks = max(1, getattr(response, "streamed_chunks", 0) or 1)
     chunk_size = max(1, len(text) // total_chunks)
     pos = 0
     while pos < len(text):
@@ -172,10 +364,15 @@ def _sse_event(event: str, data: Any) -> str:
 def gemini_contents_to_messages(contents: Any) -> list[dict[str, Any]]:
     """Convert Gemini ``contents`` to internal OpenAI-style messages.
 
-    Text parts are extracted; images/tool blocks are represented as text
-    placeholders so the upstream provider decides what to do with them.
+    FunctionCall/functionResponse parts are preserved structurally with
+    their thought signatures (synthetic call ids link calls to responses by
+    name, FIFO) instead of text placeholders, so histories replayed through
+    translation keep the metadata Gemini requires.
     """
     messages: list[dict[str, Any]] = []
+    counter = 0
+    pending_by_name: dict[str, list[str]] = {}
+    last_call: dict[str, Any] | None = None
     for content in contents if isinstance(contents, list) else []:
         if not isinstance(content, dict):
             continue
@@ -183,18 +380,61 @@ def gemini_contents_to_messages(contents: Any) -> list[dict[str, Any]]:
         if role == "model":
             role = "assistant"
         parts = content.get("parts", [])
-        text_parts: list[str] = []
+        pending_text: list[str] = []
+        pending_calls: list[dict[str, Any]] = []
+
+        def _flush() -> None:
+            nonlocal pending_text, pending_calls
+            if pending_text or pending_calls:
+                entry: dict[str, Any] = {"role": role, "content": "\n".join(pending_text)}
+                if pending_calls:
+                    entry["tool_calls"] = pending_calls
+                messages.append(entry)
+            pending_text = []
+            pending_calls = []
+
         for part in parts if isinstance(parts, list) else []:
             if not isinstance(part, dict):
                 continue
-            if isinstance(part.get("text"), str):
-                text_parts.append(part["text"])
-            elif part.get("functionCall"):
-                text_parts.append(f"[functionCall: {part['functionCall'].get('name', '')}]")
-            elif part.get("functionResponse"):
-                text_parts.append("[functionResponse]")
-        if text_parts:
-            messages.append({"role": role, "content": "\n".join(text_parts)})
+            call = part.get("functionCall") if isinstance(part.get("functionCall"), dict) else None
+            if call:
+                call_obj: dict[str, Any] = {
+                    "id": f"call_gemini_{counter}",
+                    "type": "function",
+                    "function": {
+                        "name": str(call.get("name") or ""),
+                        "arguments": json.dumps(call.get("args") or {}),
+                    },
+                }
+                counter += 1
+                signature = part.get("thoughtSignature") or call.get("thoughtSignature")
+                if signature:
+                    call_obj["thought_signature"] = str(signature)
+                pending_calls.append(call_obj)
+                last_call = call_obj
+                pending_by_name.setdefault(call_obj["function"]["name"], []).append(call_obj["id"])
+            elif isinstance(part.get("functionResponse"), dict):
+                _flush()
+                fr = part["functionResponse"]
+                resp_name = str(fr.get("name") or "")
+                queue = pending_by_name.get(resp_name) or []
+                call_id = queue.pop(0) if queue else f"call_gemini_unknown_{counter}"
+                if not queue and resp_name not in pending_by_name:
+                    pass
+                counter += 0 if queue else 1
+                resp_obj = fr.get("response") if isinstance(fr.get("response"), dict) else {}
+                result_val = resp_obj.get("result", fr.get("response"))
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": resp_name,
+                    "content": result_val if isinstance(result_val, str) else json.dumps(result_val or ""),
+                })
+            elif isinstance(part.get("text"), str) and not part.get("thought"):
+                pending_text.append(part["text"])
+            if not call and part.get("thoughtSignature") and last_call is not None and not last_call.get("thought_signature"):
+                last_call["thought_signature"] = str(part["thoughtSignature"])
+        _flush()
     return messages
 
 

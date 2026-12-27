@@ -776,6 +776,21 @@ async def profile_gateway_count_tokens(
     return await gateway_count_tokens(request, db, principal)
 
 
+def _model_list_entry(row: AIModel) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": row.provider_model_id,
+        "object": "model",
+        "created": int(row.discovered_at.timestamp()) if row.discovered_at else 0,
+        "owned_by": row.provider_key,
+        "display_name": row.display_name or row.provider_model_id,
+    }
+    if row.context_window is not None:
+        entry["context_length"] = row.context_window
+    if row.max_output_tokens is not None:
+        entry["max_output_tokens"] = row.max_output_tokens
+    return entry
+
+
 @profile_router.get("/p/{project_id}/{profile_slug}/v1/models")
 async def profile_gateway_models(
     project_id: str,
@@ -802,13 +817,7 @@ async def profile_gateway_models(
         model = await catalog.get_model(db, str(profile["model_id"]))
         if model is None or not model.enabled:
             raise GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable")
-        payload = {"object": "list", "data": [{
-            "id": model.provider_model_id,
-            "object": "model",
-            "created": int(model.discovered_at.timestamp()) if model.discovered_at else 0,
-            "owned_by": model.provider_key,
-            "display_name": model.display_name or model.provider_model_id,
-        }]}
+        payload = {"object": "list", "data": [_model_list_entry(model)]}
         _cache_set(cache_key, payload)
         return JSONResponse(status_code=200, content=payload)
     except GatewayError as exc:
@@ -837,16 +846,7 @@ async def gateway_models(
         if cached_all is not None:
             return JSONResponse(status_code=200, content=cached_all)
         records = await catalog.list_models(db, include_disabled=False)
-    data = [
-        {
-            "id": row.provider_model_id,
-            "object": "model",
-            "created": int(row.discovered_at.timestamp()) if row.discovered_at else 0,
-            "owned_by": row.provider_key,
-            "display_name": row.display_name or row.provider_model_id,
-        }
-        for row in records
-    ]
+    data = [_model_list_entry(row) for row in records]
     payload = {"object": "list", "data": data}
     if not profile_id:
         _cache_set("models:all", payload)
@@ -1136,4 +1136,265 @@ async def gateway_health(
             "gateway": "universal",
             "protocols": ["openai_chat", "openai_responses", "anthropic_messages", "gemini_native"],
         },
+    )
+
+
+@router.get("/capabilities", include_in_schema=False)
+async def gateway_capabilities(
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Advertise gateway protocols/endpoints for coding-agent clients."""
+
+    return JSONResponse(status_code=200, content={
+        "gateway": "agentmesh",
+        "version": 1,
+        "protocols": {
+            "openai_chat": {"endpoint": "/v1/chat/completions", "streaming": True, "tools": True, "finish_reasons": ["stop", "length", "tool_calls", "content_filter"]},
+            "openai_responses": {"endpoint": "/v1/responses", "streaming": True, "tools": True, "reasoning_items": True, "previous_response_id": "client-managed-history"},
+            "anthropic_messages": {"endpoint": "/v1/messages", "streaming": True, "tools": True, "thinking_signatures": True},
+            "gemini_native": {"endpoints": ["/v1/models/{model}:generateContent", "/v1/models/{model}:streamGenerateContent", "/v1beta/models/{model}:generateContent", "/v1beta/models/{model}:streamGenerateContent"], "streaming": True, "tools": True, "thought_signatures": "preserved"},
+        },
+        "endpoints": {
+            "models": "/v1/models",
+            "gemini_models": "/v1beta/models",
+            "capabilities": "/v1/capabilities",
+            "health": "/healthz",
+            "gateway_health": "/v1/gateway/health",
+            "diagnostics": "/v1/gateway/diagnostics",
+            "bridge": "/v1/bridge/{provider}",
+            "profile_base": "/p/{project_id}/{profile_slug}/v1",
+        },
+        "auth": {"bearer": True, "api_key_header": True, "profile_tokens": True},
+    })
+
+
+async def _diagnostics_handler(
+    request: Request,
+    db: AsyncSession,
+    principal: dict[str, object],
+) -> JSONResponse:
+    """Compatibility diagnostics: auth, model resolution, credentials, and
+    an optional live completion probe. Never returns secrets or key material."""
+    import time as _time
+
+    from sqlalchemy import select
+
+    from app.ai.models import AIProviderCredential
+
+    started = _time.time()
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    checks: list[dict[str, Any]] = [{
+        "name": "authentication",
+        "status": "pass",
+        "detail": f"principal kind={principal.get('kind')}, scopes={','.join(principal.get('scopes') or [])}",
+    }]
+    model = None
+    try:
+        candidates, _response_model, profile, _scoped = await _resolve_gateway_context(
+            request, db, principal, str(body.get("model") or "")
+        )
+        model = candidates[0] if candidates else None
+        checks.append({
+            "name": "model_resolution",
+            "status": "pass" if model else "fail",
+            "detail": model.provider_model_id if model else "no candidate model",
+        })
+        if model is not None:
+            spec = await catalog.resolve_provider(db, model.provider_key)
+            checks.append({
+                "name": "provider_adapter",
+                "status": "pass" if spec else "fail",
+                "detail": f"{spec.key} ({spec.adapter})" if spec else "provider not configured",
+            })
+            base_url = ""
+            if spec is not None:
+                base_url = str(profile.get("base_url_override") or "") if profile else ""
+                if not base_url:
+                    base_url = (await catalog.effective_urls(db, model.provider_key))[0]
+            checks.append({
+                "name": "provider_base_url",
+                "status": "pass" if base_url else "fail",
+                "detail": "configured" if base_url else "missing",
+            })
+            rows = list((await db.scalars(
+                select(AIProviderCredential).where(AIProviderCredential.provider_key == model.provider_key)
+            )).all())
+            available = sum(1 for c in rows if is_credential_available(c))
+            checks.append({
+                "name": "credentials_available",
+                "status": "pass" if available else "warn",
+                "detail": f"{available}/{len(rows)} available",
+            })
+            if body.get("live") and spec is not None:
+                live_started = _time.time()
+                try:
+                    payload = {
+                        "messages": [{"role": "user", "content": "Reply with exactly OK."}],
+                        "prompt": "",
+                        "options": {"max_tokens": 16},
+                        "stream": False,
+                        "tools": [],
+                    }
+                    probe_response, _served = await _route_and_call(
+                        db, candidates, payload, profile=profile
+                    )
+                    finish = "tool_calls" if getattr(probe_response, "tool_calls", None) else "stop"
+                    checks.append({
+                        "name": "live_completion",
+                        "status": "pass",
+                        "detail": f"finish={finish} latency_ms={int((_time.time() - live_started) * 1000)}",
+                    })
+                except GatewayError as exc:
+                    checks.append({"name": "live_completion", "status": "fail", "detail": exc.message[:300]})
+            else:
+                checks.append({
+                    "name": "live_completion",
+                    "status": "warn",
+                    "detail": 'skipped (send {"live": true} to probe the provider)',
+                })
+    except GatewayError as exc:
+        checks.append({"name": "model_resolution", "status": "fail", "detail": exc.message[:300]})
+    ok = all(c["status"] != "fail" for c in checks)
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={
+            "status": "ok" if ok else "degraded",
+            "model": model.provider_model_id if model else None,
+            "checks": checks,
+            "latency_ms": int((_time.time() - started) * 1000),
+        },
+    )
+
+
+@router.post("/gateway/diagnostics", include_in_schema=False)
+async def gateway_diagnostics(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Dry-run (default) or live ({"live": true}) compatibility diagnostics."""
+    return await _diagnostics_handler(request, db, principal)
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/gateway/diagnostics", include_in_schema=False)
+async def profile_gateway_diagnostics(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    request.state.profile_route = (project_id, profile_slug)
+    return await _diagnostics_handler(request, db, principal)
+
+
+def _gemini_models_payload(records: list[AIModel]) -> dict[str, Any]:
+    models = []
+    for row in records:
+        clean = row.provider_model_id.removeprefix("models/")
+        entry: dict[str, Any] = {
+            "name": f"models/{clean}",
+            "baseModelId": clean,
+            "displayName": row.display_name or row.provider_model_id,
+            "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+        }
+        if row.context_window is not None:
+            entry["inputTokenLimit"] = row.context_window
+        if row.max_output_tokens is not None:
+            entry["outputTokenLimit"] = row.max_output_tokens
+        models.append(entry)
+    return {"models": models, "nextPageToken": None}
+
+
+@root_router.get("/v1beta/models", include_in_schema=False)
+async def root_gemini_models_list(
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    """Gemini-style model listing for Google SDK clients (``/v1beta/models``)."""
+
+    try:
+        scoped_model = await _profile_token_model(db, principal)
+    except GatewayError as exc:
+        return _error_response(exc)
+    if scoped_model is not None:
+        records = [scoped_model]
+    else:
+        records = await catalog.list_models(db, include_disabled=False)
+    return JSONResponse(status_code=200, content=_gemini_models_payload(records))
+
+
+@profile_router.get("/p/{project_id}/{profile_slug}/v1beta/models", include_in_schema=False)
+async def profile_gemini_models_list(
+    project_id: str,
+    profile_slug: str,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> JSONResponse:
+    if project_id != get_project_id(db):
+        return _error_response(GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found"))
+    profile = next(
+        (item for item in await catalog.list_profiles(db) if item.get("slug") == profile_slug),
+        None,
+    )
+    if not profile or not profile.get("enabled") or not profile.get("model_id"):
+        return _error_response(GatewayError(404, "Profile not found.", "invalid_request_error", "profile_not_found"))
+    if principal.get("profile_id") and str(principal["profile_id"]) != str(profile["id"]):
+        return _error_response(GatewayError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed"))
+    model = await catalog.get_model(db, str(profile["model_id"]))
+    if model is None or not model.enabled:
+        return _error_response(GatewayError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable"))
+    return JSONResponse(status_code=200, content=_gemini_models_payload([model]))
+
+
+@root_router.post("/v1beta/models/{model_id}:generateContent", include_in_schema=False)
+async def root_gemini_v1beta_generate(
+    request: Request,
+    db: DbDep,
+    model_id: str = FastPath(...),
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    return await _gemini_native_handler(request, db, principal, model_id, "generateContent")
+
+
+@root_router.post("/v1beta/models/{model_id}:streamGenerateContent", include_in_schema=False)
+async def root_gemini_v1beta_stream(
+    request: Request,
+    db: DbDep,
+    model_id: str = FastPath(...),
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    return await _gemini_native_handler(request, db, principal, model_id, "streamGenerateContent")
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1beta/models/{model_id}:generateContent", include_in_schema=False)
+async def profile_gemini_v1beta_generate(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    model_id: str = FastPath(...),
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    return await _gemini_native_handler(
+        request, db, principal, model_id, "generateContent", project_id, profile_slug
+    )
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1beta/models/{model_id}:streamGenerateContent", include_in_schema=False)
+async def profile_gemini_v1beta_stream(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    model_id: str = FastPath(...),
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    return await _gemini_native_handler(
+        request, db, principal, model_id, "streamGenerateContent", project_id, profile_slug
     )

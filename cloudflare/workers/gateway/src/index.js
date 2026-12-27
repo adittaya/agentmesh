@@ -25,6 +25,52 @@
  * transparent proxy to the Render backend so traffic keeps flowing.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Per-request context (execution ctx + start time) so fire-and-forget
+// bookkeeping writes can be registered with waitUntil and latency can be
+// split into preflight vs upstream phases in logs.
+const requestContext = new AsyncLocalStorage();
+
+function track(promise) {
+  const p = Promise.resolve(promise).catch(() => {});
+  const ctx = requestContext.getStore()?.ctx;
+  if (ctx?.waitUntil) {
+    try { ctx.waitUntil(p); } catch { /* noop */ }
+  }
+  return p;
+}
+
+function requestStartedAt() {
+  return requestContext.getStore()?.startedAt ?? null;
+}
+
+// Cloudflare caps subrequests per invocation (50 on the free plan). Count
+// every external fetch so rotation can shed non-critical writes and stop
+// launching attempts before the platform hard-fails the request with a 500.
+function bumpSubrequests() {
+  const store = requestContext.getStore();
+  if (store) store.subrequests = (store.subrequests || 0) + 1;
+}
+
+function subrequestsUsed() {
+  return requestContext.getStore()?.subrequests || 0;
+}
+
+function overSubrequestBudget(limit = 42) {
+  return subrequestsUsed() > limit;
+}
+
+function subrequestBudgetOk() {
+  return subrequestsUsed() <= 38;
+}
+
+function logTiming(fields) {
+  try {
+    console.log(JSON.stringify({ event: "gateway_timing", ...fields }));
+  } catch { /* noop */ }
+}
+
 // ── Registry (mirrors app/ai/registry.py) ────────────────────────────────────
 const PROVIDERS = {
   openrouter: { key: "openrouter", adapter: "openai_compatible", base_url: "https://openrouter.ai/api/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
@@ -186,6 +232,7 @@ function sbHeaders(env, extra = {}) {
 }
 
 async function sbSelect(env, table, { select = "*", filters = {}, limit = null, order = null } = {}) {
+  bumpSubrequests();
   const params = new URLSearchParams();
   params.set("select", select);
   for (const [column, expr] of Object.entries(filters)) params.set(column, expr);
@@ -201,6 +248,7 @@ async function sbSelect(env, table, { select = "*", filters = {}, limit = null, 
 }
 
 async function sbPatch(env, table, id, fields) {
+  bumpSubrequests();
   const resp = await fetch(`${sbBase(env)}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: sbHeaders(env, { "content-type": "application/json", prefer: "return=minimal" }),
@@ -211,6 +259,7 @@ async function sbPatch(env, table, id, fields) {
 }
 
 async function sbInsert(env, table, row) {
+  bumpSubrequests();
   const resp = await fetch(`${sbBase(env)}/rest/v1/${table}`, {
     method: "POST",
     headers: sbHeaders(env, { "content-type": "application/json", prefer: "return=minimal" }),
@@ -245,28 +294,32 @@ async function authenticate(request, env) {
   if (supplied) {
     const hash = await sha256Hex(supplied);
 
-    const apiKeys = await sbSelect(env, "api_keys", {
-      select: "id,name,scopes,revoked_at,expires_at,last_used_at",
-      filters: { key_hash: `eq.${hash}`, project_id: `eq.${DEFAULT_PROJECT}` },
-      limit: 1,
-    }).catch(() => []);
+    // Both lookups are independent: run them concurrently instead of paying
+    // two sequential Supabase round trips on the preflight critical path.
+    const [apiKeys, tokens] = await Promise.all([
+      sbSelect(env, "api_keys", {
+        select: "id,name,scopes,revoked_at,expires_at,last_used_at",
+        filters: { key_hash: `eq.${hash}`, project_id: `eq.${DEFAULT_PROJECT}` },
+        limit: 1,
+      }).catch(() => []),
+      sbSelect(env, "ai_profile_tokens", {
+        select: "id,name,profile_id,last_used_at",
+        filters: { key_hash: `eq.${hash}` },
+        limit: 1,
+      }).catch(() => []),
+    ]);
     const record = apiKeys[0];
     if (record && !record.revoked_at && (!record.expires_at || new Date(record.expires_at).getTime() > Date.now())) {
       if (!record.last_used_at || Date.now() - new Date(record.last_used_at).getTime() > 300000) {
-        sbPatchQuiet(env, "api_keys", record.id, { last_used_at: new Date().toISOString() });
+        track(sbPatchQuiet(env, "api_keys", record.id, { last_used_at: new Date().toISOString() }));
       }
       return { kind: "api_key", scopes: parseScopes(record.scopes), key_id: record.id, key_name: record.name };
     }
 
-    const tokens = await sbSelect(env, "ai_profile_tokens", {
-      select: "id,name,profile_id,last_used_at",
-      filters: { key_hash: `eq.${hash}` },
-      limit: 1,
-    }).catch(() => []);
     const token = tokens[0];
     if (token) {
       if (!token.last_used_at || Date.now() - new Date(token.last_used_at).getTime() > 300000) {
-        sbPatchQuiet(env, "ai_profile_tokens", token.id, { last_used_at: new Date().toISOString() });
+        track(sbPatchQuiet(env, "ai_profile_tokens", token.id, { last_used_at: new Date().toISOString() }));
       }
       return { kind: "profile_token", scopes: ["ai_gateway"], key_id: token.id, key_name: token.name, profile_id: token.profile_id };
     }
@@ -287,7 +340,7 @@ const modelsCache = { expires: 0, rows: null };
 async function listAllModels(env) {
   if (modelsCache.rows && modelsCache.expires > Date.now()) return modelsCache.rows;
   const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family",
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens",
     filters: { project_id: `eq.${DEFAULT_PROJECT}` },
     limit: 1000,
   });
@@ -297,8 +350,12 @@ async function listAllModels(env) {
 }
 
 async function getModelById(env, modelId) {
+  if (modelsCache.rows && modelsCache.expires > Date.now()) {
+    const cached = modelsCache.rows.find((m) => m.id === modelId);
+    if (cached) return cached;
+  }
   const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family",
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens",
     filters: { id: `eq.${encodeURIComponent(modelId)}` },
     limit: 1,
   });
@@ -322,22 +379,35 @@ async function resolveModels(env, modelId) {
   return enabled;
 }
 
+const profileCache = new Map();
+async function cachedProfile(key, producer) {
+  const hit = profileCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.row;
+  const row = await producer();
+  profileCache.set(key, { expires: Date.now() + 30000, row });
+  return row;
+}
+
 async function getProfileById(env, profileId) {
-  const rows = await sbSelect(env, "ai_model_profiles", {
-    select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
-    filters: { id: `eq.${encodeURIComponent(profileId)}` },
-    limit: 1,
+  return cachedProfile(`id:${profileId}`, async () => {
+    const rows = await sbSelect(env, "ai_model_profiles", {
+      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+      filters: { id: `eq.${encodeURIComponent(profileId)}` },
+      limit: 1,
+    });
+    return rows[0] || null;
   });
-  return rows[0] || null;
 }
 
 async function getProfileBySlug(env, projectId, slug) {
-  const rows = await sbSelect(env, "ai_model_profiles", {
-    select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
-    filters: { project_id: `eq.${encodeURIComponent(projectId)}`, slug: `eq.${encodeURIComponent(slug)}` },
-    limit: 1,
+  return cachedProfile(`slug:${projectId}:${slug}`, async () => {
+    const rows = await sbSelect(env, "ai_model_profiles", {
+      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+      filters: { project_id: `eq.${encodeURIComponent(projectId)}`, slug: `eq.${encodeURIComponent(slug)}` },
+      limit: 1,
+    });
+    return rows[0] || null;
   });
-  return rows[0] || null;
 }
 
 function normalizeProviderKey(key) {
@@ -367,17 +437,23 @@ async function resolveProvider(env, providerKey) {
   };
 }
 
+const providerConfigCache = new Map();
+
 async function effectiveBaseUrl(env, spec, profile) {
   if (profile?.base_url_override) return String(profile.base_url_override).replace(/\/+$/, "");
   const key = normalizeProviderKey(spec.key);
   if (!PROVIDERS[key]) return String(spec.base_url || "").replace(/\/+$/, "");
+  const hit = providerConfigCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.base_url;
   const rows = await sbSelect(env, "ai_provider_configs", {
     select: "base_url",
     filters: { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(key)}` },
     limit: 1,
   }).catch(() => []);
   const configured = String(rows[0]?.base_url || "").trim();
-  return (configured || spec.base_url || "").replace(/\/+$/, "");
+  const baseUrl = (configured || spec.base_url || "").replace(/\/+$/, "");
+  providerConfigCache.set(key, { expires: Date.now() + 60000, base_url: baseUrl });
+  return baseUrl;
 }
 
 function authHeaders(spec, apiKey) {
@@ -489,14 +565,20 @@ function positiveInt(v) {
 }
 
 // Returns true when the (credential, model) pair may serve one more request.
-async function reserveQuota(env, credential, model) {
+async function reserveQuota(env, credential, model, quotaMap = null) {
   try {
-    const rows = await sbSelect(env, "ai_credential_model_quotas", {
-      select: "id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
-      filters: { credential_id: `eq.${encodeURIComponent(credential.id)}`, model_id: `eq.${encodeURIComponent(model.id)}` },
-      limit: 1,
-    }).catch(() => []);
-    const row = rows[0];
+    // quotaMap (credential_id -> row for this model, fetched once per
+    // executeWithRotation call) avoids a REST round trip per rotation round;
+    // the row is mutated locally and persisted fire-and-forget.
+    let row = quotaMap ? quotaMap.get(credential.id) : undefined;
+    if (!quotaMap) {
+      const rows = await sbSelect(env, "ai_credential_model_quotas", {
+        select: "id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
+        filters: { credential_id: `eq.${encodeURIComponent(credential.id)}`, model_id: `eq.${encodeURIComponent(model.id)}` },
+        limit: 1,
+      }).catch(() => []);
+      row = rows[0];
+    }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
 
@@ -507,14 +589,19 @@ async function reserveQuota(env, credential, model) {
       if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) return false;
       const patch = { updated_at: nowIso };
       if (row.rpm_limit != null) {
-        patch.rpm_usage = u.rpmReset ? 1 : u.rpmUsage + 1;
+        row.rpm_usage = u.rpmReset ? 1 : u.rpmUsage + 1;
+        if (u.rpmReset) row.rpm_window_start = nowIso;
+        patch.rpm_usage = row.rpm_usage;
         if (u.rpmReset) patch.rpm_window_start = nowIso;
       }
       if (row.rpd_limit != null) {
-        patch.rpd_usage = u.rpdReset ? 1 : u.rpdUsage + 1;
+        row.rpd_usage = u.rpdReset ? 1 : u.rpdUsage + 1;
+        if (u.rpdReset) row.rpd_window_start = nowIso;
+        patch.rpd_usage = row.rpd_usage;
         if (u.rpdReset) patch.rpd_window_start = nowIso;
       }
-      await sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch);
+      row.updated_at = nowIso;
+      if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
       return true;
     }
 
@@ -523,8 +610,23 @@ async function reserveQuota(env, credential, model) {
     const rpdHint = positiveInt(model.rpd_limit);
     if (rpmHint == null && rpdHint == null) return true;
     if (!row) {
-      await sbInsert(env, "ai_credential_model_quotas", {
-        id: crypto.randomUUID(),
+      const newId = crypto.randomUUID();
+      if (quotaMap) {
+        quotaMap.set(credential.id, {
+          id: newId,
+          credential_id: credential.id,
+          rpm_limit: rpmHint,
+          rpd_limit: rpdHint,
+          rpm_usage: rpmHint != null ? 1 : 0,
+          rpd_usage: rpdHint != null ? 1 : 0,
+          rpm_window_start: rpmHint != null ? nowIso : null,
+          rpd_window_start: rpdHint != null ? nowIso : null,
+          enabled: true,
+          advisory: true,
+        });
+      }
+      if (subrequestBudgetOk()) track(sbInsert(env, "ai_credential_model_quotas", {
+        id: newId,
         project_id: DEFAULT_PROJECT,
         provider_key: credential.provider_key,
         credential_id: credential.id,
@@ -539,20 +641,29 @@ async function reserveQuota(env, credential, model) {
         advisory: true,
         created_at: nowIso,
         updated_at: nowIso,
-      }).catch((e) => console.error("quota insert failed", e?.message || e));
+      }).catch((e) => console.error("quota insert failed", e?.message || e)));
       return true;
     }
     const u = windowUsage(row, now);
+    row.advisory = true;
+    row.enabled = true;
+    row.rpm_limit = rpmHint;
+    row.rpd_limit = rpdHint;
     const patch = { updated_at: nowIso, advisory: true, enabled: true, rpm_limit: rpmHint, rpd_limit: rpdHint };
     if (rpmHint != null) {
-      patch.rpm_usage = u.rpmUsage + 1;
+      row.rpm_usage = u.rpmUsage + 1;
+      if (u.rpmReset) row.rpm_window_start = nowIso;
+      patch.rpm_usage = row.rpm_usage;
       if (u.rpmReset) patch.rpm_window_start = nowIso;
     }
     if (rpdHint != null) {
-      patch.rpd_usage = u.rpdUsage + 1;
+      row.rpd_usage = u.rpdUsage + 1;
+      if (u.rpdReset) row.rpd_window_start = nowIso;
+      patch.rpd_usage = row.rpd_usage;
       if (u.rpdReset) patch.rpd_window_start = nowIso;
     }
-    await sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch);
+    row.updated_at = nowIso;
+    if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
     return true;
   } catch (err) {
     console.error("reserveQuota failed (allowing request)", err?.message || err);
@@ -560,11 +671,10 @@ async function reserveQuota(env, credential, model) {
   }
 }
 
-async function selectCredential(env, providerKey, rotation, exclude, model) {
-  const rows = await listCredentials(env, providerKey);
+function pickCredentialFromRows(rows, rotation, exclude, model, usageMap) {
   const now = Date.now();
   const available = [];
-  for (const row of rows) {
+  for (const row of rows || []) {
     if (exclude.has(row.id)) continue;
     if (!credentialAvailable(row, now)) continue;
     available.push(row);
@@ -591,10 +701,9 @@ async function selectCredential(env, providerKey, rotation, exclude, model) {
   let hasBudget = null;
   const rpmHint = model ? positiveInt(model.rpm_limit) : null;
   const rpdHint = model ? positiveInt(model.rpd_limit) : null;
-  if (model && (rpmHint != null || rpdHint != null)) {
-    const usage = await quotaRowsForModel(env, model.id);
+  if (model && usageMap && (rpmHint != null || rpdHint != null)) {
     hasBudget = (row) => {
-      const entry = usage.get(row.id);
+      const entry = usageMap.get(row.id);
       const configured = entry && !entry.advisory;
       const rpmLimit = configured ? entry.rpm_limit : rpmHint;
       const rpdLimit = configured ? entry.rpd_limit : rpdHint;
@@ -611,17 +720,39 @@ async function selectCredential(env, providerKey, rotation, exclude, model) {
     }
     return cmpKey(orderKey(a), orderKey(b));
   });
+  return available[0];
+}
 
-  const chosen = available[0];
-  sbPatchQuiet(env, "ai_provider_credentials", chosen.id, {
-    last_used_at: new Date().toISOString(),
-    request_count: (chosen.request_count || 0) + 1,
-  });
+function noteCredentialUsed(env, credential) {
+  credential.last_used_at = new Date().toISOString();
+  credential.request_count = (credential.request_count || 0) + 1;
+  if (subrequestBudgetOk()) {
+    track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
+      last_used_at: credential.last_used_at,
+      request_count: credential.request_count,
+    }));
+  }
+}
+
+async function selectCredential(env, providerKey, rotation, exclude, model) {
+  const rpmHintEarly = model ? positiveInt(model.rpm_limit) : null;
+  const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
+  const rowsPromise = listCredentials(env, providerKey);
+  const usagePromise = model && (rpmHintEarly != null || rpdHintEarly != null)
+    ? quotaRowsForModel(env, model.id)
+    : Promise.resolve(null);
+  const rows = await rowsPromise;
+  const usageMap = model && (rpmHintEarly != null || rpdHintEarly != null) ? (await usagePromise) : null;
+  const chosen = pickCredentialFromRows(rows, rotation, exclude, model, usageMap);
+  if (chosen) noteCredentialUsed(env, chosen);
   return chosen;
 }
 
-async function markSuccess(env, credential) {
-  await sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
+function markSuccess(env, credential) {
+  // Fire-and-forget (tracked via waitUntil): clients must not wait on a
+  // bookkeeping write after generation/stream-open has already succeeded.
+  if (overSubrequestBudget(44)) return;
+  track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
     status: "healthy",
     consecutive_failures: 0,
     last_error: null,
@@ -629,7 +760,7 @@ async function markSuccess(env, credential) {
     unavailable_reason: "",
     quota_reset_at: null,
     success_count: (credential.success_count || 0) + 1,
-  });
+  }));
 }
 
 // ── Quota classification (mirrors app/ai/quota.py) ───────────────────────────
@@ -731,8 +862,19 @@ async function applyFailure(env, credential, decision, error, model, parkHinted)
     patch.quota_reset_at = reset;
     patch.unavailable_reason = "rpd_rotation";
   }
-  await sbPatchQuiet(env, "ai_provider_credentials", credential.id, patch);
-  sbInsert(env, "ai_error_logs", {
+  // Keep the in-memory copy current for subsequent rotation rounds, then
+  // persist without blocking the next attempt (tracked via waitUntil).
+  Object.assign(credential, {
+    consecutive_failures: failures,
+    failure_count: patch.failure_count,
+    status: patch.status,
+    cooldown_until: patch.cooldown_until,
+    unavailable_reason: patch.unavailable_reason,
+    quota_reset_at: patch.quota_reset_at,
+    last_error: patch.last_error,
+  });
+  track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, patch));
+  if (subrequestBudgetOk()) track(sbInsert(env, "ai_error_logs", {
     id: crypto.randomUUID(),
     project_id: DEFAULT_PROJECT,
     instance_id: null,
@@ -746,9 +888,7 @@ async function applyFailure(env, credential, decision, error, model, parkHinted)
     occurrences: 1,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  }).catch(() => {});
-  // Keep the in-memory copy current for subsequent rotation rounds.
-  Object.assign(credential, { consecutive_failures: failures, failure_count: patch.failure_count });
+  }).catch(() => {}));
 }
 
 // ── Upstream HTTP helpers ────────────────────────────────────────────────────
@@ -791,6 +931,7 @@ async function responseError(resp) {
 }
 
 async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, timeoutMs = DEFAULT_TIMEOUT_MS, stream = false } = {}) {
+  bumpSubrequests();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp;
@@ -947,7 +1088,11 @@ function anthropicThinkingLevel(options) {
   return null;
 }
 
-function geminiGenerationConfig(options) {
+function isGeminiThinkingModel(modelId) {
+  return /(helium|neon|hydrogen|carbon|gemini-[3-9]|gemini-2\.5)/i.test(cleanModelId(modelId || ""));
+}
+
+function geminiGenerationConfig(options, modelId = "") {
   const opts = options || {};
   const simple = {
     temperature: "temperature", topP: "topP", top_p: "topP", topK: "topK", top_k: "topK",
@@ -975,6 +1120,14 @@ function geminiGenerationConfig(options) {
   if (typeof opts.thinking_summaries === "string") thinking.includeThoughts = opts.thinking_summaries.trim().toLowerCase() === "auto";
   else if (opts.thinking && typeof opts.thinking === "object" && opts.thinking.type === "enabled") thinking.includeThoughts ??= true;
   if (opts.thinkingConfig && typeof opts.thinkingConfig === "object") Object.assign(thinking, opts.thinkingConfig);
+  // Default thought summaries ON for thinking models: Gemini otherwise spends
+  // minutes silently reasoning at the default HIGH thinking level while the
+  // client shows a frozen spinner. Summaries stream as reasoning_content /
+  // reasoning events (Google-recommended perceived-latency win) without
+  // changing the level itself. Explicit client settings above still win.
+  if (thinking.includeThoughts === undefined && isGeminiThinkingModel(modelId)) {
+    thinking.includeThoughts = true;
+  }
   if (Object.keys(thinking).length) config.thinkingConfig = thinking;
 
   let schema = opts.response_schema ?? opts.responseSchema ?? null;
@@ -1150,13 +1303,13 @@ function geminiContents(payload, maps) {
   return contents;
 }
 
-function geminiChatBody(payload) {
+function geminiChatBody(payload, modelId = "") {
   const maps = geminiToolNameMaps(payload.tools);
   // Internal only (never sent upstream): lets response parsing restore the
   // client's original tool names from Gemini's sanitized declarations.
   payload._geminiToolNameMap = maps.reverse;
   const body = { contents: geminiContents(payload, maps) };
-  const generationConfig = geminiGenerationConfig(payload.options || {});
+  const generationConfig = geminiGenerationConfig(payload.options || {}, modelId);
   if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
   const systemInstruction = (payload.options || {}).systemInstruction ?? payload.system;
   if (typeof systemInstruction === "string" && systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
@@ -1291,10 +1444,14 @@ function anthropicStopReason(finish, hasToolUse) {
 function anthropicResponseObject(requestedModel, response) {
   const content = [];
   if (response.text) content.push({ type: "text", text: response.text });
-  const signatureCall = (response.tool_calls || []).find((c) => c && typeof c === "object" && c.thought_signature);
-  if (signatureCall) content.push({ type: "thinking", thinking: "", signature: String(signatureCall.thought_signature) });
   for (const call of response.tool_calls || []) {
     if (!call || typeof call !== "object") continue;
+    // One thinking block per signed call, immediately before its tool_use:
+    // parallel calls each carry their own Gemini thought signature, and
+    // anthropicPayload reattaches them in order on replay.
+    if (call.thought_signature) {
+      content.push({ type: "thinking", thinking: "", signature: String(call.thought_signature) });
+    }
     const fn = call.function && typeof call.function === "object" ? call.function : call;
     let args = {};
     const rawArgs = fn.arguments ?? JSON.stringify(fn.args || {});
@@ -1338,25 +1495,67 @@ function responsesToInternal(body) {
   const instructions = body.instructions;
   if (typeof instructions === "string" && instructions.trim()) messages.push({ role: "system", content: instructions });
   const rawInput = body.input;
+  // Thought signatures ride Responses reasoning items as encrypted_content.
+  // Queue them FIFO and attach each to the next function_call, mirroring how
+  // anthropicPayload reattaches thinking-block signatures — this is what
+  // keeps multi-turn Gemini tool use valid instead of dropping signatures.
+  const pendingSignatures = [];
   if (typeof rawInput === "string" && rawInput.trim()) {
     messages.push({ role: "user", content: rawInput });
   } else if (Array.isArray(rawInput)) {
     for (const item of rawInput) {
       if (!item || typeof item !== "object") continue;
+      const itemType = String(item.type || "");
+      if (itemType === "reasoning") {
+        const sig = item.encrypted_content || item.signature;
+        if (typeof sig === "string" && sig) pendingSignatures.push(sig);
+        continue;
+      }
+      if (itemType === "function_call") {
+        const call = {
+          id: String(item.call_id || item.id || ""),
+          type: "function",
+          function: {
+            name: String(item.name || ""),
+            arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}),
+          },
+        };
+        if (pendingSignatures.length) call.thought_signature = pendingSignatures.shift();
+        messages.push({ role: "assistant", content: "", tool_calls: [call] });
+        continue;
+      }
+      if (itemType === "function_call_output") {
+        const out = item.output;
+        messages.push({
+          role: "tool",
+          tool_call_id: String(item.call_id || ""),
+          content: typeof out === "string" ? out : JSON.stringify(out ?? ""),
+        });
+        continue;
+      }
       let role = item.role || "user";
       if (!["user", "assistant", "system", "tool"].includes(role)) role = "user";
       let content = item.content ?? "";
       if (Array.isArray(content)) {
-        content = content.filter((b) => b && typeof b.text === "string").map((b) => b.text).join("\n");
+        content = content
+          .filter((b) => b && typeof b.text === "string")
+          .map((b) => b.text)
+          .join("\n");
       }
-      messages.push({ role, content });
+      messages.push({ role, content: String(content ?? "") });
     }
   }
   const options = {};
-  for (const key of ["temperature", "top_p", "max_output_tokens", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"]) {
+  for (const key of ["temperature", "top_p", "max_output_tokens", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty", "tool_choice"]) {
     if (body[key] != null) options[key] = body[key];
   }
   if (body.previous_response_id) options.previous_response_id = String(body.previous_response_id);
+  // Structured output: Responses text.format -> internal response_format,
+  // which each provider adapter translates natively where supported.
+  const textFormat = body.text && typeof body.text === "object" ? body.text.format : null;
+  if (textFormat && typeof textFormat === "object" && textFormat.type && textFormat.type !== "text") {
+    options.response_format = { ...textFormat };
+  }
   const tools = Array.isArray(body.tools) ? body.tools : [];
   if (tools.length) options.tools = tools;
   return { messages, prompt: "", options, stream: !!body.stream, tools, _protocol: "openai_responses" };
@@ -1364,19 +1563,40 @@ function responsesToInternal(body) {
 
 function responsesFromInternal(response, model) {
   const output = [];
-  const message = { type: "message", role: "assistant", content: [] };
-  if (response.text) message.content.push({ type: "output_text", text: response.text });
-  for (const call of response.tool_calls || []) {
-    if (!call || typeof call !== "object") continue;
+  const calls = (response.tool_calls || []).filter((c) => c && typeof c === "object");
+  // Reasoning items first, one per Gemini thought signature, carried as
+  // encrypted_content so clients that replay output items (Codex) return the
+  // signature with the next request's function_call history.
+  for (const call of calls) {
+    if (call.thought_signature) {
+      output.push({
+        id: `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+        type: "reasoning",
+        encrypted_content: String(call.thought_signature),
+        summary: [],
+      });
+    }
+  }
+  if (response.text) {
+    output.push({
+      type: "message",
+      id: `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: response.text, annotations: [] }],
+    });
+  }
+  for (const call of calls) {
     const fn = call.function && typeof call.function === "object" ? call.function : call;
-    message.content.push({
+    output.push({
       type: "function_call",
+      id: `fc_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
       call_id: String(call.id || `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`),
       name: String(fn.name || ""),
       arguments: String(fn.arguments ?? "{}"),
+      status: "completed",
     });
   }
-  if (message.content.length) output.push(message);
   return {
     id: `resp_${crypto.randomUUID().replace(/-/g, "")}`,
     object: "response",
@@ -1388,19 +1608,68 @@ function responsesFromInternal(response, model) {
 }
 
 function geminiNativeToInternal(body) {
+  // Preserve functionCall/functionResponse parts structurally (with thought
+  // signatures) instead of flattening to text placeholders, so histories
+  // replayed to a Gemini upstream via translation keep their signatures.
+  // Gemini upstreams normally take the verbatim passthrough path instead.
   const messages = [];
+  let callCounter = 0;
+  const pendingByName = new Map();
+  let lastCall = null;
   for (const content of Array.isArray(body.contents) ? body.contents : []) {
     if (!content || typeof content !== "object") continue;
     let role = String(content.role || "user");
     if (role === "model") role = "assistant";
-    const textParts = [];
+    let pendingText = [];
+    let pendingCalls = [];
+    const flushAssistant = () => {
+      if (pendingText.length || pendingCalls.length) {
+        const entry = { role, content: pendingText.join("\n") };
+        if (pendingCalls.length) entry.tool_calls = pendingCalls;
+        messages.push(entry);
+      }
+      pendingText = [];
+      pendingCalls = [];
+    };
     for (const part of Array.isArray(content.parts) ? content.parts : []) {
       if (!part || typeof part !== "object") continue;
-      if (typeof part.text === "string") textParts.push(part.text);
-      else if (part.functionCall) textParts.push(`[functionCall: ${part.functionCall.name || ""}]`);
-      else if (part.functionResponse) textParts.push("[functionResponse]");
+      const call = part.functionCall && typeof part.functionCall === "object" ? part.functionCall : null;
+      if (call) {
+        const callObj = {
+          id: `call_gemini_${callCounter++}`,
+          type: "function",
+          function: { name: String(call.name || ""), arguments: JSON.stringify(call.args || {}) },
+        };
+        const sig = part.thoughtSignature || call.thoughtSignature;
+        if (sig) callObj.thought_signature = String(sig);
+        pendingCalls.push(callObj);
+        lastCall = callObj;
+        const queue = pendingByName.get(callObj.function.name) || [];
+        queue.push(callObj.id);
+        pendingByName.set(callObj.function.name, queue);
+      } else if (part.functionResponse && typeof part.functionResponse === "object") {
+        flushAssistant();
+        const fr = part.functionResponse;
+        const respName = String(fr.name || "");
+        const queue = pendingByName.get(respName) || [];
+        const cid = queue.length ? queue.shift() : `call_gemini_unknown_${callCounter++}`;
+        const respObj = fr.response && typeof fr.response === "object" ? fr.response : {};
+        const resultVal = respObj.result ?? fr.response ?? "";
+        messages.push({
+          role: "tool",
+          tool_call_id: cid,
+          name: respName,
+          content: typeof resultVal === "string" ? resultVal : JSON.stringify(resultVal),
+        });
+      } else if (typeof part.text === "string" && !part.thought) {
+        pendingText.push(part.text);
+      }
+      // Signature may ride on the part following a functionCall.
+      if (!call && part.thoughtSignature && lastCall && !lastCall.thought_signature) {
+        lastCall.thought_signature = String(part.thoughtSignature);
+      }
     }
-    if (textParts.length) messages.push({ role, content: textParts.join("\n") });
+    flushAssistant();
   }
   const options = {};
   if (body.generationConfig && typeof body.generationConfig === "object") options.generationConfig = body.generationConfig;
@@ -1468,7 +1737,7 @@ async function callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl) {
 
 async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
   const modelPath = cleanModelId(modelRow.provider_model_id);
-  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload));
+  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload, modelRow.provider_model_id));
   const data = await parseJsonResponse(resp);
   const candidate = Array.isArray(data.candidates) && data.candidates[0] ? data.candidates[0] : {};
   const parts = candidate.content && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
@@ -1476,7 +1745,7 @@ async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
   const toolCalls = [];
   for (const part of parts) {
     if (!part || typeof part !== "object") continue;
-    if (typeof part.text === "string") textParts.push(part.text);
+    if (typeof part.text === "string" && !part.thought) textParts.push(part.text);
     const call = part.functionCall;
     if (call && typeof call === "object") {
       const normalized = {
@@ -1550,7 +1819,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
     body = buildMergedStreamBody(rawClientBody, modelRow.provider_model_id);
   } else if (spec.adapter === "gemini") {
     url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
-    body = geminiChatBody(payload);
+    body = geminiChatBody(payload, modelRow.provider_model_id);
   } else if (spec.adapter === "anthropic") {
     url = `${baseUrl}/messages`;
     body = anthropicChatBody(payload, modelRow.provider_model_id);
@@ -1726,9 +1995,17 @@ function openAIChunkFrame(model, chunkId, created, delta, finishReason = null, u
 async function* streamToOpenAISSE(streamHandle, requestedModel) {
   const chunkId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
   const created = Math.floor(Date.now() / 1000);
-  for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
-    const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
-    yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
+  try {
+    for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+      const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+      yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
+    }
+  } catch (err) {
+    // Mid-stream upstream failure: surface an explicit error frame instead of
+    // silently truncating (which clients report as "ended without
+    // finish_reason"). Never fabricate a successful finish.
+    console.error("chat stream error", err?.message || err);
+    yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
   }
   yield "data: [DONE]\n\n";
 }
@@ -1787,6 +2064,7 @@ async function* streamToAnthropicSSE(streamHandle, requestedModel) {
       }
     };
 
+    try {
     for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
       if (chunk.usage) {
         const u = mapUsageOpenAI(chunk.usage);
@@ -1831,6 +2109,14 @@ async function* streamToAnthropicSSE(streamHandle, requestedModel) {
         }
       }
     }
+    } catch (err) {
+      console.error("anthropic stream error", err?.message || err);
+      yield anthropicSseEvent("error", {
+        type: "error",
+        error: { type: "api_error", message: String(err?.message || "Upstream stream failed.") },
+      });
+      return;
+    }
 
     yield* closeActive();
     for (const info of Object.values(toolBlocks).sort((a, b) => a.index - b.index)) {
@@ -1853,37 +2139,80 @@ async function* streamToResponsesSSE(streamHandle, requestedModel) {
   const textParts = [];
   const toolCalls = [];
   let usage = null;
+  // Reasoning (thought summaries) streams as proper Responses reasoning
+  // events so clients like Codex show activity during long thinking instead
+  // of a frozen spinner. The reasoning item occupies output_index 0; the
+  // message item (if any) follows at index 1.
+  let reasoningId = null;
+  let reasoningText = "";
+  let reasoningDone = false;
+  async function* closeReasoning() {
+    if (!reasoningId || reasoningDone) return;
+    reasoningDone = true;
+    yield `event: response.reasoning_summary_text.done\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, text: reasoningText })}\n\n`;
+    yield `event: response.reasoning_summary_part.done\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: reasoningText } })}\n\n`;
+    yield `event: response.output_item.done\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] } })}\n\n`;
+  }
+  try {
   for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
     if (chunk.usage) usage = chunk.usage;
     const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
     const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+    if (delta.reasoning_content) {
+      if (!reasoningId) {
+        reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } })}\n\n`;
+        yield `event: response.reasoning_summary_part.added\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } })}\n\n`;
+      }
+      reasoningText += delta.reasoning_content;
+      yield `event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, delta: delta.reasoning_content })}\n\n`;
+    }
     if (delta.content) {
+      yield* closeReasoning();
       textParts.push(delta.content);
-      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: 0, content_index: 0 })}\n\n`;
+      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: reasoningId ? 1 : 0, content_index: 0 })}\n\n`;
     }
     for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+      yield* closeReasoning();
       toolCalls.push(call);
     }
   }
+  } catch (err) {
+    console.error("responses stream error", err?.message || err);
+    yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
+    yield "data: [DONE]\n\n";
+    return;
+  }
+  yield* closeReasoning();
   const assembled = {
     text: textParts.join(""),
     tool_calls: toolCalls.map((c, i) => {
       const fn = c.function && typeof c.function === "object" ? c.function : {};
-      return { id: c.id || `call_${i}`, function: { name: fn.name || "", arguments: fn.arguments || "{}" } };
+      return {
+        id: c.id || `call_${i}`,
+        function: { name: fn.name || "", arguments: fn.arguments || "{}" },
+        ...(c.thought_signature ? { thought_signature: String(c.thought_signature) } : {}),
+      };
     }),
     usage: usage || {},
     model_id: requestedModel,
   };
-  yield `event: response.completed\ndata: ${JSON.stringify(responsesFromInternal(assembled, requestedModel))}\n\n`;
+  const finalResponse = responsesFromInternal(assembled, requestedModel);
+  if (reasoningText) {
+    finalResponse.output.unshift({ id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] });
+  }
+  yield `event: response.completed\ndata: ${JSON.stringify(finalResponse)}\n\n`;
   yield "data: [DONE]\n\n";
 }
 
 async function* streamToGeminiSSE(streamHandle, requestedModel) {
   let sawTool = false;
+  try {
   for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
     const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
     const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
     const parts = [];
+    if (delta.reasoning_content) parts.push({ text: delta.reasoning_content, thought: true });
     if (delta.content) parts.push({ text: delta.content });
     for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
       sawTool = true;
@@ -1901,22 +2230,42 @@ async function* streamToGeminiSSE(streamHandle, requestedModel) {
     if (chunk.usage) payload.usageMetadata = chunk.usage;
     yield `data: ${JSON.stringify(payload)}\n\n`;
   }
+  } catch (err) {
+    console.error("gemini stream error", err?.message || err);
+    yield `data: ${JSON.stringify({ error: { code: 500, message: String(err?.message || "Upstream stream failed."), status: "INTERNAL" } })}\n\n`;
+  }
 }
 
 function generatorToResponse(gen, headers = {}) {
   const encoder = new TextEncoder();
+  let pending = null;
   const stream = new ReadableStream({
     async pull(controller) {
       try {
-        const { done, value } = await gen.next();
-        if (done) controller.close();
-        else controller.enqueue(encoder.encode(value));
+        if (!pending) pending = gen.next();
+        const TIMEOUT = Symbol("keepalive-timeout");
+        const raced = await Promise.race([
+          pending,
+          new Promise((resolve) => setTimeout(() => resolve(TIMEOUT), 10000)),
+        ]);
+        if (raced === TIMEOUT) {
+          // SSE comment keepalive: ignored by all client parsers, but keeps
+          // proxies/clients from treating a long thinking pause as a dead
+          // connection. The pending next() continues on the following pull.
+          controller.enqueue(encoder.encode(": keepalive\n\n"));
+          return;
+        }
+        pending = null;
+        if (raced.done) controller.close();
+        else controller.enqueue(encoder.encode(raced.value));
       } catch (err) {
+        pending = null;
         console.error("stream translation error", err?.message || err);
         try { controller.close(); } catch { /* noop */ }
       }
     },
     async cancel() {
+      pending = null;
       try { await gen.return?.(); } catch { /* noop */ }
     },
   });
@@ -1928,6 +2277,7 @@ function generatorToResponse(gen, headers = {}) {
 
 // ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
 async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false }) {
+  const executeStartedAt = Date.now();
   let quotaBlocked = false;
   let lastError = null;
   const pinnedCredentialId = String(profile?.credential_id || "");
@@ -1939,35 +2289,36 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     if (!spec) continue;
     const baseUrl = await effectiveBaseUrl(env, spec, profile);
     if (!baseUrl) continue;
+    // Fetch credentials + quota usage ONCE per model per request. Rotation
+    // rounds then pick/mutate locally with zero extra REST round trips,
+    // keeping worst-case subrequest usage far below Cloudflare's cap.
+    const [credRows, quotaMap] = await Promise.all([
+      listCredentials(env, model.provider_key).catch(() => []),
+      quotaRowsForModel(env, model.id).catch(() => new Map()),
+    ]);
+    const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
     const tried = new Set();
     const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
 
     for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
       let credential = null;
       if (pinnedCredentialId && !tried.has(pinnedCredentialId)) {
-        const pinnedRows = await sbSelect(env, "ai_provider_credentials", {
-          select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at",
-          filters: { id: `eq.${encodeURIComponent(pinnedCredentialId)}` },
-          limit: 1,
-        }).catch(() => []);
-        const pinned = pinnedRows[0];
+        const pinned = pinnedRow;
         if (pinned && normalizeProviderKey(pinned.provider_key) === normalizeProviderKey(model.provider_key) && credentialAvailable(pinned)) {
           credential = pinned;
-          sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
-            last_used_at: new Date().toISOString(),
-            request_count: (credential.request_count || 0) + 1,
-          });
+          noteCredentialUsed(env, credential);
         } else {
           tried.add(pinnedCredentialId);
         }
       }
       if (!credential) {
-        credential = await selectCredential(env, model.provider_key, rotation, tried, model);
+        credential = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap);
         if (!credential) break;
+        noteCredentialUsed(env, credential);
       }
       tried.add(credential.id);
 
-      const reserved = await reserveQuota(env, credential, model);
+      const reserved = await reserveQuota(env, credential, model, quotaMap);
       if (!reserved) { quotaBlocked = true; continue; }
 
       let apiKey;
@@ -1987,6 +2338,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       let verified = false;
       const attemptsHere = 2 + (modelHasHints ? 1 : 0);
       for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
+        if (overSubrequestBudget(44)) break;
         try {
           result = await invoke(spec, apiKey, model, baseUrl, credential);
           break;
@@ -2011,7 +2363,14 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       }
       if (nextModel) break;
       if (result == null) continue;
-      await markSuccess(env, credential);
+      markSuccess(env, credential);
+      logTiming({
+        model: model.provider_model_id,
+        provider: model.provider_key,
+        execute_ms: Date.now() - executeStartedAt,
+        total_ms: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+        preflight_ms: requestStartedAt() ? executeStartedAt - requestStartedAt() : null,
+      });
       return { result, model, credential };
     }
   }
@@ -2055,14 +2414,119 @@ function chatCompletionResponse(requestedModel, response, servedModel) {
 function modelsListPayload(records) {
   return {
     object: "list",
-    data: records.map((row) => ({
-      id: row.provider_model_id,
-      object: "model",
-      created: row.discovered_at ? Math.floor(new Date(row.discovered_at).getTime() / 1000) : 0,
-      owned_by: row.provider_key,
-      display_name: row.display_name || row.provider_model_id,
-    })),
+    data: records.map((row) => {
+      const entry = {
+        id: row.provider_model_id,
+        object: "model",
+        created: row.discovered_at ? Math.floor(new Date(row.discovered_at).getTime() / 1000) : 0,
+        owned_by: row.provider_key,
+        display_name: row.display_name || row.provider_model_id,
+      };
+      if (row.context_window != null) entry.context_length = row.context_window;
+      if (row.max_output_tokens != null) entry.max_output_tokens = row.max_output_tokens;
+      return entry;
+    }),
   };
+}
+
+function handleCapabilities() {
+  return jsonResponse({
+    gateway: "agentmesh",
+    version: 1,
+    protocols: {
+      openai_chat: { endpoint: "/v1/chat/completions", streaming: true, tools: true, finish_reasons: ["stop", "length", "tool_calls", "content_filter"] },
+      openai_responses: { endpoint: "/v1/responses", streaming: true, tools: true, reasoning_items: true, previous_response_id: "client-managed-history" },
+      anthropic_messages: { endpoint: "/v1/messages", streaming: true, tools: true, thinking_signatures: true },
+      gemini_native: { endpoints: ["/v1/models/{model}:generateContent", "/v1/models/{model}:streamGenerateContent", "/v1beta/models/{model}:generateContent", "/v1beta/models/{model}:streamGenerateContent"], streaming: true, tools: true, thought_signatures: "preserved" },
+    },
+    endpoints: {
+      models: "/v1/models",
+      gemini_models: "/v1beta/models",
+      capabilities: "/v1/capabilities",
+      health: "/healthz",
+      gateway_health: "/v1/gateway/health",
+      diagnostics: "/v1/gateway/diagnostics",
+      bridge: "/v1/bridge/{provider}",
+      profile_base: "/p/{project_id}/{profile_slug}/v1",
+    },
+    auth: { bearer: true, api_key_header: true, profile_tokens: true },
+  });
+}
+
+function geminiErrorResponse(err) {
+  const status = err instanceof HttpError ? err.status : 500;
+  const grpc = { 400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED" }[status] || (status >= 500 ? "INTERNAL" : "UNKNOWN");
+  return jsonResponse({ error: { code: status, message: String(err?.message || "Internal error"), status: grpc } }, status);
+}
+
+async function handleGeminiModelsList(env, principal, profileRoute) {
+  try {
+    let records;
+    if (profileRoute) {
+      const ctx = await resolveGatewayContext(env, principal, "", profileRoute);
+      records = ctx.candidates;
+    } else if (principal.profile_id) {
+      records = [(await profileTokenModel(env, principal)).model];
+    } else {
+      records = (await listAllModels(env)).filter((m) => m.enabled);
+    }
+    return jsonResponse({
+      models: records.map((m) => ({
+        name: `models/${cleanModelId(m.provider_model_id)}`,
+        baseModelId: cleanModelId(m.provider_model_id),
+        displayName: m.display_name || m.provider_model_id,
+        ...(m.context_window != null ? { inputTokenLimit: m.context_window } : {}),
+        ...(m.max_output_tokens != null ? { outputTokenLimit: m.max_output_tokens } : {}),
+        supportedGenerationMethods: ["generateContent", "streamGenerateContent"],
+      })),
+      nextPageToken: null,
+    });
+  } catch (err) {
+    return geminiErrorResponse(err);
+  }
+}
+
+async function handleDiagnostics(request, env, principal, profileRoute) {
+  const body = (await readJsonBody(request)) || {};
+  const started = Date.now();
+  const checks = [{ name: "authentication", status: "pass", detail: `principal kind=${principal.kind}, scopes=${(principal.scopes || []).join(",")}` }];
+  let model = null;
+  try {
+    const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    model = ctx.candidates?.[0] || null;
+    checks.push({ name: "model_resolution", status: model ? "pass" : "fail", detail: model ? model.provider_model_id : "no candidate model" });
+    if (model) {
+      const spec = await resolveProvider(env, model.provider_key);
+      checks.push({ name: "provider_adapter", status: spec ? "pass" : "fail", detail: spec ? `${spec.key} (${spec.adapter})` : "provider not configured" });
+      const baseUrl = spec ? await effectiveBaseUrl(env, spec, ctx.profile) : "";
+      checks.push({ name: "provider_base_url", status: baseUrl ? "pass" : "fail", detail: baseUrl ? "configured" : "missing" });
+      const creds = await listCredentials(env, model.provider_key).catch(() => []);
+      const available = creds.filter((c) => credentialAvailable(c)).length;
+      checks.push({ name: "credentials_available", status: available ? "pass" : "warn", detail: `${available}/${creds.length} available` });
+      if (body.live && spec) {
+        const liveStarted = Date.now();
+        try {
+          const payload = { messages: [{ role: "user", content: "Reply with exactly OK." }], prompt: "", options: { max_tokens: 16 }, stream: false, tools: [] };
+          const invoke = async (s, k, m, b) => callProviderChat(s, k, m, payload, b);
+          const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+          checks.push({ name: "live_completion", status: "pass", detail: `finish=${result.tool_calls?.length ? "tool_calls" : "stop"} latency_ms=${Date.now() - liveStarted}` });
+        } catch (liveErr) {
+          checks.push({ name: "live_completion", status: "fail", detail: String(liveErr?.message || liveErr).slice(0, 300) });
+        }
+      } else {
+        checks.push({ name: "live_completion", status: "warn", detail: "skipped (send {\"live\": true} to probe the provider)" });
+      }
+    }
+  } catch (err) {
+    checks.push({ name: "model_resolution", status: "fail", detail: String(err?.message || err).slice(0, 300) });
+  }
+  const ok = checks.every((c) => c.status !== "fail");
+  return jsonResponse({
+    status: ok ? "ok" : "degraded",
+    model: model?.provider_model_id || null,
+    checks,
+    latency_ms: Date.now() - started,
+  }, ok ? 200 : 503);
 }
 
 const modelsResponseCache = new Map();
@@ -2630,6 +3094,9 @@ async function handleRequest(request, env) {
     } else if (tail === "v1") {
       profileRoute = [projectId, slug];
       rest = "/v1";
+    } else if (tail.startsWith("v1beta/")) {
+      profileRoute = [projectId, slug];
+      rest = `/${tail}`;
     } else if (tail.startsWith("models/")) {
       profileRoute = [projectId, slug];
       rest = `/v1/${tail}`;
@@ -2645,7 +3112,7 @@ async function handleRequest(request, env) {
     return handleBridge(request, env, principal, effectivePath, url.search);
   }
 
-  const geminiMatch = effectivePath.match(/^(?:\/v1)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/);
+  const geminiMatch = effectivePath.match(/^(?:\/v1beta|\/v1)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/);
   if (geminiMatch && method === "POST") {
     const modelId = decodeURIComponent(geminiMatch[1]);
     return handleGeminiNative(request, env, principal, modelId, geminiMatch[2], profileRoute);
@@ -2656,6 +3123,14 @@ async function handleRequest(request, env) {
     return handleModels(env, principal);
   }
   if (effectivePath === "/v1/gateway/health" && method === "GET") return handleGatewayHealth(env);
+  if (effectivePath === "/v1/gateway/diagnostics" && method === "POST") return handleDiagnostics(request, env, principal, profileRoute);
+  if (effectivePath === "/v1/capabilities" && method === "GET") return handleCapabilities();
+  if ((effectivePath === "/v1beta/models" || effectivePath === "/v1/models" || effectivePath === "/models") && method === "GET" && !profileRoute && effectivePath !== "/v1/models") {
+    return handleGeminiModelsList(env, principal, profileRoute);
+  }
+  if (effectivePath.startsWith("/v1beta/models") && method === "GET" && profileRoute) {
+    return handleGeminiModelsList(env, principal, profileRoute);
+  }
   if (effectivePath === "/v1/chat/completions" && method === "POST") return handleOpenAIChat(request, env, principal, profileRoute);
   if (effectivePath === "/v1/messages" && method === "POST") return handleAnthropicMessages(request, env, principal, profileRoute);
   if (effectivePath === "/v1/messages/count_tokens" && method === "POST") return handleAnthropicCountTokens(request, env, principal, profileRoute);
@@ -2668,9 +3143,15 @@ async function handleRequest(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return await handleRequest(request, env);
+      const response = await requestContext.run({ ctx, startedAt: Date.now(), subrequests: 0 }, () => handleRequest(request, env));
+      if (!response.headers.has("x-request-id")) {
+        const headers = new Headers(response.headers);
+        headers.set("x-request-id", crypto.randomUUID());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      }
+      return response;
     } catch (err) {
       console.error("gateway worker error", err?.message || err);
       return jsonResponse({

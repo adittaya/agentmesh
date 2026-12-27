@@ -167,19 +167,18 @@ def anthropic_response(requested_model: str, response: ProviderResponse) -> dict
     content: list[dict[str, Any]] = []
     if response.text:
         content.append({"type": "text", "text": response.text})
-    signature = next(
-        (
-            str(call["thought_signature"])
-            for call in response.tool_calls or []
-            if isinstance(call, dict) and call.get("thought_signature")
-        ),
-        "",
-    )
-    if signature:
-        # Claude Code replays thinking signatures on the next turn, which lets
-        # AgentMesh forward Gemini's required thoughtSignature for tool calls.
-        content.append({"type": "thinking", "thinking": "", "signature": signature})
     for call in response.tool_calls or []:
+        if not isinstance(call, dict):
+            continue
+        # One thinking block per signed call, immediately before its tool_use:
+        # parallel calls each carry their own Gemini thought signature, and
+        # anthropic_payload reattaches them in order on replay.
+        if call.get("thought_signature"):
+            content.append({
+                "type": "thinking",
+                "thinking": "",
+                "signature": str(call["thought_signature"]),
+            })
         fn = call.get("function") if isinstance(call.get("function"), dict) else call
         raw_args = fn.get("arguments")
         if raw_args is None:

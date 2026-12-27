@@ -1219,6 +1219,7 @@ export default {
     const GATEWAY_WORKER_URL = env.GATEWAY_WORKER_URL;
     const isAiApiRoute =
       path.startsWith('/v1/') ||
+      path.startsWith('/v1beta/') ||
       path.startsWith('/p/') ||
       path.startsWith('/models/') ||
       path === '/healthz' ||

@@ -652,7 +652,14 @@ def _anthropic_thinking_level(options: dict[str, Any]) -> str | None:
     return None
 
 
-def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
+def _is_gemini_thinking_model(model_id: Any) -> bool:
+    text = str(model_id or "")
+    if text.startswith("models/"):
+        text = text[len("models/"):]
+    return bool(re.search(r"helium|neon|hydrogen|carbon|gemini-[3-9]|gemini-2\.5", text, re.I))
+
+
+def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[str, Any]:
     """Translate request options into native ``generationConfig`` fields.
 
     Known aliases are normalized (``thinking_level``, ``reasoning_effort``,
@@ -705,6 +712,13 @@ def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
     native_thinking = options.get("thinkingConfig")
     if isinstance(native_thinking, dict):
         thinking.update(native_thinking)
+    # Default thought summaries ON for thinking models: Gemini otherwise
+    # spends minutes silently reasoning at the default HIGH thinking level
+    # while clients show a frozen spinner. Summaries stream as
+    # reasoning_content without changing the level itself. Explicit client
+    # settings above still win.
+    if thinking.get("includeThoughts") is None and _is_gemini_thinking_model(model):
+        thinking["includeThoughts"] = True
     if thinking:
         config["thinkingConfig"] = thinking
 
@@ -922,7 +936,7 @@ def _gemini_contents(
     return contents
 
 
-def _gemini_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
+def _gemini_chat_body(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
     """Build the native Gemini generateContent request body."""
 
     maps = _gemini_tool_name_maps(payload.get("tools"))
@@ -931,7 +945,7 @@ def _gemini_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
     payload["_gemini_tool_name_map"] = maps[1]
     body: dict[str, Any] = {"contents": _gemini_contents(payload, maps)}
     options = payload.get("options") or {}
-    generation_config = _gemini_generation_config(options)
+    generation_config = _gemini_generation_config(options, model)
     if generation_config:
         body["generationConfig"] = generation_config
     system_instruction = options.get("systemInstruction") or payload.get("system")
@@ -988,7 +1002,7 @@ async def _call_gemini(
         endpoint = "streamGenerateContent?alt=sse" if payload.get("stream") else "generateContent"
         data = await _request_json(
             spec, api_key, f"{base}/models/{model_path}:{endpoint}",
-            _gemini_chat_body(payload), timeout
+            _gemini_chat_body(payload, model), timeout
         )
         candidates = data.get("candidates")
         candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
@@ -999,7 +1013,7 @@ async def _call_gemini(
         for part in parts if isinstance(parts, list) else []:
             if not isinstance(part, dict):
                 continue
-            if isinstance(part.get("text"), str):
+            if isinstance(part.get("text"), str) and not part.get("thought"):
                 text_parts.append(part["text"])
             call = part.get("functionCall")
             if isinstance(call, dict):
@@ -1310,7 +1324,7 @@ def _native_stream_body(
     if spec.adapter == "gemini":
         return (
             f"{base}/models/{_model_id(model)}:streamGenerateContent?alt=sse",
-            _gemini_chat_body(payload),
+            _gemini_chat_body(payload, model),
             payload.get("_gemini_tool_name_map"),
         )
     if spec.adapter == "anthropic":
@@ -1695,5 +1709,14 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
                 yield frame
         else:
             raise ProviderCallError(f"Unsupported adapter: {stream.spec.adapter}", code="capability_unsupported")
+    except ProviderCallError as exc:
+        # Mid-stream upstream failure: explicit error frame instead of a
+        # silently truncated stream (clients report that as "ended without
+        # finish_reason"). Never fabricate a successful finish.
+        yield _sse_frame({"error": {"message": exc.message, "type": "server_error", "code": exc.code or "stream_error"}})
+        yield _DONE_FRAME
+    except Exception as exc:  # noqa: BLE001 - surfaced to the client below
+        yield _sse_frame({"error": {"message": str(exc), "type": "server_error", "code": "stream_error"}})
+        yield _DONE_FRAME
     finally:
         await stream.aclose()

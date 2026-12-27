@@ -1,0 +1,340 @@
+"""Coding-agent compatibility regressions (Codex / OpenCode / Claude Code).
+
+Covers the failure modes that break agentic CLIs against the universal
+gateway: Gemini thought-signature loss across multi-turn tool use,
+Responses API schema/streaming fidelity, Anthropic parallel-call
+signatures, chat-stream termination on upstream failure, and the
+capabilities/diagnostics/v1beta discovery surface.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.ai import catalog
+from app.ai.adapters import ProviderCallError, iter_chat_sse
+from app.database import AsyncSessionLocal
+
+_RealClient = httpx.AsyncClient
+
+
+def _csrf(client: TestClient, path: str) -> str:
+    page = client.get(path)
+    assert page.status_code == 200, page.text
+    match = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert match
+    return match.group(1)
+
+
+def _signin(client: TestClient) -> None:
+    client.cookies.clear()
+    response = client.post(
+        "/signup",
+        data={
+            "csrf_token": _csrf(client, "/signup"),
+            "email": "compat-owner@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+
+
+async def _add_key(provider: str, secret: str) -> str:
+    async with AsyncSessionLocal() as db:
+        row = await catalog.add_credential(db, provider, "Key", secret, 100)
+        return row.id
+
+
+async def _add_model(provider: str, model_id: str) -> str:
+    async with AsyncSessionLocal() as db:
+        row = await catalog.add_manual_model(
+            db, provider, model_id, model_id, ["text.chat"], context_window=8192
+        )
+        return row.id
+
+
+def _mock_provider(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    calls: list[httpx.Request] = []
+
+    async def _wrapped(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        result = handler(request)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    monkeypatch.setattr(
+        "app.ai.adapters.httpx.AsyncClient",
+        lambda **kwargs: _RealClient(transport=httpx.MockTransport(_wrapped), **kwargs),
+    )
+    return calls
+
+
+def _gemini_json(parts: list[dict[str, Any]], finish: str = "STOP") -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "candidates": [{"content": {"parts": parts}, "finishReason": finish}],
+            "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+        },
+    )
+
+
+def _setup_gemini(client: TestClient, model_id: str = "gw-compat") -> None:
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", model_id))
+
+
+WEATHER_TOOL_RESPONSES = [{
+    "type": "function",
+    "name": "get_weather",
+    "description": "Get weather",
+    "parameters": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+}]
+
+
+def test_responses_multiturn_preserves_gemini_thought_signature(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex-style replay: signature rides reasoning.encrypted_content and
+    lands back on the Gemini functionCall part next turn."""
+    _setup_gemini(client)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent = json.loads(req.content)
+        has_response = any(
+            "functionResponse" in part
+            for content in sent.get("contents", [])
+            for part in content.get("parts", [])
+        )
+        if has_response:
+            return _gemini_json([{"text": "It is sunny in Paris."}])
+        return _gemini_json(
+            [{
+                "functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+                "thoughtSignature": "sig-resp-1",
+            }],
+            finish="STOP",
+        )
+
+    calls = _mock_provider(monkeypatch, handler)
+
+    r1 = client.post("/v1/responses", json={
+        "model": "gw-compat",
+        "input": "What is the weather in Paris? Use get_weather.",
+        "tools": WEATHER_TOOL_RESPONSES,
+    })
+    assert r1.status_code == 200, r1.text
+    output1 = r1.json()["output"]
+    reasoning = [i for i in output1 if i.get("type") == "reasoning"]
+    fn_calls = [i for i in output1 if i.get("type") == "function_call"]
+    assert reasoning and reasoning[0].get("encrypted_content") == "sig-resp-1"
+    assert fn_calls and fn_calls[0]["name"] == "get_weather"
+    assert fn_calls[0]["call_id"]
+
+    r2 = client.post("/v1/responses", json={
+        "model": "gw-compat",
+        "input": [
+            {"role": "user", "content": "What is the weather in Paris? Use get_weather."},
+            *output1,
+            {
+                "type": "function_call_output",
+                "call_id": fn_calls[0]["call_id"],
+                "output": "Sunny, 24C",
+            },
+        ],
+        "tools": WEATHER_TOOL_RESPONSES,
+    })
+    assert r2.status_code == 200, r2.text
+    sent2 = json.loads(calls[-1].content)
+    all_parts = [p for c in sent2["contents"] for p in c.get("parts", [])]
+    fc_parts = [p for p in all_parts if "functionCall" in p]
+    fr_parts = [p for p in all_parts if "functionResponse" in p]
+    assert fc_parts and fc_parts[0].get("thoughtSignature") == "sig-resp-1", sent2
+    assert fr_parts, sent2
+    texts = [
+        c["text"]
+        for item in r2.json()["output"]
+        for c in item.get("content", [])
+        if isinstance(c, dict) and c.get("text")
+    ]
+    assert "sunny" in "".join(texts).lower()
+
+
+def test_anthropic_parallel_calls_keep_per_call_signatures(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Parallel Gemini calls: each tool_use is preceded by its own thinking
+    block carrying that call's distinct thought signature."""
+    _setup_gemini(client)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return _gemini_json([
+            {
+                "functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+                "thoughtSignature": "sig-paris",
+            },
+            {
+                "functionCall": {"name": "get_weather", "args": {"city": "London"}},
+                "thoughtSignature": "sig-london",
+            },
+        ])
+
+    _mock_provider(monkeypatch, handler)
+    resp = client.post("/v1/messages", json={
+        "model": "gw-compat",
+        "max_tokens": 256,
+        "messages": [{
+            "role": "user",
+            "content": "Call get_weather twice in parallel: Paris and London.",
+        }],
+        "tools": [{
+            "name": "get_weather",
+            "description": "Get weather",
+            "input_schema": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        }],
+    })
+    assert resp.status_code == 200, resp.text
+    content = resp.json()["content"]
+    kinds = [(b.get("type"), b.get("signature") or (b.get("input") or {}).get("city")) for b in content]
+    assert kinds == [
+        ("thinking", "sig-paris"),
+        ("tool_use", "Paris"),
+        ("thinking", "sig-london"),
+        ("tool_use", "London"),
+    ], content
+
+
+def test_responses_streaming_emits_reasoning_and_completed_signature(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Responses SSE: reasoning deltas stream live and the completed event
+    carries the thought signature as reasoning.encrypted_content."""
+    _setup_gemini(client)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        frames = [
+            {"candidates": [{"content": {"parts": [{"text": "Checking weather.", "thought": True}]}}]},
+            {"candidates": [{
+                "content": {"parts": [{
+                    "functionCall": {"name": "get_weather", "args": {"city": "Paris"}},
+                    "thoughtSignature": "sig-stream-1",
+                }]},
+                "finishReason": "STOP",
+            }], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2}},
+        ]
+        body = "".join(f"data: {json.dumps(f)}\n\n" for f in frames)
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    _mock_provider(monkeypatch, handler)
+    resp = client.post("/v1/responses", json={
+        "model": "gw-compat",
+        "input": "Weather in Paris? Use get_weather.",
+        "tools": WEATHER_TOOL_RESPONSES,
+        "stream": True,
+    })
+    assert resp.status_code == 200, resp.text
+    assert "response.reasoning_summary_text.delta" in resp.text
+    assert "response.completed" in resp.text
+    completed = None
+    current_event = ""
+    for line in resp.text.splitlines():
+        if line.startswith("event: "):
+            current_event = line[len("event: "):].strip()
+        elif line.startswith("data: {") and current_event == "response.completed":
+            completed = json.loads(line[5:])
+    assert completed is not None
+    reasoning = [i for i in completed["output"] if i.get("type") == "reasoning"]
+    assert any(i.get("encrypted_content") == "sig-stream-1" for i in reasoning), completed
+    fn_calls = [i for i in completed["output"] if i.get("type") == "function_call"]
+    assert fn_calls and fn_calls[0]["name"] == "get_weather"
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_upstream_failure_emits_error_frame_not_silent_cut() -> None:
+    """A mid-stream upstream failure surfaces an explicit error frame plus
+    [DONE] instead of ending without finish_reason."""
+
+    class _StubResponse:
+        async def aiter_lines(self):  # type: ignore[no-untyped-def]
+            yield 'data: {"candidates": [{"content": {"parts": [{"text": "partial"}]}}]}'
+            raise ProviderCallError(
+                "upstream exploded", code="provider_unavailable", status_code=503
+            )
+
+    class _StubStream:
+        raw = False
+        spec = SimpleNamespace(adapter="gemini")
+        requested_model = "gw-compat"
+        response = _StubResponse()
+
+        async def aclose(self) -> None:
+            return None
+
+    frames = [frame async for frame in iter_chat_sse(_StubStream())]  # type: ignore[arg-type]
+    joined = b"".join(frames)
+    assert b'"error"' in joined
+    assert b"upstream exploded" in joined
+    assert joined.rstrip().endswith(b"data: [DONE]")
+
+
+def test_capabilities_and_diagnostics_endpoints(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_gemini(client)
+
+    cap = client.get("/v1/capabilities")
+    assert cap.status_code == 200, cap.text
+    protocols = cap.json()["protocols"]
+    assert set(protocols) == {"openai_chat", "openai_responses", "anthropic_messages", "gemini_native"}
+
+    diag = client.post("/v1/gateway/diagnostics", json={"model": "gw-compat"})
+    assert diag.status_code == 200, diag.text
+    body = diag.json()
+    assert body["status"] == "ok"
+    assert body["model"] == "gw-compat"
+    names = {c["name"]: c["status"] for c in body["checks"]}
+    assert names["authentication"] == "pass"
+    assert names["model_resolution"] == "pass"
+    assert names["provider_adapter"] == "pass"
+    assert names["credentials_available"] == "pass"
+
+
+def test_v1beta_models_list_and_generate_content(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_gemini(client)
+    _mock_provider(
+        monkeypatch,
+        lambda req: _gemini_json([{"text": "ok"}]),
+    )
+
+    listing = client.get("/v1beta/models")
+    assert listing.status_code == 200, listing.text
+    names = [m["name"] for m in listing.json()["models"]]
+    assert "models/gw-compat" in names
+
+    gen = client.post("/v1beta/models/gw-compat:generateContent", json={
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+    })
+    assert gen.status_code == 200, gen.text
+    assert gen.json()["candidates"][0]["content"]["parts"][0]["text"] == "ok"
