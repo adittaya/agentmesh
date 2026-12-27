@@ -50,7 +50,7 @@
 <section class="card" aria-labelledby="ai-overview-title">
   <div class="card-head"><div><h2 id="ai-overview-title">Operational overview</h2><p class="hint">Live counts read from this project's database — nothing simulated.</p></div><span class="tier-label">Live</span></div>
   <div class="card-body">
-    <div class="metric-grid">
+    <div class="metric-grid metric-grid--ai">
       <div class="metric-card"><span class="metric-label">Providers</span><strong class="metric-value">{{ providers|length }}</strong><span class="hint">{{ discovered_count }} models scanned</span></div>
       <div class="metric-card"><span class="metric-label">Accounts / keys</span><strong class="metric-value">{{ credentials|length }}</strong><span class="hint">{{ key_health.active }} active</span></div>
       <div class="metric-card"><span class="metric-label">Models</span><strong class="metric-value">{{ models|length }}</strong><span class="hint">{{ enabled_models }} enabled</span></div>
@@ -62,10 +62,8 @@
     </div>
     <div class="action-row mt-3">
       <a class="btn btn-primary" href="/ai/profiles/new">{{ icon('plus') }} Create profile</a>
-      <a class="btn" href="/ai/providers">{{ icon('plus') }} Add provider</a>
-      <a class="btn" href="/ai/providers">{{ icon('key') }} Add account</a>
-      <a class="btn" href="/ai/providers">{{ icon('refresh') }} Scan models</a>
-      <a class="btn" href="/ai/gateway">{{ icon('link') }} View gateway</a>
+      <a class="btn" href="/ai/providers">{{ icon('key') }} Providers &amp; keys</a>
+      <a class="btn" href="/ai/gateway">{{ icon('link') }} Gateway URLs</a>
       <a class="btn" href="/ai/diagnostics">{{ icon('activity') }} Diagnostics</a>
     </div>
   </div>

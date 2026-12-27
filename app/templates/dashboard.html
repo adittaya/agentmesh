@@ -62,7 +62,7 @@
 </section>
 {% endif %}
 
-<section class="metric-grid" aria-label="Project summary">
+<section class="metric-grid metric-grid--overview" aria-label="Project summary">
   <a class="metric-card {% if attention_total %}is-attention{% else %}is-ok{% endif %}" href="{{ attention_href if attention_total else '/integrations' }}">
     <span class="metric-top"><span class="metric-icon">{{ icon('alert' if attention_total else 'shield') }}</span><span class="metric-label">Attention</span></span>
     <strong class="metric-value">{{ attention_total }}</strong>
@@ -80,6 +80,12 @@
     <strong class="metric-value">{{ file_count }}</strong>
     <span class="metric-context">{{ storage_bytes|filesizeformat }} stored in this project</span>
     <span class="metric-link">Browse files {{ icon('chevron-right') }}</span>
+  </a>
+  <a class="metric-card" href="/ai">
+    <span class="metric-top"><span class="metric-icon">{{ icon('server') }}</span><span class="metric-label">AI Gateway</span></span>
+    <strong class="metric-value">{{ counts.total|default(0)|int }}</strong>
+    <span class="metric-context">{% if has_agents %}Active configured resources{% else %}Set up providers &amp; models{% endif %}</span>
+    <span class="metric-link">Manage AI {{ icon('chevron-right') }}</span>
   </a>
 </section>
 
@@ -100,10 +106,34 @@
 {% set setup_items = setup_checklist|default([]) %}
 {% set setup_total = setup_items|length %}
 {% set setup_done = setup_items|selectattr('done')|list|length %}
+{% set setup_complete = setup_total > 0 and setup_done == setup_total %}
+{% if setup_complete %}
+<details class="card collapsible-card" aria-labelledby="setup-title">
+  <summary class="card-head card-head--summary">
+    <div><h2 id="setup-title">Day-one setup</h2><p>{{ setup_done }} of {{ setup_total }} complete · your workspace is ready.</p></div>
+    <span class="status-label status-ok">Ready</span>
+  </summary>
+  <div class="card-body">
+    <progress max="{{ setup_total }}" value="{{ setup_done }}" aria-label="Setup progress">{{ setup_done }} of {{ setup_total }} complete</progress>
+    <div class="stack mt-3">
+      {% for item in setup_items %}
+      <a class="check-row" href="{{ item.href }}">
+        <span class="status-dot status-active" aria-hidden="true"></span>
+        <span class="list-main--grow">
+          <strong>{{ item.label }}</strong>
+          <span class="quiet-note">{{ item.hint }}</span>
+        </span>
+        <span class="status-label status-ok">Done</span>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+</details>
+{% else %}
 <section class="card" aria-labelledby="setup-title">
   <div class="card-head">
     <div><h2 id="setup-title">Day-one setup</h2><p>{{ setup_done }} of {{ setup_total }} complete · finish these to hand your agent a working project.</p></div>
-    <span class="status-label {% if setup_total and setup_done == setup_total %}status-ok{% else %}status-warn{% endif %}">{{ 'Ready' if setup_total and setup_done == setup_total else 'In progress' }}</span>
+    <span class="status-label status-warn">In progress</span>
   </div>
   <div class="card-body">
     <progress max="{{ setup_total }}" value="{{ setup_done }}" aria-label="Setup progress">{{ setup_done }} of {{ setup_total }} complete</progress>
@@ -121,6 +151,7 @@
     </div>
   </div>
 </section>
+{% endif %}
 
 <section class="card" aria-labelledby="shortcuts-title">
   <div class="card-head"><div><h2 id="shortcuts-title">Get started quickly</h2><p>Choose what you want to do next.</p></div></div>

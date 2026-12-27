@@ -1566,6 +1566,108 @@
     window.setTimeout(tick, interval);
   });
 
+  // Quick-jump command palette (Ctrl+K / Cmd+K or header search icon).
+  const cmdPalette = document.querySelector("[data-cmd-palette]");
+  if (cmdPalette) {
+    const cmdInput = cmdPalette.querySelector("[data-cmd-input]");
+    const cmdEmpty = cmdPalette.querySelector("[data-cmd-empty]");
+    const cmdItems = Array.from(cmdPalette.querySelectorAll("[data-cmd-item]"));
+    const cmdGroups = Array.from(cmdPalette.querySelectorAll(".cmd-group"));
+    let lastFocus = null;
+    let activeIdx = -1;
+
+    const visibleItems = () => cmdItems.filter((el) => !el.hidden);
+
+    const setActive = (idx) => {
+      const vis = visibleItems();
+      vis.forEach((el) => el.classList.remove("is-active"));
+      if (!vis.length) {
+        activeIdx = -1;
+        return;
+      }
+      activeIdx = ((idx % vis.length) + vis.length) % vis.length;
+      vis[activeIdx].classList.add("is-active");
+      vis[activeIdx].scrollIntoView({ block: "nearest" });
+    };
+
+    const filterCmd = (query) => {
+      const q = (query || "").trim().toLowerCase();
+      let shown = 0;
+      cmdItems.forEach((el) => {
+        const hay = (el.textContent + " " + (el.dataset.keywords || "")).toLowerCase();
+        const match = !q || hay.includes(q);
+        el.hidden = !match;
+        if (match) shown += 1;
+      });
+      cmdGroups.forEach((grp) => {
+        let next = grp.nextElementSibling;
+        let hasVisible = false;
+        while (next && !next.classList.contains("cmd-group") && !next.hasAttribute("data-cmd-empty")) {
+          if (next.matches("[data-cmd-item]") && !next.hidden) hasVisible = true;
+          next = next.nextElementSibling;
+        }
+        grp.hidden = !hasVisible;
+      });
+      if (cmdEmpty) cmdEmpty.hidden = shown > 0;
+      setActive(shown > 0 ? 0 : -1);
+    };
+
+    const openCmd = () => {
+      lastFocus = document.activeElement;
+      cmdPalette.hidden = false;
+      document.body.classList.add("cmd-open");
+      if (cmdInput) {
+        cmdInput.value = "";
+        filterCmd("");
+        cmdInput.focus();
+      }
+    };
+
+    const closeCmd = () => {
+      cmdPalette.hidden = true;
+      document.body.classList.remove("cmd-open");
+      if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
+    };
+
+    document.querySelectorAll("[data-cmd-open]").forEach((btn) => {
+      btn.addEventListener("click", openCmd);
+    });
+    cmdPalette.querySelectorAll("[data-cmd-close]").forEach((btn) => {
+      btn.addEventListener("click", closeCmd);
+    });
+    cmdPalette.addEventListener("click", (event) => {
+      if (event.target === cmdPalette) closeCmd();
+    });
+    if (cmdInput) {
+      cmdInput.addEventListener("input", () => filterCmd(cmdInput.value));
+      cmdInput.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          setActive(activeIdx + 1);
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          setActive(activeIdx - 1);
+        } else if (event.key === "Enter") {
+          const vis = visibleItems();
+          if (activeIdx >= 0 && vis[activeIdx]) {
+            event.preventDefault();
+            vis[activeIdx].click();
+          }
+        }
+      });
+    }
+    document.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (cmdPalette.hidden) openCmd();
+        else closeCmd();
+      } else if (event.key === "Escape" && !cmdPalette.hidden) {
+        event.preventDefault();
+        closeCmd();
+      }
+    });
+  }
+
   // Expose a small API for page-specific enhancement without inline scripts.
   window.AgentMesh = {
     toast: showToast,

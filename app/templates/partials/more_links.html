@@ -29,10 +29,13 @@
   ('/keys', 'Access keys', 'Least-privilege credentials', 'keys', 'key')
 ] %}
 {% set ai_links = [
-  ('/ai', 'AI Infrastructure', 'Providers, keys and universal MCPs', 'ai', 'sparkles'),
-  ('/ai/instances', 'AI MCP Instances', 'Provider and universal routes', 'ai', 'server'),
-  ('/ai/credentials', 'AI Credentials', 'Encrypted provider keys', 'ai', 'key'),
-  ('/ai/catalog', 'Model Catalog', 'Live provider discoveries', 'ai', 'database')
+  ('/ai', 'AI Overview', 'Health, usage and setup flow', 'ai', 'sparkles'),
+  ('/ai/providers', 'Providers & Accounts', 'Encrypted keys and rotation', 'ai', 'key'),
+  ('/ai/catalog', 'Model Catalog', 'Live provider discoveries', 'ai', 'database'),
+  ('/ai/profiles', 'Model Profiles', 'Routing and bearer tokens', 'ai', 'package'),
+  ('/ai/gateway', 'Gateway & Routing', 'Client API base URLs', 'ai', 'link'),
+  ('/ai/analytics', 'Analytics', 'Requests, latency and key health', 'ai', 'activity'),
+  ('/ai/diagnostics', 'Diagnostics', 'Live gateway health checks', 'ai', 'shield')
 ] %}
 {% set settings_links = [
   ('/security', 'Security', 'Revoke and review access', 'security', 'shield'),
