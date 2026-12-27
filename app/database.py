@@ -187,6 +187,21 @@ def _ai_schema_statements(datetime_type: str, dialect: str = "") -> list[str]:
         "ALTER TABLE ai_models ADD COLUMN rpm_limit INTEGER",
         "ALTER TABLE ai_models ADD COLUMN rpd_limit INTEGER",
         "ALTER TABLE ai_credential_model_quotas ADD COLUMN advisory BOOLEAN NOT NULL DEFAULT FALSE",
+        # Intelligent quota management: TPM, concurrency, quota modes/scopes,
+        # adaptive ceilings, header metadata, and credential last_success_at.
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN tpm_limit INTEGER",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN concurrency_limit INTEGER",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN quota_mode VARCHAR(20) NOT NULL DEFAULT 'manual'",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN quota_scope VARCHAR(20) NOT NULL DEFAULT 'key'",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN tpm_usage INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN tpm_reserved INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN active_concurrency INTEGER NOT NULL DEFAULT 0",
+        f"ALTER TABLE ai_credential_model_quotas ADD COLUMN tpm_window_start {datetime_type}",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN adaptive_rpm_limit INTEGER",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN adaptive_tpm_limit INTEGER",
+        "ALTER TABLE ai_credential_model_quotas ADD COLUMN header_limits_json TEXT NOT NULL DEFAULT '{}'",
+        f"ALTER TABLE ai_provider_credentials ADD COLUMN last_success_at {datetime_type}",
+        "CREATE INDEX IF NOT EXISTS ix_ai_quota_scope ON ai_credential_model_quotas (project_id, provider_key, model_id, quota_scope)",
         # The permanent "Default" profile exists before it is configured, so
         # provider_key and model_id must be nullable on existing tables. Fresh
         # databases get the nullable schema from create_all; this relaxes the

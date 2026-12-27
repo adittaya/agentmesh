@@ -795,6 +795,10 @@ async def ai_set_credential_quota(
     model_id: Annotated[str, Form()],
     rpm_limit: Annotated[str, Form()] = "",
     rpd_limit: Annotated[str, Form()] = "",
+    tpm_limit: Annotated[str, Form()] = "",
+    concurrency_limit: Annotated[str, Form()] = "",
+    quota_mode: Annotated[str, Form()] = "manual",
+    quota_scope: Annotated[str, Form()] = "key",
     enabled: Annotated[str, Form()] = "on",
 ):
     _guard(request, csrf_token)
@@ -812,6 +816,10 @@ async def ai_set_credential_quota(
         model_id=model_id,
         rpm_limit=_parse_limit(rpm_limit),
         rpd_limit=_parse_limit(rpd_limit),
+        tpm_limit=_parse_limit(tpm_limit),
+        concurrency_limit=_parse_limit(concurrency_limit),
+        quota_mode=quota_mode if quota_mode in limits.QUOTA_MODES else "manual",
+        quota_scope=quota_scope if quota_scope in limits.QUOTA_SCOPES else "key",
         enabled=enabled in {"on", "true", "1"},
     )
     flash(request, f"Quota saved for {model.display_name or model.provider_model_id}.")

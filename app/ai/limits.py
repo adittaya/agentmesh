@@ -1,4 +1,4 @@
-"""Per-(credential, model) RPM/RPD quota management with atomic reservation.
+"""Per-(credential, model) RPM/RPD/TPM/Concurrency quota management with atomic reservation.
 
 The quota architecture's backend. Limits belong to the **API key + model**
 pair — not the key alone, the profile, or the model catalog. A key is the
@@ -8,29 +8,27 @@ per model, and the same model under a different account has different limits.
 Design rules:
 
 * **Opt-in.** A (credential, model) pair with no row — or a NULL limit — is
-  unlimited on that dimension. The platform never imposes a quota the
-  administrator did not configure.
+  unknown/unconfigured on that dimension (never invented as a hard cap).
+* **Quota modes.** Supports ``manual`` (admin-configured values), ``automatic``
+  (reads trustworthy provider rate-limit headers), and ``adaptive`` (conservatively
+  backs off on 429s and recovers gradually after successes).
+* **Quota scopes.** Supports ``key``, ``project``, ``organization``, ``model``,
+  and ``account`` scopes so operators accurately reflect provider behavior.
 * **Shared per pair.** Usage counters live on the (credential, model) row, so
-  every profile referencing the same key+model shares one budget. Duplicating a
-  profile therefore can never multiply the available provider quota.
+  every profile referencing the same key+model shares one budget.
 * **Atomic.** :func:`reserve_quota` locks the row (Postgres ``FOR UPDATE``),
-  checks both windows, and increments both only when both fit — concurrent
-  requests cannot exceed a configured limit. SQLite serializes writers, so the
-  lock is a no-op there.
-* **Windows.** RPM is a fixed 60-second window anchored at ``rpm_window_start``;
-  RPD is a rolling 24-hour window anchored at ``rpd_window_start``.
-* **Provider limits stay separate.** This module is the *user-configured*
-  ceiling. The provider's own 429/quota handling lives in ``quota.py`` and
-  ``routing.py`` and never overwrites these configured values.
-* **Model-level hints are advisory.** A model can carry provider-reported or
-  operator-entered RPM/RPD values. Advisory usage rows measure
-  each account's consumption against those hints so rotation prefers accounts
-  with remaining budget; they never reject a request locally. The real
-  provider's 429 is always authoritative and drives ``quota.py`` rotation.
+  checks RPM, RPD, TPM (with token reservation), and concurrency before
+  incrementing anything — concurrent requests cannot oversubscribe a configured
+  limit. SQLite serializes writers, so the lock is a no-op there.
+* **Windows.** RPM and TPM use a 60-second window; RPD uses a rolling 24-hour
+  window.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -42,6 +40,114 @@ from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
 
 MINUTE_SECONDS = 60
+QUOTA_MODES = ("manual", "automatic", "adaptive")
+QUOTA_SCOPES = ("key", "project", "organization", "model", "account")
+
+# In-process lock per (credential_id, model_id) so concurrent coroutines cannot
+# oversubscribe on SQLite (which ignores FOR UPDATE). Postgres also uses row locks.
+_RESERVATION_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _reservation_lock(credential_id: str, model_id: str) -> asyncio.Lock:
+    key = (credential_id, model_id)
+    lock = _RESERVATION_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RESERVATION_LOCKS[key] = lock
+    return lock
+
+
+def estimate_tokens(payload: dict[str, Any] | None) -> int:
+    """Fast, conservative pre-dispatch input token estimate (~3.5 chars/token)."""
+    if not isinstance(payload, dict):
+        return 0
+    chars = 0
+    prompt = payload.get("prompt")
+    if isinstance(prompt, str):
+        chars += len(prompt)
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            chars += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict):
+                    txt = part.get("text")
+                    if isinstance(txt, str):
+                        chars += len(txt)
+                elif isinstance(part, str):
+                    chars += len(part)
+        for tc in msg.get("tool_calls") or []:
+            if isinstance(tc, dict):
+                fn = tc.get("function") or {}
+                if isinstance(fn, dict):
+                    chars += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+    tools = payload.get("tools")
+    if tools:
+        try:
+            chars += len(json.dumps(tools, ensure_ascii=False))
+        except Exception:
+            pass
+    msg_count = len(payload.get("messages") or [])
+    base = math.ceil(chars / 3.5) + msg_count * 4
+    return max(0, base)
+
+
+def usage_total_tokens(usage: dict[str, Any] | None) -> int | None:
+    """Extract total billable tokens from OpenAI, Anthropic, or Gemini usage dicts."""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    for key in ("total_tokens", "totalTokenCount"):
+        val = usage.get(key)
+        if isinstance(val, (int, float)) and val >= 0:
+            return int(val)
+    in_tok = usage.get("prompt_tokens")
+    if in_tok is None:
+        in_tok = usage.get("input_tokens")
+    if in_tok is None:
+        in_tok = usage.get("promptTokenCount")
+    out_tok = usage.get("completion_tokens")
+    if out_tok is None:
+        out_tok = usage.get("output_tokens")
+    if out_tok is None:
+        out_tok = usage.get("candidatesTokenCount")
+    if in_tok is None and out_tok is None:
+        return None
+    return int(in_tok or 0) + int(out_tok or 0)
+
+
+def parse_rate_limit_headers(headers: dict[str, str] | None) -> dict[str, int]:
+    """Extract trustworthy RPM/RPD/TPM limits from standard provider headers."""
+    if not headers:
+        return {}
+    lower = {str(k).lower(): str(v).strip() for k, v in headers.items() if v is not None}
+    out: dict[str, int] = {}
+    for key in (
+        "x-ratelimit-limit-requests",
+        "anthropic-ratelimit-requests-limit",
+        "x-ratelimit-limit-requests-per-minute",
+    ):
+        val = _positive_int(lower.get(key))
+        if val is not None:
+            out["rpm_limit"] = val
+            break
+    for key in (
+        "x-ratelimit-limit-tokens",
+        "anthropic-ratelimit-tokens-limit",
+        "x-ratelimit-limit-tokens-per-minute",
+    ):
+        val = _positive_int(lower.get(key))
+        if val is not None:
+            out["tpm_limit"] = val
+            break
+    for key in ("x-ratelimit-limit-requests-day", "x-ratelimit-limit-rpd"):
+        val = _positive_int(lower.get(key))
+        if val is not None:
+            out["rpd_limit"] = val
+            break
+    return out
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -79,9 +185,30 @@ def minute_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
     return start is None or (now - start) >= timedelta(seconds=MINUTE_SECONDS)
 
 
+def tpm_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
+    start = _as_utc(row.tpm_window_start)
+    return start is None or (now - start) >= timedelta(seconds=MINUTE_SECONDS)
+
+
 def day_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
     start = _as_utc(row.rpd_window_start)
     return start is None or (now - start) >= timedelta(days=1)
+
+
+def effective_rpm_limit(row: AICredentialModelQuota) -> int | None:
+    if row.rpm_limit is not None:
+        return row.rpm_limit
+    if row.quota_mode == "adaptive" and row.adaptive_rpm_limit:
+        return row.adaptive_rpm_limit
+    return None
+
+
+def effective_tpm_limit(row: AICredentialModelQuota) -> int | None:
+    if row.tpm_limit is not None:
+        return row.tpm_limit
+    if row.quota_mode == "adaptive" and row.adaptive_tpm_limit:
+        return row.adaptive_tpm_limit
+    return None
 
 
 async def get_quota(
@@ -110,13 +237,17 @@ async def set_quota(
     model_id: str,
     rpm_limit: int | None = None,
     rpd_limit: int | None = None,
+    tpm_limit: int | None = None,
+    concurrency_limit: int | None = None,
+    quota_mode: str = "manual",
+    quota_scope: str = "key",
     enabled: bool = True,
 ) -> AICredentialModelQuota:
     """Create or update the *configured* limits for a (credential, model) pair.
 
     Editing limits never resets the live usage counters — a limit change takes
-    effect against the current window. A brand-new row starts at zero usage.
-    A non-positive limit is stored as NULL (unlimited).
+    effect against the current window. A non-positive limit is stored as NULL
+    (unknown/unconfigured).
     """
 
     from app.ai import catalog
@@ -133,8 +264,12 @@ async def set_quota(
         )
         db.add(row)
     row.provider_key = catalog.normalized_provider_key(provider_key)
-    row.rpm_limit = int(rpm_limit) if rpm_limit and int(rpm_limit) > 0 else None
-    row.rpd_limit = int(rpd_limit) if rpd_limit and int(rpd_limit) > 0 else None
+    row.rpm_limit = _positive_int(rpm_limit)
+    row.rpd_limit = _positive_int(rpd_limit)
+    row.tpm_limit = _positive_int(tpm_limit)
+    row.concurrency_limit = _positive_int(concurrency_limit)
+    row.quota_mode = quota_mode if quota_mode in QUOTA_MODES else "manual"
+    row.quota_scope = quota_scope if quota_scope in QUOTA_SCOPES else "key"
     row.enabled = bool(enabled)
     # Configuring a pair promotes any advisory hint-usage row in place, so live
     # usage counters are never lost when an administrator sets a real ceiling.
@@ -179,17 +314,21 @@ async def list_quotas(
 
 
 def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict[str, Any]:
-    """A row as a display dict: live usage, remaining and reset countdown.
-
-    Expired windows are reported as zero usage (the counters reset lazily on the
-    next reservation), so the UI never shows a stale, already-cleared count.
-    """
+    """A row as a display dict: live usage, remaining, mode, scope and resets."""
 
     now = now or utcnow()
     rpm_usage = 0 if minute_window_expired(row, now) else row.rpm_usage
     rpd_usage = 0 if day_window_expired(row, now) else row.rpd_usage
+    tpm_expired = tpm_window_expired(row, now)
+    tpm_usage = 0 if tpm_expired else (row.tpm_usage or 0)
+    tpm_reserved = 0 if tpm_expired else (row.tpm_reserved or 0)
+    active_conc = max(0, row.active_concurrency or 0)
+
+    eff_rpm = effective_rpm_limit(row)
+    eff_tpm = effective_tpm_limit(row)
+
     rpm_reset = None
-    if row.rpm_limit is not None and not minute_window_expired(row, now):
+    if eff_rpm is not None and not minute_window_expired(row, now):
         start = _as_utc(row.rpm_window_start)
         if start is not None:
             rpm_reset = (start + timedelta(seconds=MINUTE_SECONDS)).isoformat()
@@ -197,6 +336,19 @@ def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict
     if row.rpd_limit is not None and not day_window_expired(row, now):
         start = _as_utc(row.rpd_window_start)
         rpd_reset = (start + timedelta(days=1)).isoformat() if start is not None else None
+    tpm_reset = None
+    if eff_tpm is not None and not tpm_expired:
+        start = _as_utc(row.tpm_window_start)
+        if start is not None:
+            tpm_reset = (start + timedelta(seconds=MINUTE_SECONDS)).isoformat()
+
+    try:
+        header_limits = json.loads(row.header_limits_json or "{}")
+        if not isinstance(header_limits, dict):
+            header_limits = {}
+    except ValueError:
+        header_limits = {}
+
     return {
         "id": row.id,
         "provider_key": row.provider_key,
@@ -204,12 +356,27 @@ def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict
         "model_id": row.model_id,
         "rpm_limit": row.rpm_limit,
         "rpd_limit": row.rpd_limit,
+        "tpm_limit": row.tpm_limit,
+        "concurrency_limit": row.concurrency_limit,
+        "adaptive_rpm_limit": row.adaptive_rpm_limit,
+        "adaptive_tpm_limit": row.adaptive_tpm_limit,
+        "quota_mode": row.quota_mode or "manual",
+        "quota_scope": row.quota_scope or "key",
         "rpm_usage": rpm_usage,
         "rpd_usage": rpd_usage,
-        "rpm_remaining": None if row.rpm_limit is None else max(0, row.rpm_limit - rpm_usage),
+        "tpm_usage": tpm_usage,
+        "tpm_reserved": tpm_reserved,
+        "active_concurrency": active_conc,
+        "rpm_remaining": None if eff_rpm is None else max(0, eff_rpm - rpm_usage),
         "rpd_remaining": None if row.rpd_limit is None else max(0, row.rpd_limit - rpd_usage),
+        "tpm_remaining": None if eff_tpm is None else max(0, eff_tpm - (tpm_usage + tpm_reserved)),
+        "concurrency_remaining": (
+            None if row.concurrency_limit is None else max(0, row.concurrency_limit - active_conc)
+        ),
         "rpm_reset_at": rpm_reset,
         "rpd_reset_at": rpd_reset,
+        "tpm_reset_at": tpm_reset,
+        "header_limits": header_limits,
         "enabled": bool(row.enabled),
         "advisory": bool(row.advisory),
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
@@ -217,47 +384,62 @@ def quota_view(row: AICredentialModelQuota, now: datetime | None = None) -> dict
 
 
 async def reserve_quota(
-    db: AsyncSession, credential_id: str, model_id: str
+    db: AsyncSession,
+    credential_id: str,
+    model_id: str,
+    *,
+    estimated_tokens: int = 0,
+    track_concurrency: bool = True,
 ) -> tuple[bool, str]:
-    """Atomically check and consume one unit of a (credential, model) quota.
+    """Atomically check and reserve RPM, RPD, TPM and concurrency budget.
 
-    Returns ``(ok, reason)``. ``reason`` is ``""`` on success, otherwise
-    ``"rpm"``, ``"rpd"`` or ``"disabled"``. A pair with no configured quota is
-    always allowed (unlimited): if the model has provider-advertised hints,
-    an advisory row tracks usage for rotation without ever rejecting a request.
-
-    Both windows are evaluated before anything is written: the reservation is
-    committed only when the request fits under *both* limits, so a request that
-    would exceed the daily cap never burns a minute slot either.
+    Returns ``(ok, reason)`` where ``reason`` is ``""`` on success, otherwise
+    ``"rpm"``, ``"rpd"``, ``"tpm"``, ``"concurrency"`` or ``"disabled"``.
     """
 
-    row = await get_quota(db, credential_id, model_id, for_update=True)
-    if row is not None and not row.advisory:
-        return await _reserve_configured(db, row)
-    return await _track_hint_usage(db, row, credential_id, model_id)
+    async with _reservation_lock(credential_id, model_id):
+        row = await get_quota(db, credential_id, model_id, for_update=True)
+        if row is not None and not row.advisory:
+            return await _reserve_configured(
+                db, row, estimated_tokens=max(0, int(estimated_tokens or 0)), track_concurrency=track_concurrency
+            )
+        return await _track_hint_usage(
+            db, row, credential_id, model_id, estimated_tokens=max(0, int(estimated_tokens or 0))
+        )
 
 
 async def _reserve_configured(
-    db: AsyncSession, row: AICredentialModelQuota
+    db: AsyncSession,
+    row: AICredentialModelQuota,
+    *,
+    estimated_tokens: int = 0,
+    track_concurrency: bool = True,
 ) -> tuple[bool, str]:
     if not row.enabled:
         return (False, "disabled")
     now = utcnow()
     rpm_reset = minute_window_expired(row, now)
     rpd_reset = day_window_expired(row, now)
+    tpm_reset = tpm_window_expired(row, now)
     rpm_usage = 0 if rpm_reset else row.rpm_usage
     rpd_usage = 0 if rpd_reset else row.rpd_usage
+    tpm_usage = 0 if tpm_reset else (row.tpm_usage or 0)
+    tpm_reserved = 0 if tpm_reset else (row.tpm_reserved or 0)
+    active_conc = max(0, row.active_concurrency or 0)
 
-    # Rejection paths change nothing, so there is deliberately no commit or
-    # rollback here: rolling back mid-request would reset the caller's session
-    # state (and expire unrelated ORM objects). The row lock, on databases that
-    # use one, is released by the caller's next transaction boundary.
-    if row.rpm_limit is not None and rpm_usage >= row.rpm_limit:
+    eff_rpm = effective_rpm_limit(row)
+    eff_tpm = effective_tpm_limit(row)
+
+    if eff_rpm is not None and rpm_usage >= eff_rpm:
         return (False, "rpm")
     if row.rpd_limit is not None and rpd_usage >= row.rpd_limit:
         return (False, "rpd")
+    if eff_tpm is not None and (tpm_usage + tpm_reserved + estimated_tokens) > eff_tpm:
+        return (False, "tpm")
+    if row.concurrency_limit is not None and active_conc >= row.concurrency_limit:
+        return (False, "concurrency")
 
-    if row.rpm_limit is not None:
+    if eff_rpm is not None or row.rpm_limit is not None or row.quota_mode == "adaptive":
         if rpm_reset:
             row.rpm_window_start = now
             row.rpm_usage = 1
@@ -269,9 +451,89 @@ async def _reserve_configured(
             row.rpd_usage = 1
         else:
             row.rpd_usage = rpd_usage + 1
+    if tpm_reset:
+        row.tpm_window_start = now
+        row.tpm_usage = 0
+        row.tpm_reserved = estimated_tokens
+    else:
+        row.tpm_usage = tpm_usage
+        row.tpm_reserved = tpm_reserved + estimated_tokens
+    if track_concurrency:
+        row.active_concurrency = active_conc + 1
     row.updated_at = now
     await db.commit()
     return (True, "")
+
+
+async def reconcile_quota(
+    db: AsyncSession,
+    credential_id: str,
+    model_id: str,
+    *,
+    reserved_tokens: int = 0,
+    actual_tokens: int | None = None,
+    release_concurrency: bool = True,
+    response_headers: dict[str, str] | None = None,
+    succeeded: bool = True,
+    rate_limited: bool = False,
+) -> None:
+    """Release reservation/concurrency and reconcile actual token usage & headers."""
+
+    async with _reservation_lock(credential_id, model_id):
+        row = await get_quota(db, credential_id, model_id, for_update=True)
+        if row is None:
+            return
+        now = utcnow()
+        if tpm_window_expired(row, now):
+            row.tpm_window_start = now
+            row.tpm_usage = 0
+            row.tpm_reserved = 0
+        else:
+            row.tpm_reserved = max(0, (row.tpm_reserved or 0) - max(0, int(reserved_tokens or 0)))
+
+        if actual_tokens is not None and actual_tokens > 0:
+            if row.tpm_window_start is None:
+                row.tpm_window_start = now
+            row.tpm_usage = max(0, (row.tpm_usage or 0) + int(actual_tokens))
+
+        if release_concurrency:
+            row.active_concurrency = max(0, (row.active_concurrency or 0) - 1)
+
+        parsed_headers = parse_rate_limit_headers(response_headers)
+        if parsed_headers:
+            row.header_limits_json = json.dumps(parsed_headers, separators=(",", ":"))
+            if row.quota_mode == "automatic":
+                if "rpm_limit" in parsed_headers and row.rpm_limit is None:
+                    row.rpm_limit = parsed_headers["rpm_limit"]
+                if "rpd_limit" in parsed_headers and row.rpd_limit is None:
+                    row.rpd_limit = parsed_headers["rpd_limit"]
+                if "tpm_limit" in parsed_headers and row.tpm_limit is None:
+                    row.tpm_limit = parsed_headers["tpm_limit"]
+
+        if row.quota_mode == "adaptive":
+            if rate_limited:
+                if row.rpm_limit is None:
+                    observed = max(1, (row.rpm_usage or 2) - 1)
+                    row.adaptive_rpm_limit = (
+                        min(row.adaptive_rpm_limit, observed)
+                        if row.adaptive_rpm_limit
+                        else max(1, observed)
+                    )
+                if row.tpm_limit is None and (row.tpm_usage or 0) > 0:
+                    observed_tpm = max(1000, int((row.tpm_usage or 0) * 0.8))
+                    row.adaptive_tpm_limit = (
+                        min(row.adaptive_tpm_limit, observed_tpm)
+                        if row.adaptive_tpm_limit
+                        else observed_tpm
+                    )
+            elif succeeded:
+                if row.rpm_limit is None and row.adaptive_rpm_limit:
+                    row.adaptive_rpm_limit = row.adaptive_rpm_limit + 1
+                if row.tpm_limit is None and row.adaptive_tpm_limit:
+                    row.adaptive_tpm_limit = int(row.adaptive_tpm_limit * 1.1)
+
+        row.updated_at = now
+        await db.commit()
 
 
 async def _track_hint_usage(
@@ -279,13 +541,15 @@ async def _track_hint_usage(
     row: AICredentialModelQuota | None,
     credential_id: str,
     model_id: str,
+    *,
+    estimated_tokens: int = 0,
 ) -> tuple[bool, str]:
     """Count a request against the model's advertised RPM/RPD, never rejecting."""
 
     from app.ai import catalog
 
     rpm_hint, rpd_hint = await model_rate_hint(db, model_id)
-    if rpm_hint is None and rpd_hint is None:
+    if rpm_hint is None and rpd_hint is None and estimated_tokens <= 0:
         if row is not None and row.advisory:
             await db.delete(row)
             await db.commit()
@@ -324,19 +588,22 @@ async def _track_hint_usage(
         if rpd_reset:
             row.rpd_window_start = now
         row.rpd_usage = rpd_usage + 1
+    if estimated_tokens > 0:
+        if tpm_window_expired(row, now):
+            row.tpm_window_start = now
+            row.tpm_usage = 0
+            row.tpm_reserved = estimated_tokens
+        else:
+            row.tpm_reserved = (row.tpm_reserved or 0) + estimated_tokens
     row.updated_at = now
     await db.commit()
     return (True, "")
 
 
 async def exhausted_credential_ids(
-    db: AsyncSession, provider_key: str, model_id: str
+    db: AsyncSession, provider_key: str, model_id: str, *, estimated_tokens: int = 0
 ) -> set[str]:
-    """Credential ids of this provider already at their RPM or RPD limit for
-    *model_id* — a cheap pre-filter so routing does not keep selecting a key it
-    will immediately reject. Authoritative enforcement still happens in
-    :func:`reserve_quota` at call time.
-    """
+    """Credential ids at their RPM, RPD, TPM, or concurrency limit for *model_id*."""
 
     from app.ai import catalog
 
@@ -349,21 +616,21 @@ async def exhausted_credential_ids(
     exhausted: set[str] = set()
     for row in (await db.scalars(stmt)).all():
         if row.advisory:
-            continue  # hints are never a hard local rejection
+            continue
         if not row.enabled:
             exhausted.add(row.credential_id)
             continue
-        rpm_blocked = (
-            row.rpm_limit is not None
-            and not minute_window_expired(row, now)
-            and row.rpm_usage >= row.rpm_limit
+        eff_rpm = effective_rpm_limit(row)
+        eff_tpm = effective_tpm_limit(row)
+        rpm_blocked = eff_rpm is not None and not minute_window_expired(row, now) and row.rpm_usage >= eff_rpm
+        rpd_blocked = row.rpd_limit is not None and not day_window_expired(row, now) and row.rpd_usage >= row.rpd_limit
+        tpm_blocked = (
+            eff_tpm is not None
+            and not tpm_window_expired(row, now)
+            and ((row.tpm_usage or 0) + (row.tpm_reserved or 0) + max(0, estimated_tokens)) > eff_tpm
         )
-        rpd_blocked = (
-            row.rpd_limit is not None
-            and not day_window_expired(row, now)
-            and row.rpd_usage >= row.rpd_limit
-        )
-        if rpm_blocked or rpd_blocked:
+        conc_blocked = row.concurrency_limit is not None and (row.active_concurrency or 0) >= row.concurrency_limit
+        if rpm_blocked or rpd_blocked or tpm_blocked or conc_blocked:
             exhausted.add(row.credential_id)
     return exhausted
 

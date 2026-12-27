@@ -497,6 +497,8 @@ async def select_credential(
 async def mark_success(db: AsyncSession, credential: AIProviderCredential) -> None:
     """A good response fully clears a key's health state."""
 
+    from app.models import utcnow
+
     credential.status = "healthy"
     credential.consecutive_failures = 0
     credential.last_error = None
@@ -504,6 +506,7 @@ async def mark_success(db: AsyncSession, credential: AIProviderCredential) -> No
     credential.unavailable_reason = ""
     credential.quota_reset_at = None
     credential.success_count += 1
+    credential.last_success_at = utcnow()
     await db.commit()
 
 
@@ -791,16 +794,17 @@ async def execute(
                     break
             tried_keys.add(credential.id)
 
-            # (credential, model) quota gate. Reserve one unit of this key's
-            # RPM/RPD budget for the requested model before spending a provider
-            # call. A key that is exhausted (or disabled) for *this model* is
-            # skipped in favour of another key of the same provider — it may
-            # still have quota for a different model. Retries on an already
-            # reserved pair do not consume quota twice.
+            # (credential, model) quota gate: reserve RPM/RPD/TPM/concurrency
+            # before dispatching so concurrent requests cannot oversubscribe.
             pair_key = (credential.id, candidate.model_id)
+            est_tokens = limits.estimate_tokens(effective_payload)
             if pair_key not in reserved_pairs:
                 reserved, _reason = await limits.reserve_quota(
-                    db, credential.id, candidate.model_id
+                    db,
+                    credential.id,
+                    candidate.model_id,
+                    estimated_tokens=est_tokens,
+                    track_concurrency=True,
                 )
                 if not reserved:
                     quota_blocked = True
@@ -925,6 +929,17 @@ async def execute(
             if response is not None:
                 latency = int((time.monotonic() - started) * 1000)
                 await mark_success(db, credential)
+                await limits.reconcile_quota(
+                    db,
+                    credential.id,
+                    candidate.model_id,
+                    reserved_tokens=est_tokens,
+                    actual_tokens=limits.usage_total_tokens(response.usage),
+                    release_concurrency=True,
+                    response_headers=response.response_headers,
+                    succeeded=True,
+                    rate_limited=False,
+                )
                 await _record(candidate, credential.id, latency, "success")
                 return RoutedResult(
                     response=response,
@@ -935,6 +950,20 @@ async def execute(
                     alias=candidate.alias,
                     attempts=attempts,
                 )
+            # Release reservation & concurrency when leaving this key without success.
+            await limits.reconcile_quota(
+                db,
+                credential.id,
+                candidate.model_id,
+                reserved_tokens=est_tokens,
+                actual_tokens=None,
+                release_concurrency=True,
+                succeeded=False,
+                rate_limited=any(
+                    a.get("category") in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                    for a in attempts
+                ),
+            )
             if account_wide or not rotate:
                 # Account-wide, or a transient failure that is not key-specific:
                 # more keys of this provider will not help, so try the next model.

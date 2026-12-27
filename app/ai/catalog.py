@@ -130,6 +130,7 @@ def public_credential(record: AIProviderCredential) -> dict[str, Any]:
         "failure_count": record.failure_count,
         "request_count": record.request_count,
         "last_used_at": record.last_used_at.isoformat() if record.last_used_at else None,
+        "last_success_at": record.last_success_at.isoformat() if record.last_success_at else None,
         "last_error": record.last_error or "",
     }
 

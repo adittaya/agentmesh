@@ -88,6 +88,7 @@ class AIProviderCredential(Base):
     # Every execution attempt billed to this key, for per-key usage accounting.
     request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
@@ -251,15 +252,31 @@ class AICredentialModelQuota(Base):
     model_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    # NULL = unlimited on that dimension.
+    # NULL = unlimited / unknown on that dimension.
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    concurrency_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Quota mode: manual | automatic | adaptive
+    quota_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="manual")
+    # Scope at which the provider enforces this quota:
+    # key | project | organization | model | account
+    quota_scope: Mapped[str] = mapped_column(String(20), nullable=False, default="key")
     # Live usage within the current windows.
     rpm_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rpd_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tpm_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tpm_reserved: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    active_concurrency: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rpm_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     rpd_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tpm_window_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Adaptive rate limit observed by backoff/recovery when quota is unknown.
+    adaptive_rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    adaptive_tpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Last trustworthy values parsed from provider rate-limit headers.
+    header_limits_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     # Advisory rows track usage against provider-advertised model-level RPM/RPD
     # hints. They never reject a request; only configured (advisory=False) rows
     # enforce a local ceiling.
