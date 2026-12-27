@@ -102,6 +102,33 @@ class Settings(BaseSettings):
     seed_csb_api_key: str = ""
     seed_profile_name: str = "default"
 
+    # ── AI generation timeout policies (seconds) ──────────────────────────
+    # Long-running reasoning models (e.g. Gemini thinking models) may spend
+    # minutes producing no visible text. These timeouts are deliberately long
+    # so AgentMesh never treats "still thinking" as failure.
+    ai_connect_timeout_seconds: float = 30.0
+    ai_headers_timeout_seconds: float = 30.0
+    ai_first_event_timeout_seconds: float = 120.0
+    ai_stream_inactivity_timeout_seconds: float = 300.0
+    ai_total_generation_timeout_seconds: float = 900.0
+    ai_tool_execution_timeout_seconds: float = 300.0
+    ai_continuation_timeout_seconds: float = 300.0
+
+    @field_validator(
+        "ai_connect_timeout_seconds",
+        "ai_headers_timeout_seconds",
+        "ai_first_event_timeout_seconds",
+        "ai_stream_inactivity_timeout_seconds",
+        "ai_total_generation_timeout_seconds",
+        "ai_tool_execution_timeout_seconds",
+        "ai_continuation_timeout_seconds",
+    )
+    @classmethod
+    def _validate_ai_timeout(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("AI timeout settings must be positive seconds.")
+        return value
+
     @field_validator("public_base_url", "api_public_base_url", "supabase_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:

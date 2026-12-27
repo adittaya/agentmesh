@@ -13,9 +13,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import catalog, limits, profile_tokens, scanner
+from app.ai import catalog, conversation, limits, profile_tokens, scanner
 from app.ai.capabilities import (
     CAPABILITIES,
     CAPABILITY_CATEGORIES,
@@ -25,7 +26,13 @@ from app.ai.capabilities import (
     capability_sections,
 )
 from app.ai.discovery import discover_models, suggest_alias_groups
-from app.ai.models import MCPInstance
+from app.ai.models import (
+    AIConversation,
+    AIConversationTurn,
+    AIGeneration,
+    AIRoutingEvent,
+    MCPInstance,
+)
 from app.ai.provider_defaults import infer_provider_config
 from app.ai.registry import PROVIDERS
 from app.ai.routing import (
@@ -2384,4 +2391,243 @@ async def api_ai_execute(slug: str, body: AIExecuteRequest, db: DbDep) -> dict[s
         "usage": routed.response.usage,
         "method": routed.response.method,
         "attempts": routed.attempts,
+        "context": routed.context,
+    }
+
+
+# ── Stateful conversation routing & quota observability API ───────────────────
+
+def _public_quota_view(row: Any) -> dict[str, Any]:
+    """Public, secret-free view of one quota row for the dashboard."""
+
+    return {
+        "id": row.id,
+        "provider_key": row.provider_key,
+        "credential_id": row.credential_id,
+        "model_id": row.model_id,
+        "rpm_limit": row.rpm_limit,
+        "rpd_limit": row.rpd_limit,
+        "tpm_limit": row.tpm_limit,
+        "concurrency_limit": row.concurrency_limit,
+        "quota_mode": row.quota_mode,
+        "quota_scope": row.quota_scope,
+        "rpm_usage": row.rpm_usage,
+        "rpd_usage": row.rpd_usage,
+        "tpm_usage": row.tpm_usage,
+        "tpm_reserved": row.tpm_reserved,
+        "active_concurrency": row.active_concurrency,
+        "enabled": bool(row.enabled),
+        "advisory": bool(row.advisory),
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@api_router.get("/routing/overview")
+async def api_ai_routing_overview(db: DbDep) -> dict[str, Any]:
+    """Per-project quota state, active affinities and cooldowns for the dashboard.
+
+    Never exposes API keys or secrets — only ids, limits, usage and health.
+    """
+
+    project_id = get_project_id(db)
+    quota_rows = await limits.list_quotas(db, include_advisory=False)
+    credentials = await catalog.list_credentials(db)
+    credential_rows = [row for row in credentials if row.project_id == project_id]
+
+    # Cooldowns: credentials paused from rotation.
+    from app.models import utcnow as _utcnow
+
+    now = _utcnow()
+    cooled = [
+        {
+            "credential_id": row.id,
+            "provider_key": row.provider_key,
+            "label": row.label,
+            "status": row.status,
+            "unavailable_reason": row.unavailable_reason,
+            "cooldown_until": row.cooldown_until.isoformat()
+            if row.cooldown_until
+            else None,
+            "quota_reset_at": row.quota_reset_at.isoformat()
+            if row.quota_reset_at
+            else None,
+        }
+        for row in credential_rows
+        if row.cooldown_until is not None and row.cooldown_until > now
+    ]
+
+    # Active affinities from open turns.
+    turns = (
+        await db.scalars(
+            select(AIConversationTurn).where(
+                AIConversationTurn.project_id == project_id,
+                AIConversationTurn.state.in_({conversation.TURN_PENDING, conversation.TURN_CONTINUING}),
+            )
+        )
+    ).all()
+    affinities = [
+        {
+            "turn_id": row.turn_id,
+            "conversation_id": row.conversation_id,
+            "served_model_id": row.served_model_id,
+            "affinity_mode": row.affinity_mode,
+            "affinity_credential_id": row.affinity_credential_id,
+            "failover_count": row.failover_count,
+            "generation_count": row.generation_count,
+            "input_tokens": row.input_tokens,
+            "output_tokens": row.output_tokens,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        }
+        for row in turns
+    ]
+
+    return {
+        "project_id": project_id,
+        "quotas": [_public_quota_view(q) for q in quota_rows],
+        "cooldowns": cooled,
+        "active_affinities": affinities,
+    }
+
+
+@api_router.get("/routing/conversations")
+async def api_ai_conversations(
+    db: DbDep, limit: Annotated[int, Query()] = 50
+) -> dict[str, Any]:
+    """List recent conversations for the current project."""
+
+    project_id = get_project_id(db)
+    rows = (
+        await db.scalars(
+            select(AIConversation)
+            .where(AIConversation.project_id == project_id)
+            .order_by(AIConversation.updated_at.desc())
+            .limit(max(1, min(limit, 200)))
+        )
+    ).all()
+    return {
+        "conversations": [
+            {
+                "id": row.id,
+                "conversation_id": row.conversation_id,
+                "requested_model": row.requested_model,
+                "served_model_id": row.served_model_id,
+                "provider_key": row.provider_key,
+                "state": row.state,
+                "title": row.title,
+                "last_turn_id": row.last_turn_id,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+            }
+            for row in rows
+        ]
+    }
+
+
+@api_router.get("/routing/conversations/{conversation_id}/turns")
+async def api_ai_conversation_turns(
+    conversation_id: str, db: DbDep
+) -> dict[str, Any]:
+    """Turns (and their generations/tool calls) within one conversation."""
+
+    project_id = get_project_id(db)
+    conv = await conversation.get_conversation(db, project_id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    turns = (
+        await db.scalars(
+            select(AIConversationTurn)
+            .where(AIConversationTurn.conversation_id == conversation_id)
+            .order_by(AIConversationTurn.created_at.asc())
+        )
+    ).all()
+    turn_list = []
+    for turn in turns:
+        generations = (
+            await db.scalars(
+                select(AIGeneration)
+                .where(AIGeneration.turn_id == turn.turn_id)
+                .order_by(AIGeneration.created_at.asc())
+            )
+        ).all()
+        tool_calls = await conversation.list_tool_ledger(db, project_id, turn.turn_id)
+        turn_list.append(
+            {
+                "turn_id": turn.turn_id,
+                "served_model_id": turn.served_model_id,
+                "affinity_mode": turn.affinity_mode,
+                "affinity_credential_id": turn.affinity_credential_id,
+                "state": turn.state,
+                "generation_count": turn.generation_count,
+                "failover_count": turn.failover_count,
+                "input_tokens": turn.input_tokens,
+                "output_tokens": turn.output_tokens,
+                "created_at": turn.created_at.isoformat() if turn.created_at else None,
+                "completed_at": turn.completed_at.isoformat() if turn.completed_at else None,
+                "generations": [
+                    {
+                        "generation_id": g.generation_id,
+                        "credential_id": g.credential_id,
+                        "model_id": g.model_id,
+                        "state": g.state,
+                        "operation": g.operation,
+                        "input_tokens": g.input_tokens,
+                        "output_tokens": g.output_tokens,
+                        "delivered_chars": g.delivered_chars,
+                        "tool_call_count": g.tool_call_count,
+                        "interrupted": g.interrupted,
+                        "retry_count": g.retry_count,
+                        "provider_request_id": g.provider_request_id,
+                        "created_at": g.created_at.isoformat() if g.created_at else None,
+                    }
+                    for g in generations
+                ],
+                "tool_calls": [
+                    {
+                        "tool_call_id": t.tool_call_id,
+                        "tool_name": t.tool_name,
+                        "execution_status": t.execution_status,
+                        "idempotency_key": t.idempotency_key,
+                        "created_at": t.created_at.isoformat() if t.created_at else None,
+                        "completed_at": t.completed_at.isoformat() if t.completed_at else None,
+                    }
+                    for t in tool_calls
+                ],
+            }
+        )
+    return {
+        "conversation_id": conversation_id,
+        "turns": turn_list,
+    }
+
+
+@api_router.get("/routing/events")
+async def api_ai_routing_events(
+    db: DbDep, limit: Annotated[int, Query()] = 100
+) -> dict[str, Any]:
+    """Recent routing/failover/quota decisions for observability."""
+
+    project_id = get_project_id(db)
+    rows = (
+        await db.scalars(
+            select(AIRoutingEvent)
+            .where(AIRoutingEvent.project_id == project_id)
+            .order_by(AIRoutingEvent.created_at.desc())
+            .limit(max(1, min(limit, 500)))
+        )
+    ).all()
+    return {
+        "events": [
+            {
+                "id": row.id,
+                "turn_id": row.turn_id,
+                "conversation_id": row.conversation_id,
+                "credential_id": row.credential_id,
+                "model_id": row.model_id,
+                "event_type": row.event_type,
+                "category": row.category,
+                "detail": row.detail,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ]
     }

@@ -281,20 +281,37 @@ def build_google_authorize_url(client_id: str, redirect_uri: str, state: str, sc
 
 
 async def exchange_google_code(db: AsyncSession, code: str, redirect_uri: str) -> dict[str, Any]:
-    client_secret = await google_oauth_secret(db)
+    try:
+        client_secret = await google_oauth_secret(db)
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError(
+            "Stored Google OAuth client secret could not be decrypted. Re-enter your Client ID "
+            "and Client secret in Connected accounts for this project and save again.",
+            status_code=409,
+            code="oauth_secret_undecryptable",
+        ) from exc
     config = await get_oauth_config(db)
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
-        response = await client.post(
-            GOOGLE_TOKEN_URL,
-            data={
-                "code": code,
-                "client_id": config["client_id"],
-                "client_secret": client_secret,
-                "redirect_uri": redirect_uri,
-                "grant_type": "authorization_code",
-            },
-            headers={"Accept": "application/json"},
-        )
+        try:
+            response = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "code": code,
+                    "client_id": config["client_id"],
+                    "client_secret": client_secret,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                headers={"Accept": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise AppError(
+                "Could not reach Google to finish sign-in. Please try again in a moment.",
+                status_code=502,
+                code="google_token_exchange_network_error",
+            ) from exc
     if response.status_code >= 400:
         error = ""
         try:

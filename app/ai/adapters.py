@@ -9,6 +9,7 @@ the project.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -24,6 +25,7 @@ import httpx
 
 from app.ai.discovery import auth_headers
 from app.ai.registry import ProviderSpec
+from app.ai.timeouts import DEFAULT_TIMEOUT_POLICY, GenerationTimeoutPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -684,14 +686,22 @@ def _anthropic_thinking_level(options: dict[str, Any]) -> str | None:
     return None
 
 
-def _is_gemini_thinking_model(model_id: Any) -> bool:
-    text = str(model_id or "")
-    if text.startswith("models/"):
-        text = text[len("models/"):]
-    return bool(re.search(r"helium|neon|hydrogen|carbon|gemini-[3-9]|gemini-2\.5", text, re.I))
+def _supports_thinking(capabilities: Any) -> bool:
+    """Whether the serving model advertises reasoning/thinking capability.
+
+    Capability-driven rather than keyed off the model name, so any Gemini model
+    (Flash, Pro, thinking-capable, future versions) that reports ``text.reasoning``
+    or ``language.adaptive_thinking`` gets thinking handling without hardcoding
+    a model list.
+    """
+
+    keys = set(capabilities or ())
+    return "text.reasoning" in keys or "language.adaptive_thinking" in keys
 
 
-def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[str, Any]:
+def _gemini_generation_config(
+    options: dict[str, Any], model: str = "", capabilities: Any = None
+) -> dict[str, Any]:
     """Translate request options into native ``generationConfig`` fields.
 
     Known aliases are normalized (``thinking_level``, ``reasoning_effort``,
@@ -700,6 +710,10 @@ def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[
     including ``thinkingConfig.thinkingLevel: "XHIGH"``. Every other option is
     forwarded unchanged so the provider, not a platform allowlist or discovery
     metadata, decides validity.
+
+    Thinking defaults (MEDIUM level, thought summaries on) are applied only when
+    the serving model advertises reasoning/thinking capability — never inferred
+    from the model name.
     """
 
     options = options or {}
@@ -744,19 +758,20 @@ def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[
     native_thinking = options.get("thinkingConfig")
     if isinstance(native_thinking, dict):
         thinking.update(native_thinking)
-    # Default thinking level MEDIUM for thinking models when the client did
-    # not specify one: Gemini defaults to HIGH, whose silent pre-output
+    # Default thinking level MEDIUM for thinking-capable models when the client
+    # did not specify one: Gemini defaults to HIGH, whose silent pre-output
     # reasoning (often minutes) trips coding-agent stream watchdogs into
     # reconnect loops. Google recommends MEDIUM for interactive coding;
-    # explicit client effort always wins above.
-    if not thinking.get("thinkingLevel") and _is_gemini_thinking_model(model):
+    # explicit client effort always wins above. Capability-driven: applies only
+    # when the model advertises text.reasoning / language.adaptive_thinking,
+    # never inferred from the model name.
+    if not thinking.get("thinkingLevel") and _supports_thinking(capabilities):
         thinking["thinkingLevel"] = "MEDIUM"
-    # Default thought summaries ON for thinking models: Gemini otherwise
+    # Default thought summaries ON for thinking-capable models: Gemini otherwise
     # spends minutes silently reasoning at the default HIGH thinking level
-    # while clients show a frozen spinner. Summaries stream as
-    # reasoning_content without changing the level itself. Explicit client
-    # settings above still win.
-    if thinking.get("includeThoughts") is None and _is_gemini_thinking_model(model):
+    # while clients show a frozen spinner. Summaries stream as reasoning content
+    # without changing the level itself. Explicit client settings above still win.
+    if thinking.get("includeThoughts") is None and _supports_thinking(capabilities):
         thinking["includeThoughts"] = True
     if thinking:
         config["thinkingConfig"] = thinking
@@ -1105,7 +1120,9 @@ def _gemini_chat_body(payload: dict[str, Any], model: str = "") -> dict[str, Any
     payload["_gemini_tool_name_map"] = maps[1]
     body: dict[str, Any] = {"contents": _gemini_contents(payload, maps)}
     options = payload.get("options") or {}
-    generation_config = _gemini_generation_config(options, model)
+    # Capability-driven thinking defaults: keyed off the serving model's
+    # advertised capabilities, never the model name.
+    generation_config = _gemini_generation_config(options, model, payload.get("_gemini_capabilities"))
     if generation_config:
         body["generationConfig"] = generation_config
     system_instruction = options.get("systemInstruction") or payload.get("system")
@@ -1513,7 +1530,7 @@ async def open_chat_stream(
     body: dict[str, Any],
     *,
     base_url: str = "",
-    timeout: float = DEFAULT_TIMEOUT,
+    timeout: float | GenerationTimeoutPolicy = DEFAULT_TIMEOUT_POLICY,
     requested_model: str = "",
 ) -> ChatStream:
     """Open an upstream streaming chat response before sending client bytes.
@@ -1522,17 +1539,29 @@ async def open_chat_stream(
     :class:`ProviderCallError` while no client bytes have been delivered, so the
     gateway can apply quota policy and rotate to another key. Once this returns,
     the stream belongs to the client and is never retried or rotated.
+
+    Timeout policy is split into connect, headers and read so that a reasoning
+    model can spend minutes producing no visible text without the gateway
+    tearing the connection down.
     """
 
     await prime_gemini_signatures(body.get("messages"))
     url, payload, tool_name_map = _native_stream_body(spec, body, model, base_url)
     headers = auth_headers(spec, api_key)
     headers["Accept"] = "text/event-stream"
-    # Stream opens wait for upstream headers, which thinking models delay
-    # until the first chunk (legitimately minutes): use a long read timeout
-    # so slow-but-valid generations aren't aborted into key rotation.
+    policy = timeout if isinstance(timeout, GenerationTimeoutPolicy) else DEFAULT_TIMEOUT_POLICY
+    # Connect and write use their own deadlines; read is deliberately long so
+    # slow-thinking providers aren't aborted into key rotation. The SSE
+    # iterator below enforces an additional inactivity deadline on top of the
+    # transport read timeout.
     client = httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout, read=max(timeout, 300.0)), limits=HTTPX_LIMITS
+        timeout=httpx.Timeout(
+            connect=policy.connect,
+            read=max(policy.headers, policy.inactivity),
+            write=policy.connect,
+            pool=policy.connect,
+        ),
+        limits=HTTPX_LIMITS,
     )
     try:
         request = httpx.Request("POST", url, headers=headers, json=payload)
@@ -1727,6 +1756,151 @@ async def _iter_sse_data(response: httpx.Response) -> AsyncIterator[dict[str, An
                 return
             if isinstance(payload, dict):
                 yield payload
+
+
+class StreamInactivityError(ProviderCallError):
+    """Raised when the provider stops emitting valid events within the inactivity window.
+
+    Carries ``timeout_reason`` so the gateway can record exactly why a
+    long-running generation was terminated instead of fabricating a finish.
+    """
+
+    def __init__(self, timeout_reason: str, *, retryable: bool = True) -> None:
+        super().__init__(
+            f"Stream inactivity timeout: {timeout_reason}",
+            code="stream_inactivity_timeout",
+            status_code=None,
+            retryable=retryable,
+        )
+        self.timeout_reason = timeout_reason
+
+
+class _SSEActivityTracker:
+    """Wrap an SSE event iterator with inactivity and timing tracking.
+
+    Tracks time-to-first-event, time-to-first-visible-text, last-activity
+    timestamp, total duration, continuation count and stream interruption
+    count. Enforces an inactivity deadline on each event wait so a provider
+    that goes silent is eventually terminated with a recorded reason rather
+    than hanging forever.
+    """
+
+    def __init__(
+        self,
+        iterator: AsyncIterator[dict[str, Any]],
+        *,
+        inactivity_seconds: float,
+        total_seconds: float,
+        first_event_seconds: float,
+    ) -> None:
+        self._iterator = iterator
+        self._inactivity = inactivity_seconds
+        self._total = total_seconds
+        self._first_event = first_event_seconds
+        self._started = time.monotonic()
+        self._last_activity = self._started
+        self._first_event_at: float | None = None
+        self._first_visible_text_at: float | None = None
+        self._continuation_count = 0
+        self._interruption_count = 0
+        self._timed_out = False
+        self._timeout_reason: str | None = None
+
+    @property
+    def duration(self) -> float:
+        return time.monotonic() - self._started
+
+    @property
+    def time_to_first_event(self) -> float | None:
+        return self._first_event_at
+
+    @property
+    def time_to_first_visible_text(self) -> float | None:
+        return self._first_visible_text_at
+
+    @property
+    def continuation_count(self) -> int:
+        return self._continuation_count
+
+    @property
+    def interruption_count(self) -> int:
+        return self._interruption_count
+
+    @property
+    def timed_out(self) -> bool:
+        return self._timed_out
+
+    @property
+    def timeout_reason(self) -> str | None:
+        return self._timeout_reason
+
+    def _check_total(self) -> None:
+        if self._total and self.duration > self._total:
+            self._timed_out = True
+            self._timeout_reason = "total_generation_timeout"
+            raise StreamInactivityError("total_generation_timeout", retryable=False)
+
+    def _check_inactivity(self) -> None:
+        if self._inactivity and (time.monotonic() - self._last_activity) > self._inactivity:
+            self._timed_out = True
+            self._timeout_reason = "stream_inactivity"
+            raise StreamInactivityError("stream_inactivity", retryable=True)
+
+    async def __anext__(self) -> dict[str, Any]:
+        self._check_total()
+        self._check_inactivity()
+        try:
+            event = await asyncio.wait_for(
+                self._iterator.__anext__(), timeout=self._inactivity or None
+            )
+        except StopAsyncIteration:
+            raise
+        except asyncio.TimeoutError:
+            self._timed_out = True
+            self._timeout_reason = "stream_inactivity"
+            raise StreamInactivityError("stream_inactivity", retryable=True) from None
+        now = time.monotonic()
+        self._last_activity = now
+        if self._first_event_at is None:
+            self._first_event_at = now - self._started
+        # Count continuation events: Gemini sends multiple candidates/events
+        # for a single generation when thinking or tool use is involved.
+        if isinstance(event, dict) and event.get("candidates"):
+            self._continuation_count += 1
+        # Track first visible text (content or reasoning part).
+        if isinstance(event, dict):
+            candidates = event.get("candidates")
+            if isinstance(candidates, list) and candidates:
+                candidate = candidates[0]
+                if isinstance(candidate, dict):
+                    content = candidate.get("content")
+                    if isinstance(content, dict):
+                        parts = content.get("parts")
+                        if isinstance(parts, list):
+                            for part in parts:
+                                if isinstance(part, dict) and isinstance(
+                                    part.get("text"), str
+                                ) and part.get("text"):
+                                    if self._first_visible_text_at is None:
+                                        self._first_visible_text_at = now - self._started
+                                    break
+        return event
+
+    def __aiter__(self) -> "_SSEActivityTracker":
+        return self
+
+
+# Timeout error codes for routing and dashboard visibility.
+GENERATION_TIMEOUT_CONNECT = "connect_timeout"
+GENERATION_TIMEOUT_HEADERS = "headers_timeout"
+GENERATION_TIMEOUT_FIRST_EVENT = "first_event_timeout"
+GENERATION_TIMEOUT_INACTIVITY = "stream_inactivity_timeout"
+GENERATION_TIMEOUT_TOTAL = "total_generation_timeout"
+GENERATION_TIMEOUT_CLIENT_DISCONNECT = "client_disconnect"
+GENERATION_TIMEOUT_TOOL_EXECUTION = "tool_execution_timeout"
+GENERATION_TIMEOUT_CONTINUATION = "continuation_timeout"
+
+
 
 
 _GEMINI_FINISH_REASONS = {

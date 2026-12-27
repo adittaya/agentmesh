@@ -86,6 +86,7 @@ class RoutedResult:
     credential_id: str | None
     alias: str
     attempts: list[dict[str, Any]]
+    context: dict[str, Any] | None = None
 
 
 def config_of(instance: MCPInstance) -> dict[str, Any]:
@@ -645,6 +646,8 @@ async def execute(
     requested_model: str = "",
     capability: str = "",
     variant: str = "",
+    conversation_id: str = "",
+    turn_id: str = "",
 ) -> RoutedResult:
     """Resolve, route, execute and record one unified model request.
 
@@ -652,6 +655,12 @@ async def execute(
     example a reasoning-effort tier or a thinking mode). Its captured option
     patch is merged into the request options for whichever implementation ends
     up serving the call.
+
+    When ``conversation_id`` and ``turn_id`` are supplied, the call is placed
+    inside a stateful conversation turn: sticky project/credential affinity is
+    preferred, generations and quota reservations are durably recorded, and
+    actual usage is reconciled after completion so interrupted streams and
+    failovers never lose continuity.
 
     Resilience happens behind the scenes so callers usually just get a result:
 
@@ -696,6 +705,27 @@ async def execute(
     max_keys = max(1, min(int(settings.get("max_keys_per_model") or 8), 12))
     timeout = float(settings.get("timeout_seconds") or 45)
     deadline = time.monotonic() + retry_policy.deadline
+    affinity_mode = str(settings.get("affinity_mode") or "sticky")
+    if affinity_mode not in {"sticky", "floating", "manual"}:
+        affinity_mode = "sticky"
+
+    # Conversation / sticky-affinity context (optional). When conversation_id
+    # and turn_id are supplied the call is placed inside a stateful turn with
+    # sticky project affinity; otherwise the call behaves exactly as the legacy
+    # key-rotation path.
+    from app.ai import conversation as _conversation  # noqa: PLC0415
+
+    turn_row = None
+    if conversation_id and turn_id:
+        turn_row = await _conversation.get_or_create_turn(
+            db,
+            project_id=catalog.get_project_id(db),
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            requested_model=requested_model,
+            provider_key=candidates[0].provider_key if candidates else "",
+            affinity_mode=affinity_mode,
+        )
 
     attempts: list[dict[str, Any]] = []
     first_provider = candidates[0].provider_key
@@ -703,6 +733,10 @@ async def execute(
     # reserved during this logical request. A pair is reserved at most once, so
     # internal retries never double-count against the configured quota.
     reserved_pairs: set[tuple[str, str]] = set()
+    # Stateful-conversation bookkeeping: one generation row per selected
+    # credential within this request, reconciled on success or failure.
+    current_generation_id: str | None = None
+    last_credential_id: str | None = None
     # Set when at least one key was skipped because its configured RPM/RPD
     # quota for the requested model was exhausted, so the final failure can
     # report a rate-limit outcome instead of a generic "nothing attempted".
@@ -760,6 +794,20 @@ async def execute(
         else:
             base_url, _ = await catalog.effective_urls(db, candidate.provider_key)
 
+        # Carry the serving model's effective capabilities into the provider
+        # adapter so model-specific behavior (e.g. Gemini thinking defaults) is
+        # capability-driven rather than keyed off the model name. Gemini-only;
+        # other adapters ignore the key and it never reaches the provider.
+        if candidate.provider_key == "gemini":
+            _model_row = await catalog.get_model(db, candidate.model_id)
+            if _model_row is not None:
+                _caps = catalog.loads(getattr(_model_row, "capabilities_json", "[]") or "[]", [])
+                if _caps:
+                    effective_payload = {
+                        **effective_payload,
+                        "_gemini_capabilities": _caps,
+                    }
+
         tried_keys: set[str] = set()
         account_wide = False
         for _key_round in range(max_keys):
@@ -779,37 +827,125 @@ async def execute(
                     credential.request_count += 1
                     await db.commit()
             if credential is None:
-                try:
-                    credential = await select_credential(
+                # (credential, model) quota estimate is needed before selection so
+                # sticky affinity and pool selection both respect remaining budget.
+                est_tokens = limits.estimate_tokens(effective_payload)
+                if turn_row is not None:
+                    # Stateful conversation path: prefer the turn's affinitized
+                    # project/credential, then fall back to the pool. Affinity is
+                    # a preference, never a hard restriction.
+                    from app.ai import conversation as _conv  # noqa: PLC0415
+
+                    selection = await _conv.select_affinity_credential(
                         db,
-                        candidate.provider_key,
-                        rotation,
-                        exclude=tried_keys,
+                        project_id=catalog.get_project_id(db),
+                        turn=turn_row,
+                        provider_key=candidate.provider_key,
                         model_id=candidate.model_id,
+                        exclude=tried_keys,
+                        estimated_tokens=est_tokens,
+                        rotation=rotation,
                     )
-                except RoutingError:
-                    # This provider has no more eligible keys (all paused, invalid
-                    # or already tried). That is a routing outcome, not a model
-                    # attempt, so move to the next candidate without recording.
-                    break
+                    credential = selection.credential
+                    if credential is None:
+                        quota_blocked = True
+                        await _conv.record_routing_event(
+                            db,
+                            project_id=catalog.get_project_id(db),
+                            turn_id=turn_row.turn_id,
+                            conversation_id=turn_row.conversation_id,
+                            model_id=candidate.model_id,
+                            event_type="quota_exhausted"
+                            if selection.reason == "quota_exhausted"
+                            else "failover",
+                            category=selection.reason,
+                            detail=f"No eligible credential for {candidate.provider_key}/{candidate.model_id} ({selection.reason}).",
+                        )
+                        continue  # try the next candidate/model
+                    if selection.failover:
+                        await _conv.increment_failover(
+                            db, catalog.get_project_id(db), turn_row.turn_id
+                        )
+                    await _conv.record_routing_event(
+                        db,
+                        project_id=catalog.get_project_id(db),
+                        turn_id=turn_row.turn_id,
+                        conversation_id=turn_row.conversation_id,
+                        credential_id=credential.id,
+                        model_id=candidate.model_id,
+                        event_type="selection" if selection.affinity_used else "failover",
+                        category=selection.reason,
+                        detail=(
+                            f"Using affinitized credential {credential.id} for {candidate.model_id}"
+                            if selection.affinity_used
+                            else f"Selected credential {credential.id} for {candidate.model_id} ({selection.reason})"
+                        ),
+                    )
+                else:
+                    try:
+                        credential = await select_credential(
+                            db,
+                            candidate.provider_key,
+                            rotation,
+                            exclude=tried_keys,
+                            model_id=candidate.model_id,
+                        )
+                    except RoutingError:
+                        # This provider has no more eligible keys (all paused, invalid
+                        # or already tried). That is a routing outcome, not a model
+                        # attempt, so move to the next candidate without recording.
+                        break
             tried_keys.add(credential.id)
 
             # (credential, model) quota gate: reserve RPM/RPD/TPM/concurrency
             # before dispatching so concurrent requests cannot oversubscribe.
             pair_key = (credential.id, candidate.model_id)
-            est_tokens = limits.estimate_tokens(effective_payload)
+            if turn_row is None:
+                est_tokens = limits.estimate_tokens(effective_payload)
             if pair_key not in reserved_pairs:
-                reserved, _reason = await limits.reserve_quota(
+                # For stateful turns the reservation was already made inside
+                # select_affinity_credential; skip double-reservation.
+                already_reserved = turn_row is not None and pair_key in reserved_pairs
+                if not already_reserved:
+                    reserved, _reason = await limits.reserve_quota(
+                        db,
+                        credential.id,
+                        candidate.model_id,
+                        estimated_tokens=est_tokens,
+                        track_concurrency=True,
+                    )
+                    if not reserved:
+                        quota_blocked = True
+                        continue
+                    reserved_pairs.add(pair_key)
+
+            # Stateful conversation: create one generation row per selected
+            # credential so quota, continuity and interruption are durably
+            # tracked. Reuse the same generation across retries on this key.
+            if turn_row is not None and credential.id != last_credential_id:
+                from app.ai import conversation as _conv  # noqa: PLC0415
+
+                current_generation_id = None
+                last_credential_id = credential.id
+                gen = await _conv.create_generation(
                     db,
-                    credential.id,
-                    candidate.model_id,
+                    project_id=catalog.get_project_id(db),
+                    conversation_id=turn_row.conversation_id,
+                    turn_id=turn_row.turn_id,
+                    requested_model=requested_model or candidate.alias or candidate.provider_model_id,
+                    provider_key=candidate.provider_key,
+                    credential_id=credential.id,
+                    model_id=candidate.model_id,
+                    operation=operation,
                     estimated_tokens=est_tokens,
-                    track_concurrency=True,
                 )
-                if not reserved:
-                    quota_blocked = True
-                    continue
-                reserved_pairs.add(pair_key)
+                current_generation_id = gen.generation_id
+                await _conv.set_generation_state(
+                    db,
+                    catalog.get_project_id(db),
+                    current_generation_id,
+                    state="generating",
+                )
 
             response: ProviderResponse | None = None
             started = time.monotonic()
@@ -929,18 +1065,89 @@ async def execute(
             if response is not None:
                 latency = int((time.monotonic() - started) * 1000)
                 await mark_success(db, credential)
+                # Non-streaming returns a ProviderResponse (with .usage and
+                # .response_headers); streaming returns a ChatStream whose
+                # actual token usage is only known when the stream ends, so we
+                # reconcile with actual_tokens=None here (release reservation +
+                # concurrency) and let the stream consumer true up later.
+                is_provider_response = hasattr(response, "usage") and hasattr(
+                    response, "response_headers"
+                )
+                actual_tokens = (
+                    limits.usage_total_tokens(response.usage) if is_provider_response else None
+                )
+                response_headers = (
+                    response.response_headers if is_provider_response else None
+                )
                 await limits.reconcile_quota(
                     db,
                     credential.id,
                     candidate.model_id,
                     reserved_tokens=est_tokens,
-                    actual_tokens=limits.usage_total_tokens(response.usage),
+                    actual_tokens=actual_tokens,
                     release_concurrency=True,
-                    response_headers=response.response_headers,
+                    response_headers=response_headers,
                     succeeded=True,
                     rate_limited=False,
                 )
                 await _record(candidate, credential.id, latency, "success")
+                # Stateful conversation: record the completed generation and
+                # accumulate turn telemetry.
+                if turn_row is not None:
+                    from app.ai import conversation as _conv  # noqa: PLC0415
+
+                    await _conv.reconcile_generation(
+                        db,
+                        project_id=catalog.get_project_id(db),
+                        generation_id=current_generation_id,
+                        credential_id=credential.id,
+                        model_id=candidate.model_id,
+                        reserved_tokens=est_tokens,
+                        actual_tokens=actual_tokens,
+                        release_concurrency=True,
+                        response_headers=response_headers,
+                        succeeded=True,
+                        rate_limited=False,
+                    )
+                    await _conv.record_turn_tokens(
+                        db,
+                        catalog.get_project_id(db),
+                        turn_row.turn_id,
+                        input_tokens=max(0, actual_tokens or 0),
+                        output_tokens=0,
+                    )
+                    await _conv.record_routing_event(
+                        db,
+                        project_id=catalog.get_project_id(db),
+                        turn_id=turn_row.turn_id,
+                        conversation_id=turn_row.conversation_id,
+                        credential_id=credential.id,
+                        model_id=candidate.model_id,
+                        event_type="success",
+                        category="success",
+                        detail=f"Generation served by {credential.id} for {candidate.model_id}",
+                    )
+                # Context assessment for observability/dashboard exposure.
+                context_payload = None
+                try:
+                    from app.ai import context as _ctx  # noqa: PLC0415
+
+                    served_model = await catalog.get_model(db, candidate.model_id)
+                    max_out = None
+                    if isinstance(effective_payload, dict):
+                        opts = effective_payload.get("options")
+                        if isinstance(opts, dict):
+                            max_out = opts.get("max_output_tokens")
+                    context_payload = _ctx.context_view(
+                        served_model,
+                        _ctx.estimate_context(
+                            served_model,
+                            effective_payload,
+                            max_output_tokens=max_out,
+                        ),
+                    )
+                except Exception:
+                    context_payload = None
                 return RoutedResult(
                     response=response,
                     provider_key=candidate.provider_key,
@@ -949,8 +1156,41 @@ async def execute(
                     credential_id=credential.id,
                     alias=candidate.alias,
                     attempts=attempts,
+                    context=context_payload,
                 )
             # Release reservation & concurrency when leaving this key without success.
+            # Stateful conversation: reconcile the in-flight generation as
+            # failed/interrupted so continuity and tool-call state survive the
+            # failover to the next credential.
+            if turn_row is not None and current_generation_id is not None:
+                from app.ai import conversation as _conv  # noqa: PLC0415
+
+                await _conv.reconcile_generation(
+                    db,
+                    project_id=catalog.get_project_id(db),
+                    generation_id=current_generation_id,
+                    credential_id=credential.id,
+                    model_id=candidate.model_id,
+                    reserved_tokens=est_tokens,
+                    actual_tokens=None,
+                    release_concurrency=True,
+                    succeeded=False,
+                    rate_limited=any(
+                        a.get("category") in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                        for a in attempts
+                    ),
+                )
+                await _conv.record_routing_event(
+                    db,
+                    project_id=catalog.get_project_id(db),
+                    turn_id=turn_row.turn_id,
+                    conversation_id=turn_row.conversation_id,
+                    credential_id=credential.id,
+                    model_id=candidate.model_id,
+                    event_type="failover",
+                    category="quota_exhausted" if quota_blocked else "retry",
+                    detail=f"Generation {current_generation_id} failed on {credential.id}; rotating.",
+                )
             await limits.reconcile_quota(
                 db,
                 credential.id,

@@ -32,14 +32,19 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import delete, select  # noqa: E402
 
 from app.ai.models import (  # noqa: E402
+    AIConversation,
+    AIConversationTurn,
     AICredentialModelQuota,
     AICustomProvider,
     AIErrorLog,
+    AIGeneration,
     AIModel,
     AIModelProfile,
     AIProfileToken,
     AIProviderConfig,
     AIProviderCredential,
+    AIRoutingEvent,
+    AIToolExecutionLedger,
     AIUsageRecord,
     MCPInstance,
     MCPInstanceModel,
@@ -169,6 +174,11 @@ async def _truncate() -> None:
         await db.execute(delete(AICustomProvider))
         await db.execute(delete(AIUsageRecord))
         await db.execute(delete(AIErrorLog))
+        await db.execute(delete(AIToolExecutionLedger))
+        await db.execute(delete(AIGeneration))
+        await db.execute(delete(AIConversationTurn))
+        await db.execute(delete(AIConversation))
+        await db.execute(delete(AIRoutingEvent))
         await db.execute(delete(TaskRun))
         await db.execute(delete(PackagePlan))
         await db.execute(delete(AgentFile))

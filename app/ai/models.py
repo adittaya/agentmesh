@@ -649,6 +649,233 @@ class AIErrorLog(Base):
     )
 
 
+# ── Stateful conversation routing & quota-aware load balancing ────────────────
+# These tables give the gateway a durable, project-scoped record of every
+# conversation, logical turn and individual provider generation, plus the
+# tool-call execution ledger and routing/failover events. They are consulted and
+# updated by app/ai/conversation.py and app/ai/routing.py; OpenCode never sees
+# them directly — only the stable model id and the reconstructed history.
+
+
+class AIConversation(Base):
+    """One end-user conversation, spanning many logical turns and generations.
+
+    ``conversation_id`` is the stable client-visible id for an entire
+    conversation. OpenCode continues to address one model id throughout; the
+    backend may switch the serving project/credential between turns (and within
+    a turn on failover) without ever exposing the switch to the client.
+    """
+
+    __tablename__ = "ai_conversations"
+    __table_args__ = (
+        Index("ix_ai_conversation_project_updated", "project_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    # The model id the client asked for (never changed by routing).
+    requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # The provider model id currently pinned for affinity (may change on failover).
+    served_model_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # open | closed | archived
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="open", index=True)
+    # Selected project/credential affinity for the current turn (sticky routing).
+    affinity_credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    affinity_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, index=True
+    )
+
+
+class AIConversationTurn(Base):
+    """One logical user task within a conversation, including its tool-call cycle.
+
+    A turn groups together all generations (and tool results) that belong to one
+    user request. Sticky project affinity is attached to the turn so all
+    generations within it prefer the same serving project unless quota or health
+    forces a switch.
+    """
+
+    __tablename__ = "ai_conversation_turns"
+    __table_args__ = (
+        Index("ix_ai_turn_conversation", "conversation_id", "created_at"),
+        Index("ix_ai_turn_project", "project_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    # The model id the client asked for (stable across routing).
+    requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    # The provider model id currently pinned for affinity (may change on failover).
+    served_model_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # sticky | floating | manual
+    affinity_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="sticky")
+    # credential id this turn is affinitized to (preference, not a hard lock).
+    affinity_credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # pending | continuing | completed | interrupted | failed
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    # How many generations have been attempted for this turn.
+    generation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # How many project switches (failovers) this turn has undergone.
+    failover_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Input/output tokens consumed across all generations of this turn.
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Provider-specific metadata needed to reconstruct history on replay.
+    provider_metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIGeneration(Base):
+    """One individual provider generation request within a turn.
+
+    Each generation is tied to exactly one (turn, credential, model) and records
+    the full generation lifecycle so interrupted streams can be resumed or
+    reported accurately without duplicating delivered output.
+    """
+
+    __tablename__ = "ai_generations"
+    __table_args__ = (
+        Index("ix_ai_generation_turn", "turn_id", "created_at"),
+        Index("ix_ai_generation_credential", "credential_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    generation_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # pending | reserved | generating | streaming | tool_call_pending |
+    # waiting_for_tool_result | continuing | completed | failed | interrupted
+    state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending", index=True)
+    # Operation being performed: chat | complete | tool_call | embed | ...
+    operation: Mapped[str] = mapped_column(String(30), nullable=False, default="chat")
+    # Provider-assigned request id, when available (for support/tracing).
+    provider_request_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Estimated input tokens reserved before dispatch.
+    input_tokens_est: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Actual input/output tokens reported by the provider (reconciled after).
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # How many bytes of text have already been delivered to the client, so a
+    # resumed stream never repeats delivered content.
+    delivered_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Number of tool calls emitted by this generation.
+    tool_call_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Whether the stream was interrupted mid-delivery.
+    interrupted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIToolExecutionLedger(Base):
+    """Durable record of every tool call in a turn, to prevent duplicate side effects.
+
+    OpenCode executes the tool; AgentMesh only records intent and outcome. A
+    generation failure never automatically replays a side-effecting tool call.
+    """
+
+    __tablename__ = "ai_tool_execution_ledger"
+    __table_args__ = (
+        Index("ix_ai_ledger_turn", "turn_id", "created_at"),
+        Index("ix_ai_ledger_tool_call", "tool_call_id"),
+        UniqueConstraint("turn_id", "tool_call_id", name="uq_ai_ledger_turn_tool_call"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    generation_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    tool_call_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tool_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # pending | executing | completed | failed | unknown
+    execution_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", index=True
+    )
+    # Reference to stored tool arguments/result (opaque to the ledger).
+    result_reference: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # idempotency key the caller can supply to suppress duplicate execution.
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AIRoutingEvent(Base):
+    """One routing/failover/quota decision, for dashboard observability."""
+
+    __tablename__ = "ai_routing_events"
+    __table_args__ = (
+        Index("ix_ai_routing_event_project_created", "project_id", "created_at"),
+        Index("ix_ai_routing_event_turn", "turn_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # selection | failover | cooldown | quota_exhausted | retry | success
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="")
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
 class AIThoughtSignature(Base):
     """Durable Gemini thought-signature vault, keyed by tool call id.
 

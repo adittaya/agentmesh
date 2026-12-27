@@ -351,7 +351,7 @@ const modelsCache = { expires: 0, rows: null };
 async function listAllModels(env) {
   if (modelsCache.rows && modelsCache.expires > Date.now()) return modelsCache.rows;
   const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens",
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens,capabilities_json",
     filters: { project_id: `eq.${DEFAULT_PROJECT}` },
     limit: 1000,
   });
@@ -366,7 +366,7 @@ async function getModelById(env, modelId) {
     if (cached) return cached;
   }
   const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens",
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens,capabilities_json",
     filters: { id: `eq.${encodeURIComponent(modelId)}` },
     limit: 1,
   });
@@ -1103,11 +1103,12 @@ function anthropicThinkingLevel(options) {
   return null;
 }
 
-function isGeminiThinkingModel(modelId) {
-  return /(helium|neon|hydrogen|carbon|gemini-[3-9]|gemini-2\.5)/i.test(cleanModelId(modelId || ""));
+function supportsGeminiThinking(capabilities) {
+  const keys = new Set(Array.isArray(capabilities) ? capabilities : []);
+  return keys.has("text.reasoning") || keys.has("language.adaptive_thinking");
 }
 
-function geminiGenerationConfig(options, modelId = "") {
+function geminiGenerationConfig(options, modelId = "", capabilities = []) {
   const opts = options || {};
   const simple = {
     temperature: "temperature", topP: "topP", top_p: "topP", topK: "topK", top_k: "topK",
@@ -1135,21 +1136,22 @@ function geminiGenerationConfig(options, modelId = "") {
   if (typeof opts.thinking_summaries === "string") thinking.includeThoughts = opts.thinking_summaries.trim().toLowerCase() === "auto";
   else if (opts.thinking && typeof opts.thinking === "object" && opts.thinking.type === "enabled") thinking.includeThoughts ??= true;
   if (opts.thinkingConfig && typeof opts.thinkingConfig === "object") Object.assign(thinking, opts.thinkingConfig);
-  // Default thinking level MEDIUM for thinking models when the client did
-  // not specify one: Gemini defaults to HIGH, whose silent pre-output
+  // Default thinking level MEDIUM for thinking-capable models when the client
+  // did not specify one: Gemini defaults to HIGH, whose silent pre-output
   // reasoning (often minutes) trips coding-agent stream watchdogs into
   // reconnect loops. Google recommends MEDIUM for interactive coding;
-  // explicit client effort (thinking_level / reasoning_effort / output_config
-  // / Anthropic thinking budgets) always wins above.
-  if (!thinking.thinkingLevel && isGeminiThinkingModel(modelId)) {
+  // explicit client effort always wins above. Capability-driven: applies only
+  // when the model advertises text.reasoning / language.adaptive_thinking,
+  // never inferred from the model name.
+  if (!thinking.thinkingLevel && supportsGeminiThinking(capabilities)) {
     thinking.thinkingLevel = "MEDIUM";
   }
-  // Default thought summaries ON for thinking models: Gemini otherwise spends
-  // minutes silently reasoning at the default HIGH thinking level while the
-  // client shows a frozen spinner. Summaries stream as reasoning_content /
-  // reasoning events (Google-recommended perceived-latency win) without
-  // changing the level itself. Explicit client settings above still win.
-  if (thinking.includeThoughts === undefined && isGeminiThinkingModel(modelId)) {
+  // Default thought summaries ON for thinking-capable models: Gemini otherwise
+  // spends minutes silently reasoning at the default HIGH thinking level while
+  // the client shows a frozen spinner. Summaries stream as reasoning content /
+  // reasoning events without changing the level itself. Explicit client
+  // settings above still win.
+  if (thinking.includeThoughts === undefined && supportsGeminiThinking(capabilities)) {
     thinking.includeThoughts = true;
   }
   if (Object.keys(thinking).length) config.thinkingConfig = thinking;
@@ -1446,7 +1448,9 @@ function geminiChatBody(payload, modelId = "") {
   // client's original tool names from Gemini's sanitized declarations.
   payload._geminiToolNameMap = maps.reverse;
   const body = { contents: geminiContents(payload, maps) };
-  const generationConfig = geminiGenerationConfig(payload.options || {}, modelId);
+  // Capability-driven thinking defaults: keyed off the serving model's
+  // advertised capabilities, never the model name.
+  const generationConfig = geminiGenerationConfig(payload.options || {}, modelId, payload._geminiCapabilities);
   if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
   const systemInstruction = (payload.options || {}).systemInstruction ?? payload.system;
   if (typeof systemInstruction === "string" && systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
@@ -1903,6 +1907,11 @@ async function callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl) {
 async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
   await primeSignatureVault(payload).catch(() => {});
   const modelPath = cleanModelId(modelRow.provider_model_id);
+  // Capability-driven thinking defaults: keyed off the serving model's
+  // advertised capabilities, never the model name.
+  payload._geminiCapabilities = modelRow.capabilities_json
+    ? (() => { try { return JSON.parse(modelRow.capabilities_json); } catch { return []; } })()
+    : [];
   const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload, modelRow.provider_model_id));
   const data = await parseJsonResponse(resp);
   const candidate = Array.isArray(data.candidates) && data.candidates[0] ? data.candidates[0] : {};
@@ -1989,6 +1998,9 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
   } else if (spec.adapter === "gemini") {
     url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
     await primeSignatureVault(payload).catch(() => {});
+    payload._geminiCapabilities = modelRow.capabilities_json
+      ? (() => { try { return JSON.parse(modelRow.capabilities_json); } catch { return []; } })()
+      : [];
     body = geminiChatBody(payload, modelRow.provider_model_id);
   } else if (spec.adapter === "anthropic") {
     url = `${baseUrl}/messages`;

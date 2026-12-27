@@ -4312,6 +4312,63 @@ def test_gemini_native_thinking_config_forwarded_to_provider(
     }
 
 
+def test_gemini_thinking_defaults_are_capability_not_name_driven():
+    """Thinking defaults (MEDIUM + summaries) keyed off advertised capability, not model name.
+
+    * A model whose *name* sounds thinking-capable but lacks the capability gets no
+      defaults (no Hydrogen-specific hardcoding).
+    * A model with an arbitrary name that advertises text.reasoning gets the defaults.
+    * Explicit client effort always wins over the default.
+    """
+
+    from app.ai.adapters import _gemini_generation_config
+
+    # Hydrogen-sounding name but NO reasoning capability -> no thinking defaults.
+    assert _gemini_generation_config({}, "gemini-hydrogen", []) == {}
+    assert _gemini_generation_config({}, "models/gemini-2.5-pro", ["text.chat"]) == {}
+
+    # Arbitrary name that ADVERTISES text.reasoning -> MEDIUM + summaries.
+    assert _gemini_generation_config({}, "gemini-flash", ["text.reasoning"]) == {
+        "thinkingConfig": {"thinkingLevel": "MEDIUM", "includeThoughts": True}
+    }
+    assert _gemini_generation_config({}, "unknown-future-model", ["language.adaptive_thinking"]) == {
+        "thinkingConfig": {"thinkingLevel": "MEDIUM", "includeThoughts": True}
+    }
+
+    # Explicit client effort wins over the default, regardless of capability.
+    assert _gemini_generation_config(
+        {"thinking_level": "XHIGH"}, "gemini-flash", ["text.reasoning"]
+    ) == {"thinkingConfig": {"thinkingLevel": "XHIGH", "includeThoughts": True}}
+    assert _gemini_generation_config(
+        {"thinking_summaries": "off"}, "gemini-flash", ["text.reasoning"]
+    ) == {"thinkingConfig": {"includeThoughts": False, "thinkingLevel": "MEDIUM"}}
+
+
+def test_gemini_thinking_defaults_respect_explicit_config():
+    """Explicit thinkingConfig / includeThoughts are preserved and not overridden."""
+
+    from app.ai.adapters import _gemini_generation_config
+
+    # Explicit includeThoughts False is preserved; the MEDIUM level default
+    # still applies because no level was specified.
+    assert _gemini_generation_config(
+        {"includeThoughts": False}, "gemini-flash", ["text.reasoning"]
+    ) == {"thinkingConfig": {"includeThoughts": False, "thinkingLevel": "MEDIUM"}}
+
+    # Native generationConfig.thinkingConfig wins over defaults.
+    assert _gemini_generation_config(
+        {"generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}}},
+        "gemini-flash",
+        ["text.reasoning"],
+    ) == {"thinkingConfig": {"thinkingLevel": "LOW"}}
+
+    # An explicitly empty thinkingConfig still receives the sensible defaults
+    # because it expresses no explicit level or summary preference.
+    assert _gemini_generation_config(
+        {"thinkingConfig": {}}, "gemini-flash", ["text.reasoning"]
+    ) == {"thinkingConfig": {"thinkingLevel": "MEDIUM", "includeThoughts": True}}
+
+
 def test_gateway_passes_native_thinking_options(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _signin(client)
     client.portal.call(lambda: _add_key("gemini", "gw-gemini-key"))

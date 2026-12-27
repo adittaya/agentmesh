@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import secrets
 import time
 from typing import Annotated, Any
@@ -39,6 +40,7 @@ from app.templating import flash, get_base_url, render
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
+logger = logging.getLogger(__name__)
 public_router = APIRouter(include_in_schema=False)
 dashboard_router = APIRouter(include_in_schema=False, dependencies=[Depends(require_site_auth)])
 
@@ -247,6 +249,7 @@ async def google_oauth_callback(
 ) -> Any:
     project_id = str(request.path_params.get("project_id") or get_project_id(db))
     state_key = _oauth_state_key(project_id)
+    # Ensure google_oauth_callback is also reachable at /{project_id}/auth/google/callback.
     saved = request.session.get(state_key)
     intent = OAUTH_INTENT_CONNECT
     if isinstance(saved, dict) and saved.get("intent") in {
@@ -290,6 +293,14 @@ async def google_oauth_callback(
         connection = await add_google_connection(db, token_data)
     except AppError as exc:
         flash(request, exc.message, "error")
+        return RedirectResponse(return_path, status_code=303)
+    except Exception:
+        logger.exception("Unexpected error during Google OAuth callback for project '%s'", project_id)
+        flash(
+            request,
+            "Google sign-in failed while saving your connection. Please check your OAuth Client ID/Secret in Connected accounts and try again.",
+            "error",
+        )
         return RedirectResponse(return_path, status_code=303)
     request.session["project_id"] = project_id
     if intent == OAUTH_INTENT_REFRESH_TOKEN:
