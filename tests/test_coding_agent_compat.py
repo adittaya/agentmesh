@@ -145,6 +145,9 @@ def test_responses_multiturn_preserves_gemini_thought_signature(
     fn_calls = [i for i in output1 if i.get("type") == "function_call"]
     assert reasoning and reasoning[0].get("encrypted_content") == "sig-resp-1"
     assert fn_calls and fn_calls[0]["name"] == "get_weather"
+    # Signature also rides the function_call item itself (clients that drop
+    # reasoning items still carry it back on replay).
+    assert fn_calls[0].get("encrypted_content") == "sig-resp-1"
     assert fn_calls[0]["call_id"]
 
     r2 = client.post("/v1/responses", json={
@@ -261,7 +264,7 @@ def test_responses_streaming_emits_reasoning_and_completed_signature(
         if line.startswith("event: "):
             current_event = line[len("event: "):].strip()
         elif line.startswith("data: {") and current_event == "response.completed":
-            completed = json.loads(line[5:])
+            completed = json.loads(line[5:])["response"]
     assert completed is not None
     reasoning = [i for i in completed["output"] if i.get("type") == "reasoning"]
     assert any(i.get("encrypted_content") == "sig-stream-1" for i in reasoning), completed

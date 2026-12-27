@@ -1258,9 +1258,37 @@ function registerGeminiSignature(callId, signature) {
   if (!callId || !signature) return;
   if (signatureVault.size > 1000) signatureVault.clear();
   signatureVault.set(String(callId), String(signature));
+  // Durable copy in KV so later turns landing on a different isolate still
+  // find the signature (in-isolate memory alone is best-effort).
+  const env = requestContext.getStore()?.env;
+  if (env?.SIGVAULT) {
+    track(env.SIGVAULT.put(String(callId), String(signature), { expirationTtl: 86400 }).catch(() => {}));
+  }
 }
 function geminiSignatureFor(callId) {
   return callId ? signatureVault.get(String(callId)) : undefined;
+}
+
+async function primeSignatureVault(payload) {
+  const env = requestContext.getStore()?.env;
+  if (!env?.SIGVAULT) return;
+  const ids = new Set();
+  for (const m of payload?.messages || []) {
+    for (const c of m?.tool_calls || []) if (c?.id) ids.add(String(c.id));
+    if (Array.isArray(m?.content)) {
+      for (const p of m.content) {
+        if (p?.type === "tool_result" && p.tool_use_id) ids.add(String(p.tool_use_id));
+      }
+    }
+    if (m?.role === "tool" && m?.tool_call_id) ids.add(String(m.tool_call_id));
+  }
+  const missing = [...ids].filter((id) => !signatureVault.has(id));
+  await Promise.all(missing.map(async (id) => {
+    try {
+      const v = await env.SIGVAULT.get(id);
+      if (v) signatureVault.set(id, v);
+    } catch { /* noop */ }
+  }));
 }
 
 function geminiContents(payload, maps) {
@@ -1580,7 +1608,9 @@ function responsesToInternal(body) {
             arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}),
           },
         };
-        const pendingSig = pendingSignatures.length ? pendingSignatures.shift() : geminiSignatureFor(call.id);
+        const pendingSig = (typeof item.encrypted_content === "string" && item.encrypted_content)
+          || (pendingSignatures.length ? pendingSignatures.shift() : undefined)
+          || geminiSignatureFor(call.id);
         if (pendingSig) call.thought_signature = pendingSig;
         messages.push({ role: "assistant", content: "", tool_calls: [call] });
         continue;
@@ -1642,6 +1672,9 @@ function responsesFromInternal(response, model, responseId = null) {
       });
     }
   }
+  // (function_call items below also carry the signature in
+  // encrypted_content — Codex preserves that field on replay, unlike
+  // reasoning items it may strip from older turns.)
   if (response.text) {
     output.push({
       type: "message",
@@ -1660,6 +1693,7 @@ function responsesFromInternal(response, model, responseId = null) {
       name: String(fn.name || ""),
       arguments: String(fn.arguments ?? "{}"),
       status: "completed",
+      ...(call.thought_signature ? { encrypted_content: String(call.thought_signature) } : {}),
     });
   }
   const mappedUsage = mapUsageOpenAI(response.usage);
@@ -1809,6 +1843,7 @@ async function callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl) {
 }
 
 async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
+  await primeSignatureVault(payload).catch(() => {});
   const modelPath = cleanModelId(modelRow.provider_model_id);
   const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload, modelRow.provider_model_id));
   const data = await parseJsonResponse(resp);
@@ -1895,6 +1930,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
     body = buildMergedStreamBody(rawClientBody, modelRow.provider_model_id);
   } else if (spec.adapter === "gemini") {
     url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
+    await primeSignatureVault(payload).catch(() => {});
     body = geminiChatBody(payload, modelRow.provider_model_id);
   } else if (spec.adapter === "anthropic") {
     url = `${baseUrl}/messages`;
@@ -2449,7 +2485,7 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
   yield* closeReasoning();
   for (const item of [...fcItems.values()].sort((a, b) => a.outputIndex - b.outputIndex)) {
     yield ev("response.function_call_arguments.done", { item_id: item.itemId, output_index: item.outputIndex, name: item.name, arguments: item.args || "{}" });
-    yield ev("response.output_item.done", { output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: item.args || "{}", status: "completed" } });
+    yield ev("response.output_item.done", { output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: item.args || "{}", status: "completed", ...(item.thought_signature ? { encrypted_content: item.thought_signature } : {}) } });
   }
   const assembled = {
     text: textParts.join(""),
@@ -3557,7 +3593,7 @@ async function handleRequest(request, env) {
 export default {
   async fetch(request, env, ctx) {
     try {
-      const response = await requestContext.run({ ctx, startedAt: Date.now(), subrequests: 0 }, () => handleRequest(request, env));
+      const response = await requestContext.run({ ctx, startedAt: Date.now(), subrequests: 0, env }, () => handleRequest(request, env));
       if (!response.headers.has("x-request-id")) {
         const headers = new Headers(response.headers);
         headers.set("x-request-id", crypto.randomUUID());

@@ -68,7 +68,11 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
                         else json.dumps(item.get("arguments") or {}),
                     },
                 }
-                pending_sig = pending_signatures.pop(0) if pending_signatures else gemini_signature_for(call.get("id"))
+                pending_sig = (
+                    item.get("encrypted_content")
+                    if isinstance(item.get("encrypted_content"), str) and item.get("encrypted_content")
+                    else (pending_signatures.pop(0) if pending_signatures else gemini_signature_for(call.get("id")))
+                )
                 if pending_sig:
                     call["thought_signature"] = pending_sig
                 messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
@@ -159,14 +163,19 @@ def openai_responses_from_internal(
 
     for call in calls:
         fn = call.get("function") if isinstance(call.get("function"), dict) else call
-        output.append({
+        fc_item: dict[str, Any] = {
             "type": "function_call",
             "id": f"fc_{uuid.uuid4().hex[:24]}",
             "call_id": str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}"),
             "name": str(fn.get("name") or ""),
             "arguments": str(fn.get("arguments") or "{}"),
             "status": "completed",
-        })
+        }
+        # Codex preserves encrypted_content on function_call items across
+        # turns — a durable per-call signature carrier.
+        if call.get("thought_signature"):
+            fc_item["encrypted_content"] = str(call["thought_signature"])
+        output.append(fc_item)
 
     return {
         "id": response_id,

@@ -22,5 +22,9 @@ ENVIRONMENT = "production"
 #   CONTROL_API_TOKEN        – static control-plane token
 #   SUPABASE_SERVICE_ROLE_KEY – Supabase REST access
 
+[[kv_namespaces]]
+binding = "SIGVAULT"
+id = "67b1fcb043e94709a58b915f08219bca"
+
 [observability]
 enabled = true
