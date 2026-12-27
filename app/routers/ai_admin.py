@@ -187,6 +187,12 @@ async def _page(
                 ):
                     profile_quota = q
                     break
+        elif selected_profile and isinstance(selected_profile.get("config"), dict):
+            # Automatic-rotation profiles have no single pinned credential, so
+            # display the profile-level quota defaults saved in config_json.
+            defaults = selected_profile["config"].get("quota_defaults")
+            if isinstance(defaults, dict):
+                profile_quota = defaults
 
     return render(
         request,
@@ -1099,26 +1105,62 @@ async def ai_create_profile(
             priority=int(priority or 100),
             slug=slug,
         )
-        if record.credential_id and (
-            rpm_limit.strip()
-            or rpd_limit.strip()
-            or tpm_limit.strip()
-            or concurrency_limit.strip()
-            or quota_mode != "manual"
-            or quota_scope != "key"
-        ):
-            await limits.set_quota(
-                db,
-                provider_key=record.provider_key,
-                credential_id=record.credential_id,
-                model_id=record.model_id,
-                rpm_limit=_parse_limit(rpm_limit),
-                rpd_limit=_parse_limit(rpd_limit),
-                tpm_limit=_parse_limit(tpm_limit),
-                concurrency_limit=_parse_limit(concurrency_limit),
-                quota_mode=quota_mode if quota_mode in limits.QUOTA_MODES else "manual",
-                quota_scope=quota_scope if quota_scope in limits.QUOTA_SCOPES else "key",
+        if record and record.model_id:
+            parsed_rpm = _parse_limit(rpm_limit)
+            parsed_rpd = _parse_limit(rpd_limit)
+            parsed_tpm = _parse_limit(tpm_limit)
+            parsed_conc = _parse_limit(concurrency_limit)
+            parsed_mode = quota_mode if quota_mode in limits.QUOTA_MODES else "manual"
+            parsed_scope = quota_scope if quota_scope in limits.QUOTA_SCOPES else "key"
+            has_limit_input = bool(
+                rpm_limit.strip()
+                or rpd_limit.strip()
+                or tpm_limit.strip()
+                or concurrency_limit.strip()
+                or parsed_mode != "manual"
+                or parsed_scope != "key"
             )
+            if has_limit_input:
+                if record.credential_id:
+                    await limits.set_quota(
+                        db,
+                        provider_key=record.provider_key,
+                        credential_id=record.credential_id,
+                        model_id=record.model_id,
+                        rpm_limit=parsed_rpm,
+                        rpd_limit=parsed_rpd,
+                        tpm_limit=parsed_tpm,
+                        concurrency_limit=parsed_conc,
+                        quota_mode=parsed_mode,
+                        quota_scope=parsed_scope,
+                    )
+                else:
+                    cfg = catalog.loads(record.config_json, {})
+                    if not isinstance(cfg, dict):
+                        cfg = {}
+                    cfg["quota_defaults"] = {
+                        "rpm_limit": parsed_rpm,
+                        "rpd_limit": parsed_rpd,
+                        "tpm_limit": parsed_tpm,
+                        "concurrency_limit": parsed_conc,
+                        "quota_mode": parsed_mode,
+                        "quota_scope": parsed_scope,
+                    }
+                    record.config_json = catalog.dumps(cfg)
+                    await db.commit()
+                    for cred in await catalog.list_credentials(db, record.provider_key):
+                        await limits.set_quota(
+                            db,
+                            provider_key=record.provider_key,
+                            credential_id=cred.id,
+                            model_id=record.model_id,
+                            rpm_limit=parsed_rpm,
+                            rpd_limit=parsed_rpd,
+                            tpm_limit=parsed_tpm,
+                            concurrency_limit=parsed_conc,
+                            quota_mode=parsed_mode,
+                            quota_scope=parsed_scope,
+                        )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
@@ -1162,37 +1204,76 @@ async def ai_update_profile(
             priority=int(priority or 100),
             enabled=enabled in {"on", "true", "1"},
         )
-        if record and record.credential_id and record.model_id:
-            credential = await catalog.get_credential(db, record.credential_id)
-            model = await catalog.get_model(db, record.model_id)
-            if (
-                credential
-                and model
-                and credential.provider_key == record.provider_key
-                and model.provider_key == record.provider_key
-            ):
-                has_limit_input = bool(
-                    rpm_limit.strip()
-                    or rpd_limit.strip()
-                    or tpm_limit.strip()
-                    or concurrency_limit.strip()
-                    or quota_mode != "manual"
-                    or quota_scope != "key"
-                )
-                existing_quota = await limits.get_quota(db, record.credential_id, record.model_id)
-                if has_limit_input or existing_quota is not None:
-                    await limits.set_quota(
-                        db,
-                        provider_key=record.provider_key,
-                        credential_id=record.credential_id,
-                        model_id=record.model_id,
-                        rpm_limit=_parse_limit(rpm_limit),
-                        rpd_limit=_parse_limit(rpd_limit),
-                        tpm_limit=_parse_limit(tpm_limit),
-                        concurrency_limit=_parse_limit(concurrency_limit),
-                        quota_mode=quota_mode if quota_mode in limits.QUOTA_MODES else "manual",
-                        quota_scope=quota_scope if quota_scope in limits.QUOTA_SCOPES else "key",
-                    )
+        if record and record.model_id:
+            parsed_rpm = _parse_limit(rpm_limit)
+            parsed_rpd = _parse_limit(rpd_limit)
+            parsed_tpm = _parse_limit(tpm_limit)
+            parsed_conc = _parse_limit(concurrency_limit)
+            parsed_mode = quota_mode if quota_mode in limits.QUOTA_MODES else "manual"
+            parsed_scope = quota_scope if quota_scope in limits.QUOTA_SCOPES else "key"
+            has_limit_input = bool(
+                rpm_limit.strip()
+                or rpd_limit.strip()
+                or tpm_limit.strip()
+                or concurrency_limit.strip()
+                or parsed_mode != "manual"
+                or parsed_scope != "key"
+            )
+            if record.credential_id:
+                credential = await catalog.get_credential(db, record.credential_id)
+                model = await catalog.get_model(db, record.model_id)
+                if (
+                    credential
+                    and model
+                    and credential.provider_key == record.provider_key
+                    and model.provider_key == record.provider_key
+                ):
+                    existing_quota = await limits.get_quota(db, record.credential_id, record.model_id)
+                    if has_limit_input or existing_quota is not None:
+                        await limits.set_quota(
+                            db,
+                            provider_key=record.provider_key,
+                            credential_id=record.credential_id,
+                            model_id=record.model_id,
+                            rpm_limit=parsed_rpm,
+                            rpd_limit=parsed_rpd,
+                            tpm_limit=parsed_tpm,
+                            concurrency_limit=parsed_conc,
+                            quota_mode=parsed_mode,
+                            quota_scope=parsed_scope,
+                        )
+            else:
+                # Automatic-rotation profile (no single pinned credential):
+                # persist defaults in profile.config_json so the form always
+                # shows the saved values, AND apply them to all enabled keys
+                # for this provider + model so rotation actually enforces them.
+                cfg = catalog.loads(record.config_json, {})
+                if not isinstance(cfg, dict):
+                    cfg = {}
+                cfg["quota_defaults"] = {
+                    "rpm_limit": parsed_rpm,
+                    "rpd_limit": parsed_rpd,
+                    "tpm_limit": parsed_tpm,
+                    "concurrency_limit": parsed_conc,
+                    "quota_mode": parsed_mode,
+                    "quota_scope": parsed_scope,
+                }
+                record.config_json = catalog.dumps(cfg)
+                await db.commit()
+                if has_limit_input:
+                    for cred in await catalog.list_credentials(db, record.provider_key):
+                        await limits.set_quota(
+                            db,
+                            provider_key=record.provider_key,
+                            credential_id=cred.id,
+                            model_id=record.model_id,
+                            rpm_limit=parsed_rpm,
+                            rpd_limit=parsed_rpd,
+                            tpm_limit=parsed_tpm,
+                            concurrency_limit=parsed_conc,
+                            quota_mode=parsed_mode,
+                            quota_scope=parsed_scope,
+                        )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
