@@ -5,16 +5,19 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.security import (
     CSRF_SESSION_KEY,
     get_csrf_token,
+    hash_api_key,
     require_site_auth,
     validate_csrf,
 )
+from app.ai.models import AIProfileToken
 from app.services.accounts import (
     authenticate_owner,
     change_owner_password,
@@ -23,6 +26,7 @@ from app.services.accounts import (
     get_user_by_id,
 )
 from app.templating import flash, render
+from app.models import utcnow
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
@@ -77,6 +81,84 @@ async def login_page(request: Request, db: DbDep) -> Any:
         flash(request, "Create the owner account first.", "info")
         return RedirectResponse("/signup", status_code=303)
     return render(request, "auth.html", mode="login", current_page="account")
+
+
+# ── Auth verification endpoint for Cloudflare Gateway Worker ────────────────
+# The Cloudflare gateway calls this to verify bearer tokens against Render's
+# database. No migration to D1 needed — tokens work immediately.
+@public_router.post("/auth/verify")
+async def verify_api_token(
+    request: Request,
+    db: DbDep,
+) -> Any:
+    """Verify a bearer token against Render's database.
+
+    Called by the Cloudflare AI gateway to authenticate profile tokens
+    without requiring migration to Cloudflare D1.
+    """
+    from app.security import extractBearer, hash_api_key
+    from app.ai.profile_tokens import find_valid_profile_token
+    from app.ai import catalog
+
+    supplied = extractBearer(request.headers.get("authorization"))
+    if not supplied:
+        return JSONResponse(
+            status_code=401,
+            content={"error": {"message": "Missing bearer token", "code": "missing_token"}},
+        )
+
+    # Look up API key
+    try:
+        record = await db.scalar(
+            select(ApiKey).where(
+                ApiKey.key_hash == hash_api_key(supplied),
+                ApiKey.project_id == "default",
+                ApiKey.revoked_at.is_(None),
+            )
+        )
+        if record is not None:
+            expires_at = record.expires_at
+            if expires_at is None or expires_at > utcnow():
+                return JSONResponse(
+                    status_code=200,
+                    content={
+                        "valid": True,
+                        "kind": "api_key",
+                        "key_id": record.id,
+                        "key_name": record.name,
+                        "scopes": record.scopes or "*",
+                    },
+                )
+    except Exception:
+        pass
+
+    # Look up profile token
+    try:
+        row = await db.scalar(
+            select(AIProfileToken).where(
+                AIProfileToken.key_hash == hash_api_key(supplied),
+                AIProfileToken.project_id == "default",
+            )
+        )
+        if row:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "valid": True,
+                    "kind": "profile_token",
+                    "key_id": row.id,
+                    "key_name": row.name,
+                    "profile_id": row.profile_id,
+                    "scopes": ["ai_gateway"],
+                },
+            )
+    except Exception:
+        pass
+
+    return JSONResponse(
+        status_code=401,
+        content={"error": {"message": "Invalid or missing API token", "code": "invalid_token"}},
+    )
 
 
 @public_router.post("/login")
