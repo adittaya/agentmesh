@@ -57,12 +57,12 @@ function subrequestsUsed() {
   return requestContext.getStore()?.subrequests || 0;
 }
 
-function overSubrequestBudget(limit = 42) {
+function overSubrequestBudget(limit = 36) {
   return subrequestsUsed() > limit;
 }
 
 function subrequestBudgetOk() {
-  return subrequestsUsed() <= 38;
+  return subrequestsUsed() <= 30;
 }
 
 function logTiming(fields) {
@@ -755,7 +755,7 @@ async function selectCredential(env, providerKey, rotation, exclude, model) {
 function markSuccess(env, credential) {
   // Fire-and-forget (tracked via waitUntil): clients must not wait on a
   // bookkeeping write after generation/stream-open has already succeeded.
-  if (overSubrequestBudget(44)) return;
+  if (overSubrequestBudget(36)) return;
   track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
     status: "healthy",
     consecutive_failures: 0,
@@ -877,7 +877,7 @@ async function applyFailure(env, credential, decision, error, model, parkHinted)
     quota_reset_at: patch.quota_reset_at,
     last_error: patch.last_error,
   });
-  track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, patch));
+  if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_provider_credentials", credential.id, patch));
   if (subrequestBudgetOk()) track(sbInsert(env, "ai_error_logs", {
     id: crypto.randomUUID(),
     project_id: DEFAULT_PROJECT,
@@ -1128,6 +1128,15 @@ function geminiGenerationConfig(options, modelId = "") {
   if (typeof opts.thinking_summaries === "string") thinking.includeThoughts = opts.thinking_summaries.trim().toLowerCase() === "auto";
   else if (opts.thinking && typeof opts.thinking === "object" && opts.thinking.type === "enabled") thinking.includeThoughts ??= true;
   if (opts.thinkingConfig && typeof opts.thinkingConfig === "object") Object.assign(thinking, opts.thinkingConfig);
+  // Default thinking level MEDIUM for thinking models when the client did
+  // not specify one: Gemini defaults to HIGH, whose silent pre-output
+  // reasoning (often minutes) trips coding-agent stream watchdogs into
+  // reconnect loops. Google recommends MEDIUM for interactive coding;
+  // explicit client effort (thinking_level / reasoning_effort / output_config
+  // / Anthropic thinking budgets) always wins above.
+  if (!thinking.thinkingLevel && isGeminiThinkingModel(modelId)) {
+    thinking.thinkingLevel = "MEDIUM";
+  }
   // Default thought summaries ON for thinking models: Gemini otherwise spends
   // minutes silently reasoning at the default HIGH thinking level while the
   // client shows a frozen spinner. Summaries stream as reasoning_content /
@@ -1586,6 +1595,10 @@ function responsesToInternal(body) {
     if (body[key] != null) options[key] = body[key];
   }
   if (body.previous_response_id) options.previous_response_id = String(body.previous_response_id);
+  const reasoningOpt = body.reasoning && typeof body.reasoning === "object" ? body.reasoning : null;
+  if (reasoningOpt && typeof reasoningOpt.effort === "string" && reasoningOpt.effort) {
+    options.thinking_level = reasoningOpt.effort;
+  }
   // Structured output: Responses text.format -> internal response_format,
   // which each provider adapter translates natively where supported.
   const textFormat = body.text && typeof body.text === "object" ? body.text.format : null;
@@ -2038,7 +2051,21 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
     // e.g. Gemini thinking models) is still being opened/rotated.
     yield openAIChunkFrame(requestedModel, chunkId, created, { role: "assistant", content: "" });
     try {
-      streamHandle = await streamHandleOrFn();
+      // Periodic empty chunks while a slow upstream opens: event-based
+      // client watchdogs (OpenCode/Codex) reset on events, not comments.
+      let opened = null;
+      let openError = null;
+      const openWrapped = streamHandleOrFn().then(
+        (h) => { opened = h; },
+        (e) => { openError = e; },
+      );
+      while (!opened && !openError) {
+        await Promise.race([openWrapped, sleep(15000)]);
+        if (opened || openError) break;
+        yield openAIChunkFrame(requestedModel, chunkId, created, { content: "" });
+      }
+      if (openError) throw openError;
+      streamHandle = opened;
     } catch (err) {
       console.error("chat stream open error", err?.message || err);
       yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
@@ -2067,9 +2094,9 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
       yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
     }
   } catch (err) {
-    // Mid-stream upstream failure: surface an explicit error frame instead of
-    // silently truncating (which clients report as "ended without
-    // finish_reason"). Never fabricate a successful finish.
+    // Mid-stream upstream failure: explicit error frame instead of silently
+    // truncating (clients report that as "ended without finish_reason").
+    // Never fabricate a successful finish.
     console.error("chat stream error", err?.message || err);
     yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
   }
@@ -2115,10 +2142,23 @@ async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
     });
 
     // Lazy open after message_start so slow upstreams don't stall headers.
+    // Periodic ping events while waiting keep client watchdogs alive.
     let streamHandle = streamHandleOrFn;
     if (typeof streamHandleOrFn === "function") {
       try {
-        streamHandle = await streamHandleOrFn();
+        let opened = null;
+        let openError = null;
+        const openWrapped = streamHandleOrFn().then(
+          (h) => { opened = h; },
+          (e) => { openError = e; },
+        );
+        while (!opened && !openError) {
+          await Promise.race([openWrapped, sleep(15000)]);
+          if (opened || openError) break;
+          yield anthropicSseEvent("ping", { type: "ping" });
+        }
+        if (openError) throw openError;
+        streamHandle = opened;
       } catch (err) {
         console.error("anthropic stream open error", err?.message || err);
         yield anthropicSseEvent("error", {
@@ -2214,23 +2254,9 @@ async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
   yield* withIdlePings(gen);
 }
 
-async function* streamToResponsesSSE(streamHandleOrFn, requestedModel, opts = {}) {
-  const responseId = opts.responseId || `resp_${crypto.randomUUID().replace(/-/g, "")}`;
+async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
+  const responseId = `resp_${crypto.randomUUID().replace(/-/g, "")}`;
   yield `event: response.created\ndata: ${JSON.stringify({ id: responseId, object: "response", created: Math.floor(Date.now() / 1000), model: requestedModel, output: [], usage: {} })}\n\n`;
-  let streamHandle = streamHandleOrFn;
-  if (typeof streamHandleOrFn === "function") {
-    // Lazy open after response.created: clients (Codex) watchdog streams
-    // that stay silent while a slow upstream opens; emitting created first
-    // keeps the stream visibly alive and lets keepalives flow meanwhile.
-    try {
-      streamHandle = await streamHandleOrFn();
-    } catch (err) {
-      console.error("responses stream open error", err?.message || err);
-      yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
-      yield "data: [DONE]\n\n";
-      return;
-    }
-  }
   const textParts = [];
   const toolCalls = [];
   let usage = null;
@@ -2239,11 +2265,43 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel, opts = {}
   const fcItems = new Map();
   // Reasoning (thought summaries) streams as proper Responses reasoning
   // events so clients like Codex show activity during long thinking instead
-  // of a frozen spinner. The reasoning item occupies output_index 0; the
-  // message item (if any) follows at index 1.
+  // of a frozen spinner. The reasoning item occupies output_index 0; later
+  // items (message, function calls) follow in start order.
   let reasoningId = null;
   let reasoningText = "";
   let reasoningDone = false;
+  let streamHandle = streamHandleOrFn;
+  if (typeof streamHandleOrFn === "function") {
+    // Lazy open after response.created: clients (Codex) watchdog streams
+    // that stay silent while a slow upstream opens; emitting created first
+    // plus periodic reasoning events keeps the stream visibly alive.
+    try {
+      let opened = null;
+      let openError = null;
+      const openWrapped = streamHandleOrFn().then(
+        (h) => { opened = h; },
+        (e) => { openError = e; },
+      );
+      while (!opened && !openError) {
+        await Promise.race([openWrapped, sleep(15000)]);
+        if (opened || openError) break;
+        if (!reasoningId) {
+          reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+          nextOutputIndex = 1;
+          yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } })}\n\n`;
+          yield `event: response.reasoning_summary_part.added\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } })}\n\n`;
+        }
+        yield `event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, delta: "" })}\n\n`;
+      }
+      if (openError) throw openError;
+      streamHandle = opened;
+    } catch (err) {
+      console.error("responses stream open error", err?.message || err);
+      yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
+      yield "data: [DONE]\n\n";
+      return;
+    }
+  }
   async function* closeReasoning() {
     if (!reasoningId || reasoningDone) return;
     reasoningDone = true;
@@ -2373,9 +2431,15 @@ async function* streamToGeminiSSE(streamHandleOrFn, requestedModel) {
 
 function generatorToResponse(gen, headers = {}) {
   const encoder = new TextEncoder();
+  // Capture the request ALS store now: pulls happen after the handler
+  // returns, outside the run() scope, and without the store subrequest
+  // counting/timing silently disables itself on lazy-open streams.
+  const store = requestContext.getStore();
+  const withStore = (fn) => (store ? requestContext.run(store, fn) : fn());
   let pending = null;
   const stream = new ReadableStream({
     async pull(controller) {
+      return withStore(async () => {
       try {
         if (!pending) pending = gen.next();
         const TIMEOUT = Symbol("keepalive-timeout");
@@ -2398,10 +2462,13 @@ function generatorToResponse(gen, headers = {}) {
         console.error("stream translation error", err?.message || err);
         try { controller.close(); } catch { /* noop */ }
       }
+      });
     },
     async cancel() {
-      pending = null;
-      try { await gen.return?.(); } catch { /* noop */ }
+      return withStore(async () => {
+        pending = null;
+        try { await gen.return?.(); } catch { /* noop */ }
+      });
     },
   });
   return new Response(stream, {
@@ -2476,7 +2543,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         let verified = false;
         const attemptsHere = 2 + (modelHasHints ? 1 : 0);
         for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
-          if (overSubrequestBudget(44)) break;
+          if (overSubrequestBudget(36)) break;
           try {
             const value = await invoke(spec, key, model, baseUrl, cred);
             return { value };

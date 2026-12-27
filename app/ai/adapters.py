@@ -715,6 +715,13 @@ def _gemini_generation_config(options: dict[str, Any], model: str = "") -> dict[
     native_thinking = options.get("thinkingConfig")
     if isinstance(native_thinking, dict):
         thinking.update(native_thinking)
+    # Default thinking level MEDIUM for thinking models when the client did
+    # not specify one: Gemini defaults to HIGH, whose silent pre-output
+    # reasoning (often minutes) trips coding-agent stream watchdogs into
+    # reconnect loops. Google recommends MEDIUM for interactive coding;
+    # explicit client effort always wins above.
+    if not thinking.get("thinkingLevel") and _is_gemini_thinking_model(model):
+        thinking["thinkingLevel"] = "MEDIUM"
     # Default thought summaries ON for thinking models: Gemini otherwise
     # spends minutes silently reasoning at the default HIGH thinking level
     # while clients show a frozen spinner. Summaries stream as

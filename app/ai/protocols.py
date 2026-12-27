@@ -101,6 +101,9 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
             options[key] = body[key]
     if body.get("previous_response_id"):
         options["previous_response_id"] = str(body["previous_response_id"])
+    reasoning_opt = body.get("reasoning") if isinstance(body.get("reasoning"), dict) else None
+    if reasoning_opt and isinstance(reasoning_opt.get("effort"), str) and reasoning_opt["effort"]:
+        options["thinking_level"] = reasoning_opt["effort"]
     text_block = body.get("text")
     text_format = text_block.get("format") if isinstance(text_block, dict) else None
     if isinstance(text_format, dict) and text_format.get("type") not in (None, "text"):
