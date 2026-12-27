@@ -247,36 +247,56 @@ async def google_oauth_callback(
     state: str | None = None,
     error: str | None = None,
 ) -> Any:
-    project_id = str(request.path_params.get("project_id") or get_project_id(db))
-    state_key = _oauth_state_key(project_id)
-    # Ensure google_oauth_callback is also reachable at /{project_id}/auth/google/callback.
-    saved = request.session.get(state_key)
-    intent = OAUTH_INTENT_CONNECT
-    if isinstance(saved, dict) and saved.get("intent") in {
-        OAUTH_INTENT_CONNECT,
-        OAUTH_INTENT_REFRESH_TOKEN,
-    }:
-        intent = str(saved["intent"])
-    return_path = _oauth_return_path(intent)
-    if isinstance(saved, dict) and str(saved.get("return_to") or "").startswith("/console"):
-        return_path = str(saved["return_to"])
-    if error:
-        request.session.pop(state_key, None)
-        flash(request, f"Google authorization was cancelled: {error}", "error")
-        return RedirectResponse(return_path, status_code=303)
-    request.session.pop(state_key, None)
-    if (
-        not isinstance(saved, dict)
-        or not state
-        or not hmac.compare_digest(str(saved.get("value", "")), state)
-        or (saved.get("project_id") and saved["project_id"] != project_id)
-    ):
-        flash(request, "Invalid Google OAuth state. Try connecting again.", "error")
-        return RedirectResponse(return_path, status_code=303)
-    if not code:
-        flash(request, "Google did not return an authorization code.", "error")
-        return RedirectResponse(return_path, status_code=303)
+    """Google OAuth callback — handles both /auth/google/callback and
+    /{project_id}/auth/google/callback (via router prefix). Every failure path
+    returns a redirect with a flash message so the browser never sees a raw
+    JSON error page."""
+
+    # Resolve the project: explicit path param (from {project_id} prefix) wins,
+    # then the DB-scoped project, then the default project. Never raise here —
+    # fallback to "default".
     try:
+        path_project_id = request.path_params.get("project_id")
+        resolved_project_id = str(path_project_id or get_project_id(db)) or "default"
+    except Exception:
+        logger.exception("Failed to resolve project for Google OAuth callback")
+        resolved_project_id = "default"
+
+    try:
+        state_key = _oauth_state_key(resolved_project_id)
+        saved = request.session.get(state_key)
+        intent = OAUTH_INTENT_CONNECT
+        if isinstance(saved, dict) and saved.get("intent") in {
+            OAUTH_INTENT_CONNECT,
+            OAUTH_INTENT_REFRESH_TOKEN,
+        }:
+            intent = str(saved["intent"])
+        return_path = _oauth_return_path(intent)
+        if isinstance(saved, dict) and str(saved.get("return_to") or "").startswith("/console"):
+            return_path = str(saved["return_to"])
+        if error:
+            try:
+                request.session.pop(state_key, None)
+            except Exception:
+                pass
+            flash(request, f"Google authorization was cancelled: {error}", "error")
+            return RedirectResponse(return_path, status_code=303)
+        try:
+            request.session.pop(state_key, None)
+        except Exception:
+            pass
+        if (
+            not isinstance(saved, dict)
+            or not state
+            or not hmac.compare_digest(str(saved.get("value", "")), state)
+            or (saved.get("project_id") and saved["project_id"] != resolved_project_id)
+        ):
+            flash(request, "Invalid Google OAuth state. Try connecting again.", "error")
+            return RedirectResponse(return_path, status_code=303)
+        if not code:
+            flash(request, "Google did not return an authorization code.", "error")
+            return RedirectResponse(return_path, status_code=303)
+
         config = await get_oauth_config(db, get_base_url(request))
         token_data = await exchange_google_code(db, code, config["redirect_uri"])
         if intent == OAUTH_INTENT_REFRESH_TOKEN and not str(
@@ -295,14 +315,22 @@ async def google_oauth_callback(
         flash(request, exc.message, "error")
         return RedirectResponse(return_path, status_code=303)
     except Exception:
-        logger.exception("Unexpected error during Google OAuth callback for project '%s'", project_id)
+        logger.exception(
+            "Unexpected error during Google OAuth callback for project '%s'", resolved_project_id
+        )
         flash(
             request,
-            "Google sign-in failed while saving your connection. Please check your OAuth Client ID/Secret in Connected accounts and try again.",
+            "Google sign-in failed while saving your connection. Please check your OAuth Client ID/Secret "
+            "in Connected accounts and try again.",
             "error",
         )
         return RedirectResponse(return_path, status_code=303)
-    request.session["project_id"] = project_id
+
+    # Post-success: persist project context and render the appropriate response.
+    try:
+        request.session["project_id"] = resolved_project_id
+    except Exception:
+        pass
     if intent == OAUTH_INTENT_REFRESH_TOKEN:
         refresh_token = str(token_data.get("refresh_token") or "")
         if not refresh_token:
@@ -313,8 +341,6 @@ async def google_oauth_callback(
                 "error",
             )
             return RedirectResponse(TOKEN_MANAGER_PATH, status_code=303)
-        # The refresh token is rendered once in this response. It is never
-        # flashed, stored in the session, logged or placed in a URL.
         return await _render_token_manager(request, db, refresh_token=refresh_token)
     flash(request, f"Connected Google account {connection.account or connection.label}.")
     return RedirectResponse("/connections", status_code=303)
