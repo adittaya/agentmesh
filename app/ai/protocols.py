@@ -123,10 +123,10 @@ def openai_responses_to_internal(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def openai_responses_from_internal(
-    response: ProviderResponse, *, model: str, request_body: dict[str, Any]
+    response: ProviderResponse, *, model: str, request_body: dict[str, Any], response_id: str | None = None
 ) -> dict[str, Any]:
     """Translate an internal ProviderResponse into an OpenAI Responses API object."""
-    response_id = f"resp_{uuid.uuid4().hex}"
+    response_id = response_id or f"resp_{uuid.uuid4().hex}"
     created = int(time.time())
 
     output: list[dict[str, Any]] = []
@@ -175,7 +175,7 @@ def openai_responses_from_internal(
 
 
 async def openai_responses_sse_events(
-    response: Any, *, model: str, request_body: dict[str, Any]
+    response: Any, *, model: str, request_body: dict[str, Any], response_id: str | None = None
 ) -> AsyncIterator[str]:
     """Yield SSE events for an OpenAI Responses API streaming response.
 
@@ -186,7 +186,7 @@ async def openai_responses_sse_events(
     Mid-stream upstream failures emit ``response.failed`` instead of a
     silently truncated stream.
     """
-    response_id = f"resp_{uuid.uuid4().hex}"
+    response_id = response_id or f"resp_{uuid.uuid4().hex}"
     created = int(time.time())
 
     yield _sse_event("response.created", {
@@ -322,7 +322,7 @@ async def openai_responses_sse_events(
             ],
             usage=usage or {},
         )
-        final = openai_responses_from_internal(assembled, model=model, request_body=request_body)
+        final = openai_responses_from_internal(assembled, model=model, request_body=request_body, response_id=response_id)
         if reasoning_text:
             final["output"].insert(0, {
                 "id": reasoning_id,
@@ -347,7 +347,7 @@ async def openai_responses_sse_events(
             "content_index": 0,
         })
 
-    final = openai_responses_from_internal(response, model=model, request_body=request_body)
+    final = openai_responses_from_internal(response, model=model, request_body=request_body, response_id=response_id)
     yield _sse_event("response.completed", final)
     yield "data: [DONE]\n\n"
 

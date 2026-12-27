@@ -61,7 +61,12 @@ def test_gemini_sse_translates_to_openai_chunks_and_preserves_xhigh(
 
     frames = _frames(resp.text)
     assert all(frame["object"] == "chat.completion.chunk" for frame in frames)
-    assert frames[0]["choices"][0]["delta"]["reasoning_content"] == "thinking"
+    # Lazy-open streams begin with an initial role chunk before upstream open.
+    assert frames[0]["choices"][0]["delta"].get("role") == "assistant"
+    reasoning_frames = [
+        f for f in frames if f["choices"][0]["delta"].get("reasoning_content")
+    ]
+    assert reasoning_frames and reasoning_frames[0]["choices"][0]["delta"]["reasoning_content"] == "thinking"
     assert "".join(f["choices"][0]["delta"].get("content", "") for f in frames) == "Hello world"
     assert frames[-1]["choices"][0]["finish_reason"] == "stop"
     assert frames[-1]["usage"] == {

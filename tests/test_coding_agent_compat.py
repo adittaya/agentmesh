@@ -338,3 +338,34 @@ def test_v1beta_models_list_and_generate_content(
     })
     assert gen.status_code == 200, gen.text
     assert gen.json()["candidates"][0]["content"]["parts"][0]["text"] == "ok"
+
+
+def test_tool_choice_translated_not_forwarded_raw(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex sends tool_choice; Gemini rejects it inside generationConfig
+    (unknown field). It must become toolConfig, and Anthropic tool_choice
+    must use Anthropic's {type: tool/any/auto/none} shape."""
+    _setup_gemini(client)
+    calls = _mock_provider(monkeypatch, lambda req: _gemini_json([{"text": "ok"}]))
+
+    resp = client.post("/v1/responses", json={
+        "model": "gw-compat",
+        "input": "Use get_weather for Paris.",
+        "tools": WEATHER_TOOL_RESPONSES,
+        "tool_choice": {"type": "function", "name": "get_weather"},
+    })
+    assert resp.status_code == 200, resp.text
+    sent = json.loads(calls[-1].content)
+    assert "tool_choice" not in sent.get("generationConfig", {})
+    assert sent["toolConfig"]["functionCallingConfig"] == {
+        "mode": "ANY",
+        "allowedFunctionNames": ["get_weather"],
+    }
+
+
+def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
+    _signin(client)
+    page = client.get("/ai/diagnostics")
+    assert page.status_code == 200, page.text
+    assert "Gateway diagnostics" in page.text

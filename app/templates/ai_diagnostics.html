@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Gateway diagnostics · AgentMesh{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">AI gateway</p>
+    <h1>Gateway diagnostics</h1>
+    <p class="page-subtitle">Compatibility checks for coding agents (Codex, OpenCode, Claude Code): authentication, model resolution, provider adapter, credential pool, and an optional live completion probe. Results never include API keys or credential material.</p>
+  </div>
+</header>
+
+<div class="card">
+  <div class="card-head"><h2>Run diagnostics</h2></div>
+  <form id="diag-form" onsubmit="return runDiagnostics(event)">
+    <label class="field-label" for="diag-token">API token (profile token or platform key)</label>
+    <input class="input" type="password" id="diag-token" autocomplete="off" placeholder="am_pt_..." required>
+    <p class="hint">Used only for this request from your browser; never stored or logged by this page.</p>
+    <label class="field-label" for="diag-model">Model (optional — leave blank for profile-token scope)</label>
+    <input class="input" type="text" id="diag-model" placeholder="models/gemini-4-helium">
+    <label class="field-label"><input type="checkbox" id="diag-live"> Live probe (one tiny completion through the provider)</label>
+    <div class="action-row" style="margin-top:12px">
+      <button type="submit" class="btn btn-primary" id="diag-run">Run diagnostics</button>
+      <span class="hint" id="diag-status"></span>
+    </div>
+  </form>
+</div>
+
+<div class="card" id="diag-results-card" hidden>
+  <div class="card-head"><h2>Results</h2><span class="hint" id="diag-summary"></span></div>
+  <div id="diag-results"></div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>Endpoints</h2></div>
+  <ul class="hint">
+    <li><code>GET /v1/capabilities</code> — protocols and features advertised to clients</li>
+    <li><code>POST /v1/gateway/diagnostics</code> — this page's backend (dry-run by default)</li>
+    <li><code>GET /v1/gateway/health</code> — database + credential pool health</li>
+    <li><code>GET /v1beta/models</code> — Gemini-style model listing for Google SDKs</li>
+  </ul>
+</div>
+
+<script>
+async function runDiagnostics(event) {
+  event.preventDefault();
+  const token = document.getElementById('diag-token').value.trim();
+  const model = document.getElementById('diag-model').value.trim();
+  const live = document.getElementById('diag-live').checked;
+  const status = document.getElementById('diag-status');
+  const card = document.getElementById('diag-results-card');
+  const results = document.getElementById('diag-results');
+  const summary = document.getElementById('diag-summary');
+  status.textContent = 'Running…';
+  try {
+    const resp = await fetch('/v1/gateway/diagnostics', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+      body: JSON.stringify({model: model || undefined, live: live}),
+    });
+    const data = await resp.json();
+    card.hidden = false;
+    summary.textContent = 'status: ' + (data.status || ('HTTP ' + resp.status)) + (data.latency_ms != null ? ' · ' + data.latency_ms + ' ms' : '') + (data.model ? ' · model: ' + data.model : '');
+    const rows = (data.checks || []).map(function (c) {
+      const badge = c.status === 'pass' ? 'badge-active' : (c.status === 'warn' ? 'badge-ai-usecase' : 'badge-expired');
+      return '<tr><td>' + escapeHtml(c.name) + '</td><td><span class="badge ' + badge + '">' + escapeHtml(c.status) + '</span></td><td class="mono">' + escapeHtml(c.detail || '') + '</td></tr>';
+    }).join('');
+    results.innerHTML = '<table class="table"><thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    if (!data.checks) {
+      results.innerHTML = '<p class="hint">' + escapeHtml(JSON.stringify(data)) + '</p>';
+    }
+    status.textContent = '';
+  } catch (err) {
+    status.textContent = 'Request failed: ' + err.message;
+  }
+  return false;
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, function (ch) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch];
+  });
+}
+</script>
+{% endblock %}

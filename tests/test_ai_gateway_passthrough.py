@@ -139,10 +139,13 @@ def test_gateway_forwards_unknown_fields_and_native_xhigh_verbatim(
         **{
             key: value
             for key, value in unknown_top_level.items()
-            if key != "stream_options"
+            if key not in {"stream_options", "tool_choice"}
         },
         "futureExtraBodyKey": "provider-decides",
     }
+    # tool_choice is translated to Gemini toolConfig, never forwarded raw
+    # inside generationConfig (Gemini rejects it there as an unknown field).
+    assert sent["toolConfig"] == {"functionCallingConfig": {"mode": "AUTO"}}
     assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "XHIGH"
     assert sent["generationConfig"]["unknownGenerationKnob"] == native_config["unknownGenerationKnob"]
 

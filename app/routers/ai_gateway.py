@@ -574,6 +574,45 @@ async def gateway_chat_completions(
             request, db, principal, str(body.get("model") or "")
         )
         payload = body if streaming else _build_payload(body)
+        if streaming:
+            chat_specs = [await catalog.resolve_provider(db, item.provider_key) for item in candidates]
+            raw_possible = bool(candidates) and all(
+                s is not None and s.adapter == "openai_compatible" for s in chat_specs
+            )
+            if not raw_possible:
+                # Lazy open: emit the initial role chunk before opening the
+                # upstream stream so slow-thinking providers (Gemini) don't
+                # stall response headers and trip client stream watchdogs.
+                async def _lazy_chat() -> Any:
+                    chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
+                    created = int(time.time())
+                    yield (
+                        f"data: {json.dumps({'id': chunk_id, 'object': 'chat.completion.chunk', 'created': created, 'model': response_model, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}, 'finish_reason': None}]}, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                    ).encode()
+                    try:
+                        stream, _served = await _route_and_call(
+                            db,
+                            candidates,
+                            payload,
+                            allow_profile_fallback=scoped_model is None,
+                            profile=profile,
+                            _invoke=_open_stream_invoke(response_model),
+                        )
+                    except GatewayError as exc:
+                        yield (
+                            f"data: {json.dumps({'error': {'message': exc.message, 'type': exc.type, 'code': exc.code}}, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                        ).encode()
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for frame in iter_chat_sse(stream):
+                        yield frame
+
+                return StreamingResponse(
+                    _lazy_chat(),
+                    status_code=200,
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
         response, served = await _route_and_call(
             db,
             candidates,
@@ -683,6 +722,56 @@ async def gateway_anthropic_messages(
         elif streaming:
             invoke = _open_stream_invoke(response_model)
         payload = body if raw_upstream else anthropic_compat.anthropic_payload(body)
+        if streaming and not raw_upstream:
+            # Lazy open after a manually emitted message_start (the
+            # translator's own first frame is skipped) so slow upstreams
+            # don't stall response headers.
+            async def _lazy_anthropic() -> Any:
+                yield anthropic_compat._event("message_start", {
+                    "type": "message_start",
+                    "message": {
+                        "id": f"msg_{uuid.uuid4().hex[:24]}",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": response_model,
+                        "content": [],
+                        "stop_reason": None,
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                })
+                try:
+                    stream, _served = await _route_and_call(
+                        db,
+                        candidates,
+                        payload,
+                        allow_profile_fallback=scoped_model is None,
+                        profile=profile,
+                        _invoke=invoke,
+                        extra_headers=forward_headers,
+                        preserve_upstream_status=True,
+                    )
+                except GatewayError as exc:
+                    yield anthropic_compat._event("error", {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": exc.message},
+                    })
+                    return
+                skipped_start = False
+                async for frame in anthropic_compat.iter_anthropic_sse(
+                    iter_chat_sse(stream), response_model
+                ):
+                    if not skipped_start:
+                        skipped_start = True
+                        continue
+                    yield frame
+
+            return StreamingResponse(
+                _lazy_anthropic(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
         response, served = await _route_and_call(
             db,
             candidates,
@@ -894,6 +983,44 @@ async def _responses_handler(
             "tools": internal.get("tools") or [],
             "_protocol": "openai_responses",
         }
+        if streaming:
+            # Lazy open after response.created (see chat handler): slow
+            # thinking upstreams must not stall response headers.
+            async def _lazy_responses() -> Any:
+                rid = f"resp_{uuid.uuid4().hex}"
+                yield (
+                    f"event: response.created\ndata: {json.dumps({'id': rid, 'object': 'response', 'created': int(time.time()), 'model': response_model, 'output': [], 'usage': {}}, ensure_ascii=False)}\n\n"
+                ).encode()
+                try:
+                    stream, _served = await _route_and_call(
+                        db,
+                        candidates,
+                        payload,
+                        allow_profile_fallback=scoped_model is None,
+                        profile=profile,
+                        _invoke=_open_stream_invoke(response_model),
+                    )
+                except GatewayError as exc:
+                    yield (
+                        f"event: response.failed\ndata: {json.dumps({'id': rid, 'type': 'response.failed', 'response': {'id': rid, 'object': 'response', 'status': 'failed', 'model': response_model, 'error': {'code': exc.code, 'message': exc.message}}}, ensure_ascii=False)}\n\n"
+                    ).encode()
+                    yield b"data: [DONE]\n\n"
+                    return
+                skipped_created = False
+                async for frame in openai_responses_sse_events(
+                    stream, model=response_model, request_body=body, response_id=rid
+                ):
+                    if not skipped_created:
+                        skipped_created = True
+                        continue
+                    yield frame
+
+            return StreamingResponse(
+                _lazy_responses(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
         response, served = await _route_and_call(
             db,
             candidates,
@@ -984,6 +1111,33 @@ async def _gemini_native_handler(
             "tools": internal.get("tools") or [],
             "_protocol": "gemini_native",
         }
+        if streaming:
+            async def _lazy_gemini_stream() -> Any:
+                yield b": keepalive\n\n"
+                try:
+                    stream, _served = await _route_and_call(
+                        db,
+                        candidates,
+                        payload,
+                        allow_profile_fallback=scoped_model is None,
+                        profile=profile,
+                        _invoke=_open_stream_invoke(response_model),
+                    )
+                except GatewayError as exc:
+                    yield (
+                        f"data: {json.dumps({'error': {'message': exc.message, 'type': exc.type, 'code': exc.code}}, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                    ).encode()
+                    yield b"data: [DONE]\n\n"
+                    return
+                async for frame in iter_chat_sse(stream):
+                    yield frame
+
+            return StreamingResponse(
+                _lazy_gemini_stream(),
+                status_code=200,
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
         response, served = await _route_and_call(
             db,
             candidates,

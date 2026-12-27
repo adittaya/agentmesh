@@ -564,6 +564,9 @@ _GEMINI_HANDLED_OPTION_KEYS: frozenset[str] = frozenset(
         # OpenAI Chat streaming knob (stream_options.include_usage); Gemini's
         # generationConfig has no equivalent and rejects the field.
         "stream_options",
+        # OpenAI tool_choice is translated to Gemini toolConfig (see
+        # _gemini_tool_config); forwarding it raw is rejected by Gemini.
+        "tool_choice",
     }
 )
 
@@ -936,6 +939,42 @@ def _gemini_contents(
     return contents
 
 
+def _gemini_tool_config(
+    options: dict[str, Any], forward: dict[str, str] | None = None
+) -> dict[str, Any] | None:
+    """Translate OpenAI ``tool_choice`` to Gemini ``toolConfig``.
+
+    Forwarding tool_choice raw inside generationConfig is rejected by
+    Gemini as an unknown field; the supported shape is
+    ``toolConfig.functionCallingConfig.{mode, allowedFunctionNames}``.
+    Allowed names use the sanitized declaration names.
+    """
+
+    choice = (options or {}).get("tool_choice")
+    if choice is None:
+        return None
+    mode: str | None = None
+    allowed: list[str] | None = None
+    if isinstance(choice, str):
+        mode = {"auto": "AUTO", "none": "NONE", "required": "ANY"}.get(choice)
+    elif isinstance(choice, dict):
+        if choice.get("type") == "function" and choice.get("name"):
+            mode = "ANY"
+            allowed = [_gemini_safe_function_name(str(choice["name"]), forward)]
+        elif choice.get("type") == "none":
+            mode = "NONE"
+        elif choice.get("type") == "required":
+            mode = "ANY"
+        elif choice.get("type") == "auto":
+            mode = "AUTO"
+    if not mode:
+        return None
+    config: dict[str, Any] = {"mode": mode}
+    if allowed:
+        config["allowedFunctionNames"] = allowed
+    return {"functionCallingConfig": config}
+
+
 def _gemini_chat_body(payload: dict[str, Any], model: str = "") -> dict[str, Any]:
     """Build the native Gemini generateContent request body."""
 
@@ -956,6 +995,9 @@ def _gemini_chat_body(payload: dict[str, Any], model: str = "") -> dict[str, Any
     tools = _gemini_tools(payload.get("tools"), maps)
     if tools:
         body["tools"] = tools
+    tool_config = _gemini_tool_config(options, maps[0])
+    if tool_config:
+        body["toolConfig"] = tool_config
     return body
 
 
@@ -1098,12 +1140,20 @@ def _anthropic_chat_body(payload: dict[str, Any], model: str) -> dict[str, Any]:
     if payload.get("system"):
         body["system"] = str(payload["system"])
     # Forward unrecognized/future options verbatim; the provider decides validity.
-    handled = {"max_tokens", "temperature", "messages", "model", "tools"}
+    handled = {"max_tokens", "temperature", "messages", "model", "tools", "tool_choice"}
     for key, value in options.items():
         if key not in handled and value is not None:
             body[key] = value
     if options.get("temperature") is not None:
         body["temperature"] = float(options["temperature"])
+    tool_choice = options.get("tool_choice")
+    if isinstance(tool_choice, str):
+        body["tool_choice"] = {"type": "any"} if tool_choice == "required" else {"type": "none"} if tool_choice == "none" else {"type": "auto"}
+    elif isinstance(tool_choice, dict):
+        if tool_choice.get("type") == "function" and tool_choice.get("name"):
+            body["tool_choice"] = {"type": "tool", "name": str(tool_choice["name"])}
+        elif tool_choice.get("type") in {"auto", "any", "none"}:
+            body["tool_choice"] = {"type": tool_choice["type"]}
     tools = payload.get("tools")
     if isinstance(tools, list) and tools:
         converted: list[dict[str, Any]] = []
@@ -1353,7 +1403,12 @@ async def open_chat_stream(
     url, payload, tool_name_map = _native_stream_body(spec, body, model, base_url)
     headers = auth_headers(spec, api_key)
     headers["Accept"] = "text/event-stream"
-    client = httpx.AsyncClient(timeout=timeout, limits=HTTPX_LIMITS)
+    # Stream opens wait for upstream headers, which thinking models delay
+    # until the first chunk (legitimately minutes): use a long read timeout
+    # so slow-but-valid generations aren't aborted into key rotation.
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, read=max(timeout, 300.0)), limits=HTTPX_LIMITS
+    )
     try:
         request = httpx.Request("POST", url, headers=headers, json=payload)
         response = await client.send(request, stream=True)
@@ -1460,7 +1515,12 @@ async def open_raw_messages_stream(
     if extra_headers:
         headers.update(extra_headers)
     headers["Accept"] = "text/event-stream"
-    client = httpx.AsyncClient(timeout=timeout, limits=HTTPX_LIMITS)
+    # Stream opens wait for upstream headers, which thinking models delay
+    # until the first chunk (legitimately minutes): use a long read timeout
+    # so slow-but-valid generations aren't aborted into key rotation.
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout, read=max(timeout, 300.0)), limits=HTTPX_LIMITS
+    )
     try:
         request = httpx.Request(
             "POST",

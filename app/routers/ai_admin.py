@@ -311,6 +311,11 @@ async def ai_gateway(request: Request, db: DbDep):
     return await _page(request, db, "gateway")
 
 
+@dashboard_router.get("/ai/diagnostics")
+async def ai_diagnostics(request: Request):
+    return render(request, "ai_diagnostics.html", current_page="ai")
+
+
 @dashboard_router.get("/ai/analytics")
 async def ai_analytics(request: Request, db: DbDep):
     return await _page(request, db, "analytics")

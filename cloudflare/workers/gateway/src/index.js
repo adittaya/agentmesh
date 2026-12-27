@@ -87,6 +87,10 @@ const PROVIDERS = {
 
 const DEFAULT_TIMEOUT_MS = 90000;
 const MAX_KEYS_PER_MODEL = 10;
+// Delay before launching the single hedged duplicate attempt (see
+// runHedged in executeWithRotation). Sized near the observed p90
+// time-to-first-result for thinking models; one duplicate max.
+const HEDGE_DELAY_MS = 20000;
 const DEFAULT_PROJECT = "default";
 const ALL_SCOPES = "*";
 const KNOWN_SCOPES = new Set(["sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "github_mcp", "google_drive", "packages", "ai_gateway", "admin"]);
@@ -933,7 +937,11 @@ async function responseError(resp) {
 async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, timeoutMs = DEFAULT_TIMEOUT_MS, stream = false } = {}) {
   bumpSubrequests();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Streaming opens wait for upstream headers, which thinking models (Gemini)
+  // delay until the first chunk is ready — legitimately minutes. A 90s total
+  // abort there churns keys and fails requests that would have succeeded.
+  const effectiveTimeoutMs = stream ? Math.max(timeoutMs, 600000) : timeoutMs;
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
   let resp;
   try {
     resp = await fetch(url, {
@@ -1056,7 +1064,7 @@ function openaiChatUpstreamBody(spec, modelRow, payload) {
 const GEMINI_HANDLED_OPTION_KEYS = new Set([
   "generationConfig", "thinkingConfig", "thinking_level", "reasoning_effort", "thinking_summaries",
   "response_schema", "responseSchema", "response_format", "systemInstruction", "messages", "prompt",
-  "stream", "tools", "model", "stop_sequences", "thinking", "_protocol", "stream_options",
+  "stream", "tools", "model", "stop_sequences", "thinking", "_protocol", "stream_options", "tool_choice",
 ]);
 const GEMINI_UNSUPPORTED_SCHEMA_KEYS = new Set([
   "$schema", "$id", "$ref", "$comment", "$defs", "definitions", "additionalProperties", "additionalItems",
@@ -1303,6 +1311,25 @@ function geminiContents(payload, maps) {
   return contents;
 }
 
+function geminiToolConfig(options, maps) {
+  const tc = (options || {}).tool_choice;
+  if (tc == null) return null;
+  let mode = null;
+  let allowed = null;
+  if (typeof tc === "string") {
+    mode = { auto: "AUTO", none: "NONE", required: "ANY" }[tc] || null;
+  } else if (typeof tc === "object") {
+    if (tc.type === "function" && tc.name) { mode = "ANY"; allowed = [geminiSafeName(String(tc.name), maps)]; }
+    else if (tc.type === "none") mode = "NONE";
+    else if (tc.type === "required") mode = "ANY";
+    else if (tc.type === "auto") mode = "AUTO";
+  }
+  if (!mode) return null;
+  const cfg = { mode };
+  if (allowed) cfg.allowedFunctionNames = allowed;
+  return { functionCallingConfig: cfg };
+}
+
 function geminiChatBody(payload, modelId = "") {
   const maps = geminiToolNameMaps(payload.tools);
   // Internal only (never sent upstream): lets response parsing restore the
@@ -1316,6 +1343,8 @@ function geminiChatBody(payload, modelId = "") {
   else if (systemInstruction && typeof systemInstruction === "object") body.systemInstruction = systemInstruction;
   const tools = geminiTools(payload.tools, maps);
   if (tools.length) body.tools = tools;
+  const toolConfig = geminiToolConfig(payload.options || {}, maps);
+  if (toolConfig) body.toolConfig = toolConfig;
   return body;
 }
 
@@ -1366,9 +1395,16 @@ function anthropicChatBody(payload, modelId) {
     messages: anthropicContent(payload),
   };
   if (payload.system) body.system = String(payload.system);
-  const handled = new Set(["max_tokens", "temperature", "messages", "model", "tools"]);
+  const handled = new Set(["max_tokens", "temperature", "messages", "model", "tools", "tool_choice"]);
   for (const [k, v] of Object.entries(options)) if (!handled.has(k) && v != null) body[k] = v;
   if (options.temperature != null) body.temperature = parseFloat(String(options.temperature));
+  const tc = options.tool_choice;
+  if (typeof tc === "string") {
+    body.tool_choice = tc === "required" ? { type: "any" } : tc === "none" ? { type: "none" } : { type: "auto" };
+  } else if (tc && typeof tc === "object") {
+    if (tc.type === "function" && tc.name) body.tool_choice = { type: "tool", name: String(tc.name) };
+    else if (["auto", "any", "none"].includes(tc.type)) body.tool_choice = { type: tc.type };
+  }
   if (Array.isArray(payload.tools) && payload.tools.length) {
     body.tools = payload.tools.filter((t) => t && typeof t === "object").map((tool) => {
       const fn = tool.function && typeof tool.function === "object" ? tool.function : tool;
@@ -1561,7 +1597,7 @@ function responsesToInternal(body) {
   return { messages, prompt: "", options, stream: !!body.stream, tools, _protocol: "openai_responses" };
 }
 
-function responsesFromInternal(response, model) {
+function responsesFromInternal(response, model, responseId = null) {
   const output = [];
   const calls = (response.tool_calls || []).filter((c) => c && typeof c === "object");
   // Reasoning items first, one per Gemini thought signature, carried as
@@ -1598,7 +1634,7 @@ function responsesFromInternal(response, model) {
     });
   }
   return {
-    id: `resp_${crypto.randomUUID().replace(/-/g, "")}`,
+    id: responseId || `resp_${crypto.randomUUID().replace(/-/g, "")}`,
     object: "response",
     created: Math.floor(Date.now() / 1000),
     model,
@@ -1992,9 +2028,39 @@ function openAIChunkFrame(model, chunkId, created, delta, finishReason = null, u
   return `data: ${JSON.stringify(chunk)}\n\n`;
 }
 
-async function* streamToOpenAISSE(streamHandle, requestedModel) {
+async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
   const chunkId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
   const created = Math.floor(Date.now() / 1000);
+  let streamHandle = streamHandleOrFn;
+  if (typeof streamHandleOrFn === "function") {
+    // Lazy open: emit the initial role chunk immediately so the client sees
+    // headers/first byte while the upstream (possibly slow to first chunk,
+    // e.g. Gemini thinking models) is still being opened/rotated.
+    yield openAIChunkFrame(requestedModel, chunkId, created, { role: "assistant", content: "" });
+    try {
+      streamHandle = await streamHandleOrFn();
+    } catch (err) {
+      console.error("chat stream open error", err?.message || err);
+      yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
+      yield "data: [DONE]\n\n";
+      return;
+    }
+    if (streamHandle?.adapter === "openai_compatible") {
+      // Fallback rotation changed provider: proxy raw bytes after our chunk.
+      try {
+        const reader = streamHandle.resp.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          yield value;
+        }
+      } catch (err) {
+        yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: "stream_error" } })}\n\n`;
+        yield "data: [DONE]\n\n";
+      }
+      return;
+    }
+  }
   try {
     for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
@@ -2033,7 +2099,7 @@ async function* withIdlePings(gen, intervalMs = 15000) {
   }
 }
 
-async function* streamToAnthropicSSE(streamHandle, requestedModel) {
+async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
   const messageId = `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -2047,6 +2113,21 @@ async function* streamToAnthropicSSE(streamHandle, requestedModel) {
       type: "message_start",
       message: { id: messageId, type: "message", role: "assistant", model: requestedModel, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
     });
+
+    // Lazy open after message_start so slow upstreams don't stall headers.
+    let streamHandle = streamHandleOrFn;
+    if (typeof streamHandleOrFn === "function") {
+      try {
+        streamHandle = await streamHandleOrFn();
+      } catch (err) {
+        console.error("anthropic stream open error", err?.message || err);
+        yield anthropicSseEvent("error", {
+          type: "error",
+          error: { type: "api_error", message: String(err?.message || "Upstream stream failed.") },
+        });
+        return;
+      }
+    }
 
     const closeActive = function* () {
       if (active !== null) {
@@ -2133,12 +2214,29 @@ async function* streamToAnthropicSSE(streamHandle, requestedModel) {
   yield* withIdlePings(gen);
 }
 
-async function* streamToResponsesSSE(streamHandle, requestedModel) {
-  const responseId = `resp_${crypto.randomUUID().replace(/-/g, "")}`;
+async function* streamToResponsesSSE(streamHandleOrFn, requestedModel, opts = {}) {
+  const responseId = opts.responseId || `resp_${crypto.randomUUID().replace(/-/g, "")}`;
   yield `event: response.created\ndata: ${JSON.stringify({ id: responseId, object: "response", created: Math.floor(Date.now() / 1000), model: requestedModel, output: [], usage: {} })}\n\n`;
+  let streamHandle = streamHandleOrFn;
+  if (typeof streamHandleOrFn === "function") {
+    // Lazy open after response.created: clients (Codex) watchdog streams
+    // that stay silent while a slow upstream opens; emitting created first
+    // keeps the stream visibly alive and lets keepalives flow meanwhile.
+    try {
+      streamHandle = await streamHandleOrFn();
+    } catch (err) {
+      console.error("responses stream open error", err?.message || err);
+      yield `event: response.failed\ndata: ${JSON.stringify({ id: responseId, type: "response.failed", response: { id: responseId, object: "response", status: "failed", model: requestedModel, error: { code: err?.code || "stream_error", message: String(err?.message || "Upstream stream failed.") } } })}\n\n`;
+      yield "data: [DONE]\n\n";
+      return;
+    }
+  }
   const textParts = [];
   const toolCalls = [];
   let usage = null;
+  let nextOutputIndex = 0;
+  let messageIndex = null;
+  const fcItems = new Map();
   // Reasoning (thought summaries) streams as proper Responses reasoning
   // events so clients like Codex show activity during long thinking instead
   // of a frozen spinner. The reasoning item occupies output_index 0; the
@@ -2161,6 +2259,7 @@ async function* streamToResponsesSSE(streamHandle, requestedModel) {
     if (delta.reasoning_content) {
       if (!reasoningId) {
         reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+        nextOutputIndex = 1;
         yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: 0, item: { id: reasoningId, type: "reasoning", summary: [] } })}\n\n`;
         yield `event: response.reasoning_summary_part.added\ndata: ${JSON.stringify({ id: responseId, item_id: reasoningId, output_index: 0, summary_index: 0, part: { type: "summary_text", text: "" } })}\n\n`;
       }
@@ -2169,12 +2268,38 @@ async function* streamToResponsesSSE(streamHandle, requestedModel) {
     }
     if (delta.content) {
       yield* closeReasoning();
+      if (messageIndex === null) {
+        messageIndex = nextOutputIndex++;
+        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: messageIndex, item: { id: `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`, type: "message", role: "assistant", status: "in_progress", content: [] } })}\n\n`;
+      }
       textParts.push(delta.content);
-      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: reasoningId ? 1 : 0, content_index: 0 })}\n\n`;
+      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: messageIndex, content_index: 0 })}\n\n`;
     }
     for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
       yield* closeReasoning();
       toolCalls.push(call);
+      const toolIndex = parseInt(call.index || 0, 10) || 0;
+      const fn = call.function && typeof call.function === "object" ? call.function : {};
+      let item = fcItems.get(toolIndex);
+      if (!item) {
+        item = {
+          itemId: `fc_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+          outputIndex: nextOutputIndex++,
+          callId: String(call.id || `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`),
+          name: String(fn.name || ""),
+          args: "",
+          thought_signature: call.thought_signature ? String(call.thought_signature) : null,
+        };
+        fcItems.set(toolIndex, item);
+        yield `event: response.output_item.added\ndata: ${JSON.stringify({ id: responseId, output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: "", status: "in_progress" } })}\n\n`;
+      }
+      if (call.thought_signature) item.thought_signature = String(call.thought_signature);
+      if (fn.name && !item.name) item.name = String(fn.name);
+      const fragment = typeof fn.arguments === "string" ? fn.arguments : "";
+      if (fragment) {
+        item.args += fragment;
+        yield `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({ id: responseId, item_id: item.itemId, output_index: item.outputIndex, delta: fragment })}\n\n`;
+      }
     }
   }
   } catch (err) {
@@ -2184,20 +2309,20 @@ async function* streamToResponsesSSE(streamHandle, requestedModel) {
     return;
   }
   yield* closeReasoning();
+  for (const item of [...fcItems.values()].sort((a, b) => a.outputIndex - b.outputIndex)) {
+    yield `event: response.output_item.done\ndata: ${JSON.stringify({ id: responseId, output_index: item.outputIndex, item: { id: item.itemId, type: "function_call", call_id: item.callId, name: item.name, arguments: item.args || "{}", status: "completed" } })}\n\n`;
+  }
   const assembled = {
     text: textParts.join(""),
-    tool_calls: toolCalls.map((c, i) => {
-      const fn = c.function && typeof c.function === "object" ? c.function : {};
-      return {
-        id: c.id || `call_${i}`,
-        function: { name: fn.name || "", arguments: fn.arguments || "{}" },
-        ...(c.thought_signature ? { thought_signature: String(c.thought_signature) } : {}),
-      };
-    }),
+    tool_calls: [...fcItems.entries()].sort((a, b) => a[0] - b[0]).map(([, item]) => ({
+      id: item.callId,
+      function: { name: item.name, arguments: item.args || "{}" },
+      ...(item.thought_signature ? { thought_signature: item.thought_signature } : {}),
+    })),
     usage: usage || {},
     model_id: requestedModel,
   };
-  const finalResponse = responsesFromInternal(assembled, requestedModel);
+  const finalResponse = responsesFromInternal(assembled, requestedModel, responseId);
   if (reasoningText) {
     finalResponse.output.unshift({ id: reasoningId, type: "reasoning", summary: [{ type: "summary_text", text: reasoningText }] });
   }
@@ -2205,8 +2330,18 @@ async function* streamToResponsesSSE(streamHandle, requestedModel) {
   yield "data: [DONE]\n\n";
 }
 
-async function* streamToGeminiSSE(streamHandle, requestedModel) {
+async function* streamToGeminiSSE(streamHandleOrFn, requestedModel) {
   let sawTool = false;
+  let streamHandle = streamHandleOrFn;
+  if (typeof streamHandleOrFn === "function") {
+    try {
+      streamHandle = await streamHandleOrFn();
+    } catch (err) {
+      console.error("gemini stream open error", err?.message || err);
+      yield `data: ${JSON.stringify({ error: { code: 500, message: String(err?.message || "Upstream stream failed."), status: "INTERNAL" } })}\n\n`;
+      return;
+    }
+  }
   try {
   for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
     const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
@@ -2257,7 +2392,7 @@ function generatorToResponse(gen, headers = {}) {
         }
         pending = null;
         if (raced.done) controller.close();
-        else controller.enqueue(encoder.encode(raced.value));
+        else controller.enqueue(raced.value instanceof Uint8Array ? raced.value : encoder.encode(raced.value));
       } catch (err) {
         pending = null;
         console.error("stream translation error", err?.message || err);
@@ -2333,45 +2468,129 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         continue;
       }
 
-      let result = null;
-      let nextModel = false;
-      let verified = false;
-      const attemptsHere = 2 + (modelHasHints ? 1 : 0);
-      for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
-        if (overSubrequestBudget(44)) break;
-        try {
-          result = await invoke(spec, apiKey, model, baseUrl, credential);
-          break;
-        } catch (err) {
-          if (!(err instanceof ProviderError)) throw err;
-          const decision = classifyError(err);
-          await applyFailure(env, credential, decision, err, model, verified);
-          const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
-          lastError = new HttpError(status, err.message, "upstream_error", err.code);
-          if (decision.category === "account") { nextModel = true; break; }
-          if (!verified && modelHasHints && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
-            verified = true;
-            continue;
+      // One credential's worth of attempts (same-key verification for hinted
+      // models, overload retries with backoff). Resolves {value} on success,
+      // {value:null} on transient exhaustion, {nextModel:true} on
+      // account-wide limits; permanent failures throw.
+      const runAttempts = async (cred, key) => {
+        let verified = false;
+        const attemptsHere = 2 + (modelHasHints ? 1 : 0);
+        for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
+          if (overSubrequestBudget(44)) break;
+          try {
+            const value = await invoke(spec, key, model, baseUrl, cred);
+            return { value };
+          } catch (err) {
+            if (!(err instanceof ProviderError)) throw err;
+            const decision = classifyError(err);
+            await applyFailure(env, cred, decision, err, model, verified);
+            const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
+            lastError = new HttpError(status, err.message, "upstream_error", err.code);
+            if (decision.category === "account") return { value: null, nextModel: true };
+            if (!verified && modelHasHints && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
+              verified = true;
+              continue;
+            }
+            if (decision.category === "overload" || decision.category === "server") {
+              if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
+              break; // try the next key in the pool
+            }
+            if (decision.rotate || decision.retryable) break; // next key / candidate
+            throw lastError; // permanent: surface immediately
           }
-          if (decision.category === "overload" || decision.category === "server") {
-            if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
-            break; // try the next key in the pool
-          }
-          if (decision.rotate || decision.retryable) break; // next key / candidate
-          throw lastError; // permanent: surface immediately
         }
-      }
-      if (nextModel) break;
-      if (result == null) continue;
-      markSuccess(env, credential);
+        return { value: null };
+      };
+
+      const cancelStreamValue = (value) => {
+        try { value?.resp?.body?.cancel()?.catch?.(() => {}); } catch { /* noop */ }
+      };
+
+      // Hedged first attempt (Tail-at-Scale pattern): if the primary attempt
+      // has produced no result within HEDGE_DELAY_MS, launch ONE duplicate
+      // on a different credential and take whichever finishes first. The
+      // loser is discarded (opened streams cancelled); exactly one duplicate
+      // is ever launched and it shares this request's subrequest budget.
+      const runHedged = async () => {
+        let primarySettled = false;
+        const hedgeState = { credential: null, launched: false };
+        const wrap = (p, which) => p.then(
+          (v) => ({ which, ok: true, ...v }),
+          (e) => ({ which, ok: false, error: e }),
+        );
+        const primaryWrapped = wrap(runAttempts(credential, apiKey), 1);
+        primaryWrapped.then(() => { primarySettled = true; });
+        const hedgeWrapped = (async () => {
+          await sleep(HEDGE_DELAY_MS);
+          if (primarySettled || overSubrequestBudget(38)) return { which: 2, skipped: true };
+          const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap);
+          if (!cred2) return { which: 2, skipped: true };
+          hedgeState.launched = true;
+          hedgeState.credential = cred2;
+          tried.add(cred2.id);
+          noteCredentialUsed(env, cred2);
+          const reserved2 = await reserveQuota(env, cred2, model, quotaMap);
+          if (!reserved2) { quotaBlocked = true; return { which: 2, skipped: true }; }
+          let key2;
+          try {
+            key2 = await decryptCredential(env, cred2);
+          } catch {
+            const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
+            await applyFailure(env, cred2, classifyError(decErr), decErr, model, false);
+            return { which: 2, skipped: true };
+          }
+          return wrap(runAttempts(cred2, key2), 2);
+        })();
+        const discardLoser = (wrapped, cred) => {
+          wrapped.then((out) => {
+            if (out && out.ok && out.value) {
+              cancelStreamValue(out.value);
+              if (cred) markSuccess(env, cred);
+            }
+          }).catch(() => {});
+        };
+        const first = await Promise.race([primaryWrapped, hedgeWrapped]);
+        if (first.which === 1) {
+          if (hedgeState.launched) discardLoser(hedgeWrapped, hedgeState.credential);
+          if (!first.ok) throw first.error;
+          if (first.nextModel) return { value: null, credential, nextModel: true, hedged: hedgeState.launched };
+          if (first.value) return { value: first.value, credential, nextModel: false, hedged: hedgeState.launched };
+          return { value: null, credential, nextModel: false, hedged: hedgeState.launched };
+        }
+        if (first.skipped) {
+          const p = await primaryWrapped;
+          if (!p.ok) throw p.error;
+          if (p.nextModel) return { value: null, credential, nextModel: true, hedged: false };
+          return { value: p.value || null, credential, nextModel: false, hedged: false };
+        }
+        // Hedge finished first.
+        if (first.ok && first.value) {
+          discardLoser(primaryWrapped, credential);
+          return { value: first.value, credential: hedgeState.credential, nextModel: false, hedged: true };
+        }
+        if (first.ok && first.nextModel) {
+          discardLoser(primaryWrapped, credential);
+          return { value: null, credential: hedgeState.credential, nextModel: true, hedged: true };
+        }
+        const p = await primaryWrapped;
+        if (!p.ok) throw p.error;
+        if (p.nextModel) return { value: null, credential, nextModel: true, hedged: true };
+        return { value: p.value || null, credential, nextModel: false, hedged: true };
+      };
+
+      const hedged = await runHedged();
+      if (hedged.nextModel) break;
+      if (hedged.value == null) continue;
+      markSuccess(env, hedged.credential);
       logTiming({
         model: model.provider_model_id,
         provider: model.provider_key,
         execute_ms: Date.now() - executeStartedAt,
         total_ms: requestStartedAt() ? Date.now() - requestStartedAt() : null,
         preflight_ms: requestStartedAt() ? executeStartedAt - requestStartedAt() : null,
+        hedged: !!hedged.hedged,
       });
-      return { result, model, credential };
+      return { result: hedged.value, model, credential: hedged.credential };
     }
   }
 
@@ -2619,8 +2838,21 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
-    const { result, model: served } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke };
     if (streaming) {
+      const specs = [];
+      for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+      const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
+      if (!rawPossible) {
+        // Translated streaming (e.g. Gemini/Anthropic upstream): open lazily
+        // after the initial role chunk so slow-thinking upstreams don't stall
+        // response headers and trip client stream watchdogs.
+        return generatorToResponse(streamToOpenAISSE(
+          async () => (await executeWithRotation(env, execOpts)).result,
+          ctx.responseModel,
+        ));
+      }
+      const { result } = await executeWithRotation(env, execOpts);
       if (result.adapter === "openai_compatible") {
         return new Response(result.resp.body, {
           status: 200,
@@ -2629,6 +2861,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       }
       return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel));
     }
+    const { result, model: served } = await executeWithRotation(env, execOpts);
     return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
   } catch (err) {
     return openAIError(env, err);
@@ -2672,6 +2905,15 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
+
+    if (streaming && !rawUpstream) {
+      return generatorToResponse(streamToAnthropicSSE(
+        async () => (await executeWithRotation(env, {
+          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true,
+        })).result,
+        ctx.responseModel,
+      ));
+    }
 
     const { result } = await executeWithRotation(env, {
       candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true,
@@ -2723,8 +2965,13 @@ async function handleResponses(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
+    if (streaming) {
+      return generatorToResponse(streamToResponsesSSE(
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke })).result,
+        ctx.responseModel,
+      ));
+    }
     const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
-    if (streaming) return generatorToResponse(streamToResponsesSSE(result, ctx.responseModel));
     return jsonResponse(responsesFromInternal(result, ctx.responseModel));
   } catch (err) {
     return openAIError(env, err);
@@ -2756,6 +3003,13 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
+
+    if (streaming && !nativeUpstream) {
+      return generatorToResponse(streamToGeminiSSE(
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke })).result,
+        ctx.responseModel,
+      ));
+    }
 
     const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
     if (streaming) {
