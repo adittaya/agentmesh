@@ -989,13 +989,71 @@ function geminiGenerationConfig(options) {
   return config;
 }
 
-function geminiTools(tools) {
+// Gemini function names must start with a letter/underscore and contain only
+// alphanumerics, underscores, dots and dashes (Codex/MCP names often violate
+// this with slashes, spaces or leading digits, which Gemini rejects with a
+// 400). Sanitize deterministically for the upstream call and map the original
+// names back into client-facing tool calls.
+function fnv1aHex(str) {
+  let h = 0x811c9dc5;
+  const s = String(str);
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+function sanitizeGeminiToolName(name) {
+  let n = String(name ?? "").trim().replace(/[^A-Za-z0-9_.\-]/g, "_");
+  if (!n) n = "tool";
+  if (!/^[A-Za-z_]/.test(n)) n = `_${n}`;
+  if (n.length > 64) n = `${n.slice(0, 55)}_${fnv1aHex(String(name ?? ""))}`;
+  return n;
+}
+
+function geminiToolNameMaps(tools) {
+  const forward = new Map();
+  const reverse = new Map();
+  const used = new Set();
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!tool || typeof tool !== "object") continue;
+    const fn = tool.function && typeof tool.function === "object" ? tool.function : tool;
+    const original = String(fn.name || "");
+    if (!original || forward.has(original)) continue;
+    const sanitized = sanitizeGeminiToolName(original);
+    let candidate = sanitized;
+    let i = 2;
+    while (used.has(candidate)) {
+      const suffix = `_${i}`;
+      candidate = sanitized.slice(0, Math.max(0, 64 - suffix.length)) + suffix;
+      i += 1;
+    }
+    used.add(candidate);
+    forward.set(original, candidate);
+    reverse.set(candidate, original);
+  }
+  return { forward, reverse };
+}
+
+function geminiSafeName(name, maps) {
+  const key = String(name || "");
+  if (maps?.forward?.has(key)) return maps.forward.get(key);
+  return sanitizeGeminiToolName(key);
+}
+
+function restoreGeminiToolName(name, reverse) {
+  const key = String(name || "");
+  return reverse?.get ? (reverse.get(key) || key) : key;
+}
+
+function geminiTools(tools, maps) {
   const declarations = [];
   for (const tool of Array.isArray(tools) ? tools : []) {
     if (!tool || typeof tool !== "object") continue;
     const fn = tool.function && typeof tool.function === "object" ? tool.function : tool;
     declarations.push({
-      name: String(fn.name || ""),
+      name: geminiSafeName(fn.name || "", maps),
       description: String(fn.description || ""),
       parameters: geminiToolSchema(fn.parameters || fn.input_schema || {}),
     });
@@ -1021,7 +1079,7 @@ function geminiParts(payload) {
   return parts;
 }
 
-function geminiContents(payload) {
+function geminiContents(payload, maps) {
   const messages = payload.messages || [];
   const toolNames = {};
   const toolSignatures = {};
@@ -1032,7 +1090,7 @@ function geminiContents(payload) {
       const fn = call.function && typeof call.function === "object" ? call.function : call;
       const callId = String(call.id || "");
       if (callId && fn.name) {
-        toolNames[callId] = String(fn.name);
+        toolNames[callId] = geminiSafeName(fn.name, maps);
         if (call.thought_signature) toolSignatures[callId] = String(call.thought_signature);
       }
     }
@@ -1060,7 +1118,7 @@ function geminiContents(payload) {
           const toolUseId = String(part.tool_use_id || "");
           const response = { result: textOf(part.content) || JSON.stringify(part.content ?? {}) };
           if (part.is_error) response.error = true;
-          const resultPart = { functionResponse: { name: String(part.name || toolNames[toolUseId] || ""), response } };
+          const resultPart = { functionResponse: { name: part.name ? geminiSafeName(part.name, maps) : (toolNames[toolUseId] || ""), response } };
           if (toolUseId && toolSignatures[toolUseId]) resultPart.thoughtSignature = toolSignatures[toolUseId];
           parts.push(resultPart);
         }
@@ -1071,7 +1129,7 @@ function geminiContents(payload) {
       const fn = call.function && typeof call.function === "object" ? call.function : call;
       let args = {};
       try { args = JSON.parse(String(fn.arguments || "{}")); } catch { args = {}; }
-      const callPart = { functionCall: { name: String(fn.name || ""), args: args && typeof args === "object" ? args : {} } };
+      const callPart = { functionCall: { name: geminiSafeName(fn.name || "", maps), args: args && typeof args === "object" ? args : {} } };
       if (call.thought_signature) callPart.thoughtSignature = String(call.thought_signature);
       parts.push(callPart);
     }
@@ -1079,7 +1137,7 @@ function geminiContents(payload) {
       const toolCallId = String(message.tool_call_id || "");
       const resultPart = {
         functionResponse: {
-          name: String(message.name || toolNames[toolCallId] || ""),
+          name: message.name ? geminiSafeName(message.name, maps) : (toolNames[toolCallId] || ""),
           response: { result: typeof content === "string" ? content : JSON.stringify(content ?? {}) },
         },
       };
@@ -1093,13 +1151,17 @@ function geminiContents(payload) {
 }
 
 function geminiChatBody(payload) {
-  const body = { contents: geminiContents(payload) };
+  const maps = geminiToolNameMaps(payload.tools);
+  // Internal only (never sent upstream): lets response parsing restore the
+  // client's original tool names from Gemini's sanitized declarations.
+  payload._geminiToolNameMap = maps.reverse;
+  const body = { contents: geminiContents(payload, maps) };
   const generationConfig = geminiGenerationConfig(payload.options || {});
   if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
   const systemInstruction = (payload.options || {}).systemInstruction ?? payload.system;
   if (typeof systemInstruction === "string" && systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
   else if (systemInstruction && typeof systemInstruction === "object") body.systemInstruction = systemInstruction;
-  const tools = geminiTools(payload.tools);
+  const tools = geminiTools(payload.tools, maps);
   if (tools.length) body.tools = tools;
   return body;
 }
@@ -1420,7 +1482,7 @@ async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
       const normalized = {
         id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         type: "function",
-        function: { name: String(call.name || ""), arguments: JSON.stringify(call.args || {}) },
+        function: { name: restoreGeminiToolName(call.name || "", payload._geminiToolNameMap), arguments: JSON.stringify(call.args || {}) },
       };
       const signature = part.thoughtSignature || call.thoughtSignature;
       if (signature) normalized.thought_signature = signature;
@@ -1497,7 +1559,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
     throw new ProviderError(`Unsupported adapter: ${spec.adapter}`, { code: "capability_unsupported" });
   }
   const resp = await fetchUpstream(spec, apiKey, url, body, { stream: true });
-  return { resp, adapter: spec.adapter };
+  return { resp, adapter: spec.adapter, toolNameMap: payload?._geminiToolNameMap || null };
 }
 
 function buildMergedStreamBody(clientBody, providerModelId) {
@@ -1584,7 +1646,7 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
             index: toolIndex,
             id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
             type: "function",
-            function: { name: String(call.name || ""), arguments: JSON.stringify(call.args || {}) },
+            function: { name: restoreGeminiToolName(call.name || "", streamHandle.toolNameMap), arguments: JSON.stringify(call.args || {}) },
           };
           const signature = part.thoughtSignature || call.thoughtSignature;
           if (signature) item.thought_signature = signature;

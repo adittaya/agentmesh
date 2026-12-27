@@ -297,6 +297,89 @@ def test_gemini_translation_drops_unsupported_openai_tool_schema_and_stream_opti
     assert streamed["tools"][0]["function_declarations"][0]["parameters"] == params
 
 
+def test_gemini_tool_names_sanitized_upstream_and_restored_for_client(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex/MCP tool names Gemini rejects (slashes, spaces, leading digits)
+    are sanitized in function_declarations and mapped back in tool calls."""
+
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+    client.portal.call(lambda: _add_model("gemini", "gw-gemini-names"))
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith(":streamGenerateContent"):
+            frame = {
+                "candidates": [{
+                    "content": {"parts": [{
+                        "functionCall": {"name": "server_tool_with_slashes", "args": {"x": "hello"}},
+                        "thoughtSignature": "sig-1",
+                    }]},
+                    "finishReason": "STOP",
+                }],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2},
+            }
+            return httpx.Response(
+                200,
+                content=f"data: {json.dumps(frame)}\n\n".encode(),
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{
+                    "content": {"parts": [{
+                        "functionCall": {"name": "server_tool_with_slashes", "args": {"x": "hello"}},
+                        "thoughtSignature": "sig-1",
+                    }]},
+                    "finishReason": "STOP",
+                }],
+                "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2},
+            },
+        )
+
+    calls = _mock_provider(monkeypatch, _handler)
+
+    def _tool(name: str) -> dict:
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": "t",
+                "parameters": {"type": "object", "properties": {"x": {"type": "string"}}},
+            },
+        }
+
+    body = {
+        "model": "gw-gemini-names",
+        "messages": [{"role": "user", "content": "call the slash tool"}],
+        "tools": [
+            _tool("1leading_digit"),
+            _tool("server/tool/with/slashes"),
+            _tool("has space"),
+            _tool("good_name"),
+        ],
+    }
+    resp = client.post("/v1/chat/completions", json=body)
+    assert resp.status_code == 200, resp.text
+    sent = json.loads(calls[0].content)
+    decl_names = [d["name"] for d in sent["tools"][0]["function_declarations"]]
+    assert decl_names == ["_1leading_digit", "server_tool_with_slashes", "has_space", "good_name"]
+    message = resp.json()["choices"][0]["message"]
+    assert message["tool_calls"][0]["function"]["name"] == "server/tool/with/slashes"
+    assert message["tool_calls"][0]["thought_signature"] == "sig-1"
+
+    # Streaming path sanitizes declarations and restores names in chunks too.
+    calls.clear()
+    resp = client.post("/v1/chat/completions", json={**body, "stream": True})
+    assert resp.status_code == 200, resp.text
+    streamed = json.loads(calls[0].content)
+    streamed_names = [d["name"] for d in streamed["tools"][0]["function_declarations"]]
+    assert streamed_names == decl_names
+    assert "server/tool/with/slashes" in resp.text
+    assert "server_tool_with_slashes" not in resp.text
+
+
 def test_adapters_preserve_unknown_and_future_options_without_validation() -> None:
     """Option builders forward unknown fields and XHIGH without enum checks."""
 

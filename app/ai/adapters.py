@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -724,7 +725,67 @@ def _gemini_generation_config(options: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
+def _sanitize_gemini_function_name(name: Any) -> str:
+    """Map a client tool name onto Gemini's function-name pattern.
+
+    Gemini requires names to start with a letter or underscore and contain
+    only alphanumerics, underscores, dots and dashes; Codex/MCP tool names
+    frequently violate this (slashes, spaces, leading digits) and Gemini
+    rejects the whole request with a 400. The mapping is deterministic and
+    reversible via :func:`_gemini_tool_name_maps`.
+    """
+
+    original = str(name or "")
+    cleaned = re.sub(r"[^A-Za-z0-9_.\-]", "_", original.strip())
+    if not cleaned:
+        cleaned = "tool"
+    if not (cleaned[0] == "_" or cleaned[0].isalpha()):
+        cleaned = "_" + cleaned
+    if len(cleaned) > 64:
+        digest = 0x811C9DC5
+        for char in original:
+            digest = ((digest ^ ord(char)) * 0x01000193) & 0xFFFFFFFF
+        cleaned = f"{cleaned[:55]}_{digest:08x}"
+    return cleaned
+
+
+def _gemini_tool_name_maps(tools: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (forward, reverse) sanitized-name maps for one request's tools."""
+
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    used: set[str] = set()
+    for tool in tools if isinstance(tools, list) else []:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        original = str(function.get("name") or "")
+        if not original or original in forward:
+            continue
+        sanitized = _sanitize_gemini_function_name(original)
+        candidate = sanitized
+        counter = 2
+        while candidate in used:
+            suffix = f"_{counter}"
+            candidate = sanitized[: max(0, 64 - len(suffix))] + suffix
+            counter += 1
+        used.add(candidate)
+        forward[original] = candidate
+        reverse[candidate] = original
+    return forward, reverse
+
+
+def _gemini_safe_function_name(name: Any, forward: dict[str, str] | None) -> str:
+    key = str(name or "")
+    if forward and key in forward:
+        return forward[key]
+    return _sanitize_gemini_function_name(key)
+
+
+def _gemini_tools(
+    tools: Any, maps: tuple[dict[str, str], dict[str, str]] | None = None
+) -> list[dict[str, Any]]:
+    forward = maps[0] if maps else None
     declarations: list[dict[str, Any]] = []
     for tool in tools if isinstance(tools, list) else []:
         if not isinstance(tool, dict):
@@ -732,7 +793,7 @@ def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
         function = tool.get("function") if isinstance(tool.get("function"), dict) else tool
         declarations.append(
             {
-                "name": str(function.get("name") or ""),
+                "name": _gemini_safe_function_name(function.get("name") or "", forward),
                 "description": str(function.get("description") or ""),
                 "parameters": _gemini_tool_schema(
                     function.get("parameters") or function.get("input_schema") or {}
@@ -742,7 +803,11 @@ def _gemini_tools(tools: Any) -> list[dict[str, Any]]:
     return [{"function_declarations": declarations}] if declarations else []
 
 
-def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def _gemini_contents(
+    payload: dict[str, Any],
+    maps: tuple[dict[str, str], dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    forward = maps[0] if maps else None
     """Build Gemini multi-turn ``contents``, including tool calls and results.
 
     Thought signatures are keyed by *call ID* (not function name), so that
@@ -761,7 +826,7 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 call_id = str(call.get("id") or "")
                 fn = call.get("function") if isinstance(call.get("function"), dict) else call
                 if call_id and fn.get("name"):
-                    tool_names[call_id] = str(fn["name"])
+                    tool_names[call_id] = _gemini_safe_function_name(fn["name"], forward)
                     if call.get("thought_signature"):
                         tool_signatures[call_id] = str(call["thought_signature"])
 
@@ -802,7 +867,11 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     })
                 elif kind == "tool_result":
                     tool_use_id = str(part.get("tool_use_id") or "")
-                    name = str(part.get("name") or tool_names.get(tool_use_id) or "")
+                    name = (
+                        _gemini_safe_function_name(part["name"], forward)
+                        if part.get("name")
+                        else (tool_names.get(tool_use_id) or "")
+                    )
                     result = part.get("content")
                     text = _text_of(result)
                     response: dict[str, Any] = {"result": text or json.dumps(result or {})}
@@ -824,7 +893,7 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
             except ValueError:
                 args = {}
             function_call: dict[str, Any] = {
-                "name": str(fn.get("name") or ""),
+                "name": _gemini_safe_function_name(fn.get("name") or "", forward),
                 "args": args if isinstance(args, dict) else {},
             }
             call_part: dict[str, Any] = {"functionCall": function_call}
@@ -833,10 +902,10 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
             parts.append(call_part)
         if message.get("role") == "tool":
             tool_call_id = str(message.get("tool_call_id") or "")
-            name = str(
-                message.get("name")
-                or tool_names.get(tool_call_id)
-                or ""
+            name = (
+                _gemini_safe_function_name(message["name"], forward)
+                if message.get("name")
+                else (tool_names.get(tool_call_id) or "")
             )
             fn_response: dict[str, Any] = {
                 "name": name,
@@ -856,7 +925,11 @@ def _gemini_contents(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def _gemini_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
     """Build the native Gemini generateContent request body."""
 
-    body: dict[str, Any] = {"contents": _gemini_contents(payload)}
+    maps = _gemini_tool_name_maps(payload.get("tools"))
+    # Internal only (never sent upstream): lets response parsing restore the
+    # client's original tool names from Gemini's sanitized declarations.
+    payload["_gemini_tool_name_map"] = maps[1]
+    body: dict[str, Any] = {"contents": _gemini_contents(payload, maps)}
     options = payload.get("options") or {}
     generation_config = _gemini_generation_config(options)
     if generation_config:
@@ -866,7 +939,7 @@ def _gemini_chat_body(payload: dict[str, Any]) -> dict[str, Any]:
         body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
     elif isinstance(system_instruction, dict):
         body["systemInstruction"] = system_instruction
-    tools = _gemini_tools(payload.get("tools"))
+    tools = _gemini_tools(payload.get("tools"), maps)
     if tools:
         body["tools"] = tools
     return body
@@ -930,11 +1003,12 @@ async def _call_gemini(
                 text_parts.append(part["text"])
             call = part.get("functionCall")
             if isinstance(call, dict):
+                reverse_names = payload.get("_gemini_tool_name_map") or {}
                 normalized: dict[str, Any] = {
                     "id": f"call_{uuid.uuid4().hex[:16]}",
                     "type": "function",
                     "function": {
-                        "name": str(call.get("name") or ""),
+                        "name": reverse_names.get(str(call.get("name") or ""), str(call.get("name") or "")),
                         "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
                     },
                 }
@@ -1169,6 +1243,9 @@ class ChatStream:
     model: str
     requested_model: str
     raw: bool = False
+    # Sanitized -> original Gemini tool names for this request, restored into
+    # client-facing tool calls while streaming.
+    tool_name_map: dict[str, str] | None = None
 
     async def aclose(self) -> None:
         try:
@@ -1207,13 +1284,17 @@ def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
 
 def _native_stream_body(
     spec: ProviderSpec, body: dict[str, Any], model: str, base_url: str
-) -> tuple[str, dict[str, Any]]:
-    """Build the native URL and JSON body for a streaming chat request."""
+) -> tuple[str, dict[str, Any], dict[str, str] | None]:
+    """Build the native URL and JSON body for a streaming chat request.
+
+    Also returns the Gemini sanitized->original tool-name map (``None`` for
+    other adapters) so streamed tool calls can restore client names.
+    """
 
     base = _base(spec, base_url)
     merged = _merge_stream_body(body, model)
     if spec.adapter == "openai_compatible":
-        return f"{base}/chat/completions", merged
+        return f"{base}/chat/completions", merged, None
     payload = {
         "messages": merged.get("messages") or [],
         "prompt": "",
@@ -1230,9 +1311,10 @@ def _native_stream_body(
         return (
             f"{base}/models/{_model_id(model)}:streamGenerateContent?alt=sse",
             _gemini_chat_body(payload),
+            payload.get("_gemini_tool_name_map"),
         )
     if spec.adapter == "anthropic":
-        return f"{base}/messages", _anthropic_chat_body(payload, model)
+        return f"{base}/messages", _anthropic_chat_body(payload, model), None
     raise ProviderCallError(f"Unsupported adapter: {spec.adapter}", code="capability_unsupported")
 
 
@@ -1254,7 +1336,7 @@ async def open_chat_stream(
     the stream belongs to the client and is never retried or rotated.
     """
 
-    url, payload = _native_stream_body(spec, body, model, base_url)
+    url, payload, tool_name_map = _native_stream_body(spec, body, model, base_url)
     headers = auth_headers(spec, api_key)
     headers["Accept"] = "text/event-stream"
     client = httpx.AsyncClient(timeout=timeout, limits=HTTPX_LIMITS)
@@ -1282,6 +1364,7 @@ async def open_chat_stream(
         client=client,
         model=model,
         requested_model=requested_model or model,
+        tool_name_map=tool_name_map,
     )
 
 
@@ -1506,12 +1589,13 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
             call = part.get("functionCall")
             if isinstance(call, dict):
                 calls = delta.setdefault("tool_calls", [])
+                reverse_names = stream.tool_name_map or {}
                 item: dict[str, Any] = {
                     "index": tool_index,
                     "id": f"call_{uuid.uuid4().hex[:16]}",
                     "type": "function",
                     "function": {
-                        "name": str(call.get("name") or ""),
+                        "name": reverse_names.get(str(call.get("name") or ""), str(call.get("name") or "")),
                         "arguments": json.dumps(call.get("args") or {}, ensure_ascii=False),
                     },
                 }
