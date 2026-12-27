@@ -295,22 +295,26 @@ async function authenticate(request, env) {
     return { kind: "static", scopes: [ALL_SCOPES], key_id: null };
   }
 
+  let dbError = false;
   if (supplied) {
     const hash = await sha256Hex(supplied);
 
     // Both lookups are independent: run them concurrently instead of paying
     // two sequential Supabase round trips on the preflight critical path.
+    // Track lookup failures separately: a database/network outage must
+    // surface as 503, not masquerade as an invalid-token 401.
+    const guard = (p) => p.catch(() => { dbError = true; return []; });
     const [apiKeys, tokens] = await Promise.all([
-      sbSelect(env, "api_keys", {
+      guard(sbSelect(env, "api_keys", {
         select: "id,name,scopes,revoked_at,expires_at,last_used_at",
         filters: { key_hash: `eq.${hash}`, project_id: `eq.${DEFAULT_PROJECT}` },
         limit: 1,
-      }).catch(() => []),
-      sbSelect(env, "ai_profile_tokens", {
+      })),
+      guard(sbSelect(env, "ai_profile_tokens", {
         select: "id,name,profile_id,last_used_at",
         filters: { key_hash: `eq.${hash}` },
         limit: 1,
-      }).catch(() => []),
+      })),
     ]);
     const record = apiKeys[0];
     if (record && !record.revoked_at && (!record.expires_at || new Date(record.expires_at).getTime() > Date.now())) {
@@ -330,6 +334,9 @@ async function authenticate(request, env) {
   }
 
   if (!expected) return { kind: "anonymous", scopes: [ALL_SCOPES], key_id: null };
+  if (dbError && supplied) {
+    throw new HttpError(503, "Authentication backend unavailable. Please retry shortly.", "server_error", "auth_backend_unavailable");
+  }
   throw new HttpError(401, "Invalid or missing API token.", "invalid_request_error", "invalid_request_error");
 }
 
