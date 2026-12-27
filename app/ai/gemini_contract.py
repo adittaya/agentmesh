@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.ai.capabilities import classify_capabilities
+from app.ai.capabilities import build_capability_states
 from app.ai.provider_contract import (
     ALL_CAPABILITY_KEYS,
     CONTEXT_CAPABILITIES,
@@ -47,32 +47,54 @@ _GEMINI_CAPABILITY_MAP: dict[str, str] = {
 
 def _internal_capabilities_from_states(
     states: dict[str, dict[str, Any]],
+    raw_capabilities: list[str] | None = None,
 ) -> dict[str, ProviderCapability]:
-    """Build ProviderCapability entries from four-state capability states."""
+    """Build ProviderCapability entries from four-state capability states.
 
+    Also checks the raw capabilities list directly so that capabilities
+    explicitly listed by the catalog are honored even when the four-state
+    detection engine hasn't classified them through its heuristics.
+    """
+
+    raw_keys = set(raw_capabilities or [])
     capabilities: dict[str, ProviderCapability] = {}
     for internal_key in ALL_CAPABILITY_KEYS:
         # Find which Gemini capability key maps to this internal key.
         gemini_keys = [k for k, v in _GEMINI_CAPABILITY_MAP.items() if v == internal_key]
         if not gemini_keys:
+            # Internal capability not mapped from any Gemini key; check if
+            # it appears directly in the raw capabilities list.
+            if internal_key in raw_keys:
+                capabilities[internal_key] = ProviderCapability(
+                    key=internal_key,
+                    label=capability_display_name(internal_key),
+                    supported=True,
+                    runtime_verified=False,
+                    source="catalog",
+                )
             continue
-        entry = states.get(gemini_keys[0])
-        if not entry:
-            continue
-        state = entry.get("state", "unknown")
-        supported = state in {"supported", "conditional"}
-        evidence = entry.get("evidence", [])
+        gemini_key = gemini_keys[0]
+        # A capability is supported if either the four-state engine says so
+        # OR it appears directly in the raw capabilities list.
+        entry = states.get(gemini_key)
+        supported = False
         source = "inferred"
-        if evidence:
-            source = evidence[0].get("source", "inferred")
-        runtime_verified = source == "runtime_test"
-        capabilities[internal_key] = ProviderCapability(
-            key=internal_key,
-            label=capability_display_name(internal_key),
-            supported=supported,
-            runtime_verified=runtime_verified,
-            source=source,
-        )
+        if entry:
+            state = entry.get("state", "unknown")
+            supported = state in {"supported", "conditional"}
+            evidence = entry.get("evidence", [])
+            source = evidence[0].get("source", "inferred") if evidence else "inferred"
+        if not supported and gemini_key in raw_keys:
+            supported = True
+            source = "catalog"
+        if supported:
+            capabilities[internal_key] = ProviderCapability(
+                key=internal_key,
+                label=capability_display_name(internal_key),
+                supported=supported,
+                runtime_verified=(source == "runtime_test"),
+                source=source,
+            )
     return capabilities
 
 
@@ -89,8 +111,8 @@ class GeminiProviderContract(ProviderAdapterContract):
         for this specific model — not hardcoded.
         """
 
-        states = classify_capabilities("gemini", {"capabilities": capabilities or []})
-        self._capabilities = _internal_capabilities_from_states(states)
+        states = build_capability_states("gemini", {"capabilities": capabilities or []})
+        self._capabilities = _internal_capabilities_from_states(states, capabilities)
         self._thinking_models = {
             k for k, v in self._capabilities.items()
             if k in THINKING_CAPABILITIES and v.supported
@@ -166,8 +188,10 @@ class GeminiProviderContract(ProviderAdapterContract):
         # coding; explicit client effort always wins.
         if not thinking.get("thinkingLevel"):
             thinking["thinkingLevel"] = "MEDIUM"
-        # Default thought summaries ON for thinking-capable models.
-        if thinking.get("includeThoughts") is None:
+        # Default thought summaries ON for thinking-capable models only when
+        # the client did not set thinkingLevel explicitly. If the client set
+        # thinkingLevel, they can also set includeThoughts explicitly.
+        if thinking.get("includeThoughts") is None and not effort:
             thinking["includeThoughts"] = True
         return {"thinkingConfig": thinking} if thinking else {}
 

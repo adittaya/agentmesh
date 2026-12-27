@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.ai.capabilities import classify_capabilities
+from app.ai.capabilities import build_capability_states
 from app.ai.provider_contract import (
     ALL_CAPABILITY_KEYS,
     THINKING_CAPABILITIES,
@@ -33,26 +33,42 @@ _ANTHROPIC_CAPABILITY_MAP: dict[str, str] = {
 
 def _internal_capabilities_from_states(
     states: dict[str, dict[str, Any]],
+    raw_capabilities: list[str] | None = None,
 ) -> dict[str, ProviderCapability]:
+    raw_keys = set(raw_capabilities or [])
     capabilities: dict[str, ProviderCapability] = {}
     for internal_key in ALL_CAPABILITY_KEYS:
         anthropic_keys = [k for k, v in _ANTHROPIC_CAPABILITY_MAP.items() if v == internal_key]
         if not anthropic_keys:
+            if internal_key in raw_keys:
+                capabilities[internal_key] = ProviderCapability(
+                    key=internal_key,
+                    label=capability_display_name(internal_key),
+                    supported=True,
+                    runtime_verified=False,
+                    source="catalog",
+                )
             continue
-        entry = states.get(anthropic_keys[0])
-        if not entry:
-            continue
-        state = entry.get("state", "unknown")
-        supported = state in {"supported", "conditional"}
-        evidence = entry.get("evidence", [])
-        source = evidence[0].get("source", "inferred") if evidence else "inferred"
-        capabilities[internal_key] = ProviderCapability(
-            key=internal_key,
-            label=capability_display_name(internal_key),
-            supported=supported,
-            runtime_verified=(source == "runtime_test"),
-            source=source,
-        )
+        anthropic_key = anthropic_keys[0]
+        entry = states.get(anthropic_key)
+        supported = False
+        source = "inferred"
+        if entry:
+            state = entry.get("state", "unknown")
+            supported = state in {"supported", "conditional"}
+            evidence = entry.get("evidence", [])
+            source = evidence[0].get("source", "inferred") if evidence else "inferred"
+        if not supported and anthropic_key in raw_keys:
+            supported = True
+            source = "catalog"
+        if supported:
+            capabilities[internal_key] = ProviderCapability(
+                key=internal_key,
+                label=capability_display_name(internal_key),
+                supported=supported,
+                runtime_verified=(source == "runtime_test"),
+                source=source,
+            )
     return capabilities
 
 
@@ -61,8 +77,8 @@ class AnthropicProviderContract(ProviderAdapterContract):
     provider_name = "Anthropic"
 
     def __init__(self, capabilities: list[str] | None = None) -> None:
-        states = classify_capabilities("anthropic", {"capabilities": capabilities or []})
-        self._capabilities = _internal_capabilities_from_states(states)
+        states = build_capability_states("anthropic", {"capabilities": capabilities or []})
+        self._capabilities = _internal_capabilities_from_states(states, capabilities)
         self._thinking_models = {
             k for k, v in self._capabilities.items()
             if k in THINKING_CAPABILITIES and v.supported
