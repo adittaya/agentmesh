@@ -1,0 +1,2619 @@
+/**
+ * AgentMesh AI Gateway Worker — native edge gateway for all AI traffic.
+ *
+ * Serves OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini Native
+ * protocols directly on Cloudflare so inference bandwidth never touches the
+ * Render backend (which now only serves the dashboard/website):
+ *
+ *   - Auth: static token, generated API keys and profile bearer tokens are
+ *     verified against the shared Supabase database (SHA-256 key hashes).
+ *   - Catalog: models/profiles/provider configs come from Supabase tables.
+ *   - Credentials: provider API keys are Fernet-encrypted at rest with the
+ *     same SECRET_KEY-derived key the Python backend uses; they are decrypted
+ *     in-isolate and never logged. Rotation is least-recently-used (or
+ *     health-ranked), with per-(credential, model) RPM/RPD quota tracking,
+ *     failure classification, cooldowns and the same-key verification call
+ *     for hinted models — mirroring app/ai/routing.py + quota.py + limits.py.
+ *   - Protocols: requests are translated to the upstream provider's native
+ *     adapter (openai_compatible / gemini / anthropic) and responses back to
+ *     the client's protocol, mirroring app/ai/adapters.py, protocols.py and
+ *     anthropic_compat.py. When the client protocol matches the upstream
+ *     adapter natively (e.g. Anthropic client → Anthropic provider, Gemini
+ *     native → Gemini provider) the request/response pass through verbatim.
+ *
+ * If the Supabase/Fernet secrets are absent the worker falls back to a
+ * transparent proxy to the Render backend so traffic keeps flowing.
+ */
+
+// ── Registry (mirrors app/ai/registry.py) ────────────────────────────────────
+const PROVIDERS = {
+  openrouter: { key: "openrouter", adapter: "openai_compatible", base_url: "https://openrouter.ai/api/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  openai: { key: "openai", adapter: "openai_compatible", base_url: "https://api.openai.com/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  gemini: { key: "gemini", adapter: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta", auth_header: "x-goog-api-key", auth_scheme: "", extra_headers: {} },
+  groq: { key: "groq", adapter: "openai_compatible", base_url: "https://api.groq.com/openai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  anthropic: { key: "anthropic", adapter: "anthropic", base_url: "https://api.anthropic.com/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: { "anthropic-version": "2023-06-01" } },
+  deepseek: { key: "deepseek", adapter: "openai_compatible", base_url: "https://api.deepseek.com", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  xai: { key: "xai", adapter: "openai_compatible", base_url: "https://api.x.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  mistral: { key: "mistral", adapter: "openai_compatible", base_url: "https://api.mistral.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  together: { key: "together", adapter: "openai_compatible", base_url: "https://api.together.xyz/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  fireworks: { key: "fireworks", adapter: "openai_compatible", base_url: "https://api.fireworks.ai/inference/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+};
+
+const DEFAULT_TIMEOUT_MS = 90000;
+const MAX_KEYS_PER_MODEL = 10;
+const DEFAULT_PROJECT = "default";
+const ALL_SCOPES = "*";
+const KNOWN_SCOPES = new Set(["sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "github_mcp", "google_drive", "packages", "ai_gateway", "admin"]);
+const CREDENTIAL_ROTATIONS = new Set(["round_robin", "health_based"]);
+
+// ── Small helpers ────────────────────────────────────────────────────────────
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function jsonResponse(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "access-control-allow-origin": "*", ...headers },
+  });
+}
+
+class HttpError extends Error {
+  constructor(status, message, type = "invalid_request_error", code = "") {
+    super(message);
+    this.status = status;
+    this.type = type;
+    this.code = code || type;
+  }
+}
+
+class ProviderError extends Error {
+  constructor(message, { code = "upstream_error", statusCode = null, retryable = false, retryAfter = null } = {}) {
+    super(message);
+    this.code = code;
+    this.statusCode = statusCode;
+    this.retryable = retryable;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function cleanModelId(value) {
+  const text = String(value || "").trim();
+  return text.startsWith("models/") ? text.slice("models/".length) : text;
+}
+
+function normalizePath(path) {
+  let normalized = path;
+  while (normalized.includes("/v1/v1/")) normalized = normalized.replace(/\/v1\/v1\//g, "/v1/");
+  if (normalized.length > 1 && normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  return normalized;
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqual(a, b) {
+  const ba = enc.encode(a || "");
+  const bb = enc.encode(b || "");
+  if (ba.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ba.length; i += 1) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseScopes(scopes) {
+  if (scopes == null) return [ALL_SCOPES];
+  let items;
+  if (typeof scopes === "string") items = scopes.replace(/;/g, ",").split(",").map((s) => s.trim());
+  else if (Array.isArray(scopes)) items = scopes.map((s) => String(s).trim());
+  else items = [];
+  items = items.filter(Boolean);
+  if (!items.length || items.includes(ALL_SCOPES) || items.includes("all")) return [ALL_SCOPES];
+  const out = [];
+  for (const item of items) if (KNOWN_SCOPES.has(item) && !out.includes(item)) out.push(item);
+  return out;
+}
+
+function hasScope(principal, scope) {
+  const scopes = principal?.scopes;
+  return Array.isArray(scopes) && (scopes.includes(ALL_SCOPES) || scopes.includes("admin") || scopes.includes(scope));
+}
+
+// ── Fernet decryption (matches app/security.py _fernet/encrypt_secret) ──────
+function base64UrlToBytes(text) {
+  const b64 = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+const fernetKeyCache = new Map();
+async function fernetKeys(secretKey) {
+  if (fernetKeyCache.has(secretKey)) return fernetKeyCache.get(secretKey);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(secretKey)));
+  const signing = { key: digest.slice(0, 16), cryptoKey: null };
+  const encryption = { key: digest.slice(16, 32), cryptoKey: null };
+  signing.cryptoKey = await crypto.subtle.importKey("raw", signing.key, { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  encryption.cryptoKey = await crypto.subtle.importKey("raw", encryption.key, "AES-CBC", false, ["decrypt"]);
+  const pair = { signing, encryption };
+  fernetKeyCache.set(secretKey, pair);
+  return pair;
+}
+
+async function fernetDecrypt(token, secretKey) {
+  const raw = base64UrlToBytes(token);
+  if (raw.length < 1 + 8 + 16 + 32) throw new Error("Fernet token too short");
+  const { signing, encryption } = await fernetKeys(secretKey);
+  const body = raw.slice(0, raw.length - 32);
+  const signature = raw.slice(raw.length - 32);
+  const valid = await crypto.subtle.verify("HMAC", signing.cryptoKey, signature, body);
+  if (!valid) throw new Error("Fernet signature verification failed");
+  const iv = raw.slice(1 + 8, 1 + 8 + 16);
+  const ciphertext = raw.slice(1 + 8 + 16, raw.length - 32);
+  const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryption.cryptoKey, ciphertext);
+  return dec.decode(plain);
+}
+
+const credentialSecretCache = new Map();
+async function decryptCredential(env, credential) {
+  const cacheKey = credential.id;
+  const cached = credentialSecretCache.get(cacheKey);
+  if (cached && cached.encrypted === credential.secret_encrypted) return cached.plaintext;
+  const plaintext = await fernetDecrypt(credential.secret_encrypted, env.SECRET_KEY);
+  credentialSecretCache.set(cacheKey, { encrypted: credential.secret_encrypted, plaintext });
+  return plaintext;
+}
+
+// ── Supabase REST client ─────────────────────────────────────────────────────
+function sbBase(env) {
+  return String(env.SUPABASE_URL || "").replace(/\/+$/, "");
+}
+
+function sbHeaders(env, extra = {}) {
+  return {
+    apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+    authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+    accept: "application/json",
+    ...extra,
+  };
+}
+
+async function sbSelect(env, table, { select = "*", filters = {}, limit = null, order = null } = {}) {
+  const params = new URLSearchParams();
+  params.set("select", select);
+  for (const [column, expr] of Object.entries(filters)) params.set(column, expr);
+  if (limit != null) params.set("limit", String(limit));
+  if (order) params.set("order", order);
+  const resp = await fetch(`${sbBase(env)}/rest/v1/${table}?${params.toString()}`, {
+    headers: sbHeaders(env),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) throw new Error(`Supabase ${table} select failed: HTTP ${resp.status} ${(await resp.text()).slice(0, 200)}`);
+  const data = await resp.json();
+  return Array.isArray(data) ? data : [];
+}
+
+async function sbPatch(env, table, id, fields) {
+  const resp = await fetch(`${sbBase(env)}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: sbHeaders(env, { "content-type": "application/json", prefer: "return=minimal" }),
+    body: JSON.stringify(fields),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!resp.ok) throw new Error(`Supabase ${table} patch failed: HTTP ${resp.status}`);
+}
+
+async function sbInsert(env, table, row) {
+  const resp = await fetch(`${sbBase(env)}/rest/v1/${table}`, {
+    method: "POST",
+    headers: sbHeaders(env, { "content-type": "application/json", prefer: "return=minimal" }),
+    body: JSON.stringify(row),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!resp.ok) throw new Error(`Supabase ${table} insert failed: HTTP ${resp.status}`);
+}
+
+async function sbPatchQuiet(env, table, id, fields) {
+  try { await sbPatch(env, table, id, fields); } catch (err) { console.error(`sbPatch ${table} failed`, err?.message || err); }
+}
+
+// ── Authentication ───────────────────────────────────────────────────────────
+function extractBearer(authorization) {
+  if (!authorization) return null;
+  const idx = authorization.indexOf(" ");
+  if (idx === -1) return null;
+  if (authorization.slice(0, idx).toLowerCase() !== "bearer") return null;
+  const token = authorization.slice(idx + 1).trim();
+  return token || null;
+}
+
+async function authenticate(request, env) {
+  const expected = env.CONTROL_API_TOKEN || "";
+  const supplied = extractBearer(request.headers.get("authorization")) || request.headers.get("x-api-key");
+
+  if (expected && supplied && timingSafeEqual(supplied, expected)) {
+    return { kind: "static", scopes: [ALL_SCOPES], key_id: null };
+  }
+
+  if (supplied) {
+    const hash = await sha256Hex(supplied);
+
+    const apiKeys = await sbSelect(env, "api_keys", {
+      select: "id,name,scopes,revoked_at,expires_at,last_used_at",
+      filters: { key_hash: `eq.${hash}`, project_id: `eq.${DEFAULT_PROJECT}` },
+      limit: 1,
+    }).catch(() => []);
+    const record = apiKeys[0];
+    if (record && !record.revoked_at && (!record.expires_at || new Date(record.expires_at).getTime() > Date.now())) {
+      if (!record.last_used_at || Date.now() - new Date(record.last_used_at).getTime() > 300000) {
+        sbPatchQuiet(env, "api_keys", record.id, { last_used_at: new Date().toISOString() });
+      }
+      return { kind: "api_key", scopes: parseScopes(record.scopes), key_id: record.id, key_name: record.name };
+    }
+
+    const tokens = await sbSelect(env, "ai_profile_tokens", {
+      select: "id,name,profile_id,last_used_at",
+      filters: { key_hash: `eq.${hash}` },
+      limit: 1,
+    }).catch(() => []);
+    const token = tokens[0];
+    if (token) {
+      if (!token.last_used_at || Date.now() - new Date(token.last_used_at).getTime() > 300000) {
+        sbPatchQuiet(env, "ai_profile_tokens", token.id, { last_used_at: new Date().toISOString() });
+      }
+      return { kind: "profile_token", scopes: ["ai_gateway"], key_id: token.id, key_name: token.name, profile_id: token.profile_id };
+    }
+  }
+
+  if (!expected) return { kind: "anonymous", scopes: [ALL_SCOPES], key_id: null };
+  throw new HttpError(401, "Invalid or missing API token.", "invalid_request_error", "invalid_request_error");
+}
+
+function requireAiGatewayScope(principal) {
+  if (!hasScope(principal, "ai_gateway")) {
+    throw new HttpError(403, "This capability does not permit 'ai_gateway' access.", "invalid_request_error", "insufficient_scope");
+  }
+}
+
+// ── Catalog / provider resolution ────────────────────────────────────────────
+const modelsCache = { expires: 0, rows: null };
+async function listAllModels(env) {
+  if (modelsCache.rows && modelsCache.expires > Date.now()) return modelsCache.rows;
+  const rows = await sbSelect(env, "ai_models", {
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family",
+    filters: { project_id: `eq.${DEFAULT_PROJECT}` },
+    limit: 1000,
+  });
+  modelsCache.rows = rows;
+  modelsCache.expires = Date.now() + 60000;
+  return rows;
+}
+
+async function getModelById(env, modelId) {
+  const rows = await sbSelect(env, "ai_models", {
+    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family",
+    filters: { id: `eq.${encodeURIComponent(modelId)}` },
+    limit: 1,
+  });
+  return rows[0] || null;
+}
+
+async function resolveModels(env, modelId) {
+  const wanted = String(modelId || "").trim();
+  if (!wanted) throw new HttpError(400, "The 'model' field is required.", "invalid_request_error", "missing_model");
+  const all = await listAllModels(env);
+  const exact = all.filter((m) => m.provider_model_id === wanted);
+  let matches = exact;
+  if (!matches.length) {
+    matches = all.filter((m) => (m.display_name || "").trim() === wanted
+      || m.provider_model_id === `models/${wanted}`
+      || cleanModelId(m.provider_model_id) === wanted);
+  }
+  if (!matches.length) throw new HttpError(404, `The model '${wanted}' does not exist.`, "invalid_request_error", "model_not_found");
+  const enabled = matches.filter((m) => m.enabled);
+  if (!enabled.length) throw new HttpError(400, `The model '${wanted}' is disabled.`, "invalid_request_error", "model_disabled");
+  return enabled;
+}
+
+async function getProfileById(env, profileId) {
+  const rows = await sbSelect(env, "ai_model_profiles", {
+    select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+    filters: { id: `eq.${encodeURIComponent(profileId)}` },
+    limit: 1,
+  });
+  return rows[0] || null;
+}
+
+async function getProfileBySlug(env, projectId, slug) {
+  const rows = await sbSelect(env, "ai_model_profiles", {
+    select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+    filters: { project_id: `eq.${encodeURIComponent(projectId)}`, slug: `eq.${encodeURIComponent(slug)}` },
+    limit: 1,
+  });
+  return rows[0] || null;
+}
+
+function normalizeProviderKey(key) {
+  return String(key || "").trim().toLowerCase();
+}
+
+async function resolveProvider(env, providerKey) {
+  const key = normalizeProviderKey(providerKey);
+  if (PROVIDERS[key]) return PROVIDERS[key];
+  const rows = await sbSelect(env, "ai_custom_providers", {
+    select: "provider_key,name,adapter,base_url,auth_header,auth_scheme,extra_headers_json,enabled",
+    filters: { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(key)}` },
+    limit: 1,
+  }).catch(() => []);
+  const custom = rows[0];
+  if (!custom || !custom.enabled) return null;
+  let extra = {};
+  try { extra = JSON.parse(custom.extra_headers_json || "{}"); } catch { extra = {}; }
+  return {
+    key: custom.provider_key,
+    name: custom.name || custom.provider_key,
+    adapter: custom.adapter || "openai_compatible",
+    base_url: custom.base_url || "",
+    auth_header: custom.auth_header || "Authorization",
+    auth_scheme: custom.auth_scheme ?? "Bearer",
+    extra_headers: extra,
+  };
+}
+
+async function effectiveBaseUrl(env, spec, profile) {
+  if (profile?.base_url_override) return String(profile.base_url_override).replace(/\/+$/, "");
+  const key = normalizeProviderKey(spec.key);
+  if (!PROVIDERS[key]) return String(spec.base_url || "").replace(/\/+$/, "");
+  const rows = await sbSelect(env, "ai_provider_configs", {
+    select: "base_url",
+    filters: { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(key)}` },
+    limit: 1,
+  }).catch(() => []);
+  const configured = String(rows[0]?.base_url || "").trim();
+  return (configured || spec.base_url || "").replace(/\/+$/, "");
+}
+
+function authHeaders(spec, apiKey) {
+  const headers = { ...(spec.extra_headers || {}) };
+  const scheme = spec.auth_scheme ?? "Bearer";
+  headers[spec.auth_header || "Authorization"] = scheme ? `${scheme} ${apiKey}` : apiKey;
+  return headers;
+}
+
+// ── Gateway context resolution (mirrors _resolve_gateway_context) ───────────
+async function profileTokenModel(env, principal) {
+  if (!principal.profile_id) return null;
+  const profile = await getProfileById(env, principal.profile_id);
+  if (!profile || !profile.enabled || !profile.model_id || !profile.provider_key) {
+    throw new HttpError(403, "This bearer token is no longer valid for its model profile.", "invalid_request_error", "profile_unavailable");
+  }
+  const model = await getModelById(env, profile.model_id);
+  if (!model || !model.enabled || model.provider_key !== profile.provider_key) {
+    throw new HttpError(403, "The model for this profile is unavailable.", "invalid_request_error", "model_unavailable");
+  }
+  return { model, profile };
+}
+
+async function resolveGatewayContext(env, principal, requestedModel, profileRoute) {
+  let profile = null;
+  let scoped = await profileTokenModel(env, principal);
+  if (principal.profile_id && scoped) profile = scoped.profile;
+  let scopedModel = scoped?.model || null;
+
+  const wanted = String(requestedModel || "").trim();
+
+  if (profileRoute) {
+    const [projectId, slug] = profileRoute;
+    if (projectId !== DEFAULT_PROJECT) {
+      throw new HttpError(404, "Profile not found.", "invalid_request_error", "profile_not_found");
+    }
+    profile = await getProfileBySlug(env, projectId, slug);
+    if (!profile || !profile.enabled || !profile.model_id) {
+      throw new HttpError(404, "Profile not found.", "invalid_request_error", "profile_not_found");
+    }
+    if (principal.profile_id && String(principal.profile_id) !== String(profile.id)) {
+      throw new HttpError(403, "This token is scoped to a different profile.", "invalid_request_error", "profile_not_allowed");
+    }
+    scopedModel = await getModelById(env, profile.model_id);
+    if (!scopedModel || !scopedModel.enabled) {
+      throw new HttpError(404, "Profile model is unavailable.", "invalid_request_error", "model_unavailable");
+    }
+  }
+
+  if (scopedModel) {
+    const providerModelId = String(scopedModel.provider_model_id || "").trim();
+    const aliases = new Set([providerModelId, cleanModelId(providerModelId), String(scopedModel.display_name || "").trim()].filter(Boolean));
+    if (wanted && !aliases.has(wanted) && !profileRoute) {
+      throw new HttpError(403, "This bearer token is scoped to one model profile and cannot use other models.", "invalid_request_error", "model_not_allowed");
+    }
+    const responseModel = profileRoute && wanted && !aliases.has(wanted)
+      ? scopedModel.provider_model_id
+      : (wanted || scopedModel.provider_model_id);
+    return { candidates: [scopedModel], responseModel, profile, scopedModel };
+  }
+
+  const candidates = await resolveModels(env, wanted);
+  return { candidates, responseModel: wanted, profile, scopedModel: null };
+}
+
+// ── Credential selection + quota (mirrors routing.py / limits.py) ────────────
+function credentialAvailable(cred, now = Date.now()) {
+  if (!cred.enabled || cred.status === "invalid") return false;
+  if (cred.cooldown_until && new Date(cred.cooldown_until).getTime() > now) return false;
+  return true;
+}
+
+async function listCredentials(env, providerKey) {
+  return sbSelect(env, "ai_provider_credentials", {
+    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at",
+    filters: { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(normalizeProviderKey(providerKey))}` },
+    order: "created_at.asc",
+    limit: 500,
+  });
+}
+
+function windowUsage(row, now) {
+  const rpmStart = row.rpm_window_start ? new Date(row.rpm_window_start).getTime() : null;
+  const rpdStart = row.rpd_window_start ? new Date(row.rpd_window_start).getTime() : null;
+  const rpmExpired = rpmStart == null || now - rpmStart >= 60000;
+  const rpdExpired = rpdStart == null || now - rpdStart >= 86400000;
+  return {
+    rpmReset: rpmExpired,
+    rpdReset: rpdExpired,
+    rpmUsage: rpmExpired ? 0 : (row.rpm_usage || 0),
+    rpdUsage: rpdExpired ? 0 : (row.rpd_usage || 0),
+  };
+}
+
+async function quotaRowsForModel(env, modelId) {
+  const rows = await sbSelect(env, "ai_credential_model_quotas", {
+    select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
+    filters: { model_id: `eq.${encodeURIComponent(modelId)}` },
+    limit: 500,
+  }).catch(() => []);
+  const map = new Map();
+  for (const row of rows) map.set(row.credential_id, row);
+  return map;
+}
+
+function positiveInt(v) {
+  const n = parseInt(String(v ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+// Returns true when the (credential, model) pair may serve one more request.
+async function reserveQuota(env, credential, model) {
+  try {
+    const rows = await sbSelect(env, "ai_credential_model_quotas", {
+      select: "id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
+      filters: { credential_id: `eq.${encodeURIComponent(credential.id)}`, model_id: `eq.${encodeURIComponent(model.id)}` },
+      limit: 1,
+    }).catch(() => []);
+    const row = rows[0];
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+
+    if (row && !row.advisory) {
+      if (!row.enabled) return false;
+      const u = windowUsage(row, now);
+      if (row.rpm_limit != null && u.rpmUsage >= row.rpm_limit) return false;
+      if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) return false;
+      const patch = { updated_at: nowIso };
+      if (row.rpm_limit != null) {
+        patch.rpm_usage = u.rpmReset ? 1 : u.rpmUsage + 1;
+        if (u.rpmReset) patch.rpm_window_start = nowIso;
+      }
+      if (row.rpd_limit != null) {
+        patch.rpd_usage = u.rpdReset ? 1 : u.rpdUsage + 1;
+        if (u.rpdReset) patch.rpd_window_start = nowIso;
+      }
+      await sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch);
+      return true;
+    }
+
+    // Advisory hint tracking: never reject.
+    const rpmHint = positiveInt(model.rpm_limit);
+    const rpdHint = positiveInt(model.rpd_limit);
+    if (rpmHint == null && rpdHint == null) return true;
+    if (!row) {
+      await sbInsert(env, "ai_credential_model_quotas", {
+        id: crypto.randomUUID(),
+        project_id: DEFAULT_PROJECT,
+        provider_key: credential.provider_key,
+        credential_id: credential.id,
+        model_id: model.id,
+        rpm_limit: rpmHint,
+        rpd_limit: rpdHint,
+        rpm_usage: rpmHint != null ? 1 : 0,
+        rpd_usage: rpdHint != null ? 1 : 0,
+        rpm_window_start: rpmHint != null ? nowIso : null,
+        rpd_window_start: rpdHint != null ? nowIso : null,
+        enabled: true,
+        advisory: true,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }).catch((e) => console.error("quota insert failed", e?.message || e));
+      return true;
+    }
+    const u = windowUsage(row, now);
+    const patch = { updated_at: nowIso, advisory: true, enabled: true, rpm_limit: rpmHint, rpd_limit: rpdHint };
+    if (rpmHint != null) {
+      patch.rpm_usage = u.rpmUsage + 1;
+      if (u.rpmReset) patch.rpm_window_start = nowIso;
+    }
+    if (rpdHint != null) {
+      patch.rpd_usage = u.rpdUsage + 1;
+      if (u.rpdReset) patch.rpd_window_start = nowIso;
+    }
+    await sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch);
+    return true;
+  } catch (err) {
+    console.error("reserveQuota failed (allowing request)", err?.message || err);
+    return true;
+  }
+}
+
+async function selectCredential(env, providerKey, rotation, exclude, model) {
+  const rows = await listCredentials(env, providerKey);
+  const now = Date.now();
+  const available = [];
+  for (const row of rows) {
+    if (exclude.has(row.id)) continue;
+    if (!credentialAvailable(row, now)) continue;
+    available.push(row);
+  }
+  if (!available.length) return null;
+
+  const never = -Infinity;
+  const timeOf = (v) => (v ? new Date(v).getTime() : never);
+  const orderKey = (row) => {
+    if (rotation === "health_based") {
+      const rank = { healthy: 0, degraded: 1, rate_limited: 1, quota_exhausted: 1 };
+      return [(rank[row.status] ?? 2), timeOf(row.last_used_at)];
+    }
+    return [timeOf(row.last_used_at), row.request_count || 0, timeOf(row.created_at)];
+  };
+  const cmpKey = (a, b) => {
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] < b[i]) return -1;
+      if (a[i] > b[i]) return 1;
+    }
+    return 0;
+  };
+
+  let hasBudget = null;
+  const rpmHint = model ? positiveInt(model.rpm_limit) : null;
+  const rpdHint = model ? positiveInt(model.rpd_limit) : null;
+  if (model && (rpmHint != null || rpdHint != null)) {
+    const usage = await quotaRowsForModel(env, model.id);
+    hasBudget = (row) => {
+      const entry = usage.get(row.id);
+      const configured = entry && !entry.advisory;
+      const rpmLimit = configured ? entry.rpm_limit : rpmHint;
+      const rpdLimit = configured ? entry.rpd_limit : rpdHint;
+      const u = entry ? windowUsage(entry, now) : { rpmUsage: 0, rpdUsage: 0 };
+      return (rpmLimit == null || u.rpmUsage < rpmLimit) && (rpdLimit == null || u.rpdUsage < rpdLimit);
+    };
+  }
+
+  available.sort((a, b) => {
+    if (hasBudget) {
+      const ba = hasBudget(a) ? 0 : 1;
+      const bb = hasBudget(b) ? 0 : 1;
+      if (ba !== bb) return ba - bb;
+    }
+    return cmpKey(orderKey(a), orderKey(b));
+  });
+
+  const chosen = available[0];
+  sbPatchQuiet(env, "ai_provider_credentials", chosen.id, {
+    last_used_at: new Date().toISOString(),
+    request_count: (chosen.request_count || 0) + 1,
+  });
+  return chosen;
+}
+
+async function markSuccess(env, credential) {
+  await sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
+    status: "healthy",
+    consecutive_failures: 0,
+    last_error: null,
+    cooldown_until: null,
+    unavailable_reason: "",
+    quota_reset_at: null,
+    success_count: (credential.success_count || 0) + 1,
+  });
+}
+
+// ── Quota classification (mirrors app/ai/quota.py) ───────────────────────────
+const RE_CREDIT = /credit|billing|bill\b|balance|insufficient|spend|payment|quota.*(exceeded|reached).*(billing|credit|spend)|exceeded.*spend|out of (credit|funds)|funds/i;
+const RE_MONTHLY = /month|\bmonthly\b|per[- ]month|usage.*cycle|billing cycle/i;
+const RE_DAILY = /\bdaily\b|per[- ]day|per[- ]24[- ]hours?|\b24[- ]hour\b|\bday\b.*(limit|quota|requests|tokens)|requests today/i;
+const RE_ACCOUNT = /organization|\borg\b|\baccount\b|workspace|team|owner|company|project[- ]wide|all projects|across projects|shared project quota/i;
+const RE_TPM = /\btoken|\btpm\b|tokens per minute|rate limit.*token/i;
+const RE_OVERLOAD = /overload|overloaded|capacity|busy|try again later|high demand|traffic/i;
+
+function nextUtcMidnightMs(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+}
+function nextUtcMonthMs(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+function classifyError(error) {
+  const status = error.statusCode;
+  const raw = String(error.message || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  const message = raw.replace(/[_./-]+/g, " ");
+  const now = Date.now();
+
+  if (status === 401 || status === 403 || error.code === "invalid_credential") {
+    return { category: "invalid", scope: "key", retryable: false, rotate: true, status: "invalid", pauseMs: null, resetAt: null };
+  }
+  if ([400, 404, 413, 422].includes(status) || ["invalid_request", "capability_unsupported"].includes(error.code)) {
+    return { category: "permanent", scope: "key", retryable: false, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
+  }
+  if (status === 429) {
+    const pauseFromRetryAfter = (floor, ceiling) => {
+      let seconds = floor;
+      if (error.retryAfter != null && error.retryAfter > 0) seconds = Math.max(seconds, error.retryAfter);
+      return Math.min(Math.max(seconds, 0), ceiling) * 1000;
+    };
+    let category; let resetAt = null; let pauseMs;
+    if (RE_CREDIT.test(message)) { category = "credits"; pauseMs = 6 * 3600000; }
+    else if (RE_MONTHLY.test(message)) { category = "monthly"; resetAt = new Date(nextUtcMonthMs(now)).toISOString(); pauseMs = Math.max(1000, nextUtcMonthMs(now) - now); }
+    else if (RE_DAILY.test(message)) {
+      category = "daily";
+      const resetMs = error.retryAfter != null && error.retryAfter > 0 ? now + error.retryAfter * 1000 : now + 86400000;
+      resetAt = new Date(resetMs).toISOString();
+      pauseMs = Math.max(1000, resetMs - now);
+    } else if (RE_TPM.test(message)) { category = "tpm"; pauseMs = pauseFromRetryAfter(60000 / 1000, 86400); }
+    else { category = "rpm"; pauseMs = pauseFromRetryAfter(60000 / 1000, 86400); }
+    if (RE_ACCOUNT.test(message)) {
+      return { category: "account", scope: "account", retryable: true, rotate: false, status: "rate_limited", pauseMs: 60000, resetAt: null };
+    }
+    return {
+      category, scope: "key", retryable: true,
+      rotate: ["rpm", "tpm", "daily", "monthly", "credits", "invalid"].includes(category),
+      status: ["daily", "monthly", "credits"].includes(category) ? "quota_exhausted" : "rate_limited",
+      pauseMs, resetAt,
+    };
+  }
+  if (status === 408 || error.code === "timeout") {
+    return { category: "timeout", scope: "key", retryable: true, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
+  }
+  if (status === 503 || status === 529 || (RE_OVERLOAD.test(message) && status != null && status >= 500)) {
+    return { category: "overload", scope: "key", retryable: true, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
+  }
+  if (status != null && status >= 500) {
+    return { category: "server", scope: "key", retryable: true, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
+  }
+  if (["provider_unavailable", "network_error"].includes(error.code) || status == null) {
+    return { category: "network", scope: "key", retryable: true, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
+  }
+  return { category: "unknown", scope: "key", retryable: !!error.retryable, rotate: false, status: "degraded", pauseMs: 30000, resetAt: null };
+}
+
+async function applyFailure(env, credential, decision, error, model, parkHinted) {
+  const failures = (credential.consecutive_failures || 0) + 1;
+  const patch = {
+    failure_count: (credential.failure_count || 0) + 1,
+    consecutive_failures: failures,
+    last_error: String(error.message || "").slice(0, 500),
+    unavailable_reason: decision.category,
+    quota_reset_at: decision.resetAt,
+  };
+  if (decision.category === "invalid") {
+    patch.status = "invalid";
+    patch.cooldown_until = null;
+  } else if (decision.pauseMs != null) {
+    patch.status = decision.status;
+    patch.cooldown_until = new Date(Date.now() + decision.pauseMs).toISOString();
+  } else if (failures >= 5) {
+    patch.status = "degraded";
+    patch.cooldown_until = new Date(Date.now() + Math.min(60 * failures, 600) * 1000).toISOString();
+  } else {
+    patch.status = "healthy";
+    patch.cooldown_until = null;
+  }
+  if (parkHinted && model && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
+    const reset = new Date(nextUtcMidnightMs()).toISOString();
+    patch.status = "quota_exhausted";
+    patch.cooldown_until = reset;
+    patch.quota_reset_at = reset;
+    patch.unavailable_reason = "rpd_rotation";
+  }
+  await sbPatchQuiet(env, "ai_provider_credentials", credential.id, patch);
+  sbInsert(env, "ai_error_logs", {
+    id: crypto.randomUUID(),
+    project_id: DEFAULT_PROJECT,
+    instance_id: null,
+    provider_key: credential.provider_key || "",
+    credential_id: credential.id,
+    model_id: model?.id || null,
+    stage: "execution",
+    code: error.code || "unknown",
+    message: String(error.message || "").slice(0, 1000),
+    status_code: error.statusCode ?? null,
+    occurrences: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }).catch(() => {});
+  // Keep the in-memory copy current for subsequent rotation rounds.
+  Object.assign(credential, { consecutive_failures: failures, failure_count: patch.failure_count });
+}
+
+// ── Upstream HTTP helpers ────────────────────────────────────────────────────
+function retryAfterSeconds(value) {
+  if (!value) return null;
+  const secs = parseInt(String(value).trim(), 10);
+  if (Number.isFinite(secs)) return secs;
+  const when = Date.parse(String(value));
+  if (!Number.isNaN(when)) return Math.max(0, Math.round((when - Date.now()) / 1000));
+  return null;
+}
+
+async function responseError(resp) {
+  let detail = "";
+  try {
+    const payload = JSON.parse(await resp.clone().text());
+    if (payload && typeof payload === "object") {
+      const errObj = payload.error;
+      if (errObj && typeof errObj === "object") {
+        detail = String(errObj.message || "");
+        const structured = {};
+        for (const k of ["status", "code", "details"]) if (errObj[k] != null) structured[k] = errObj[k];
+        if (Object.keys(structured).length) detail = `${detail} ${JSON.stringify(structured)}`.trim();
+      } else if (typeof errObj === "string") detail = errObj;
+      detail = detail || String(payload.message || "");
+    }
+  } catch { /* body may not be JSON */ }
+  const message = detail || `HTTP ${resp.status}`;
+  const status = resp.status;
+  if (status === 401 || status === 403) {
+    return new ProviderError(`Invalid or unauthorized API key: ${message}`, { code: "invalid_credential", statusCode: status });
+  }
+  if (status === 429) {
+    return new ProviderError(`Rate limited: ${message}`, { code: "rate_limited", statusCode: status, retryable: true, retryAfter: retryAfterSeconds(resp.headers.get("retry-after")) });
+  }
+  if (status === 408 || status >= 500) {
+    return new ProviderError(`Provider unavailable: ${message}`, { code: "provider_unavailable", statusCode: status, retryable: true, retryAfter: retryAfterSeconds(resp.headers.get("retry-after")) });
+  }
+  return new ProviderError(`Provider rejected the request: ${message}`, { code: "invalid_request", statusCode: status });
+}
+
+async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, timeoutMs = DEFAULT_TIMEOUT_MS, stream = false } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        ...authHeaders(spec, apiKey),
+        ...extraHeaders,
+        "content-type": "application/json",
+        accept: stream ? "text/event-stream" : "application/json",
+        "user-agent": "AgentMesh-AI/1.0",
+      },
+      body: JSON.stringify(bodyObj),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new ProviderError(`${spec.name || "Provider"} request timed out.`, { code: "timeout", retryable: true });
+    }
+    throw new ProviderError(`${spec.name || "Provider"} request failed: ${err?.name || "network error"}`, { code: "provider_unavailable", retryable: true });
+  }
+  if (!stream) clearTimeout(timer);
+  else clearTimeout(timer); // headers arrived; body streaming is bounded by the client/provider
+  if (resp.status >= 400) {
+    const err = await responseError(resp);
+    throw err;
+  }
+  return resp;
+}
+
+function mapUsageOpenAI(usage) {
+  if (!usage || typeof usage !== "object") return { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+  const prompt = usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0;
+  const completion = usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0;
+  const total = usage.total_tokens ?? usage.totalTokenCount ?? (parseInt(prompt, 10) || 0) + (parseInt(completion, 10) || 0);
+  return {
+    prompt_tokens: parseInt(prompt, 10) || 0,
+    completion_tokens: parseInt(completion, 10) || 0,
+    total_tokens: parseInt(total, 10) || 0,
+  };
+}
+
+function textOf(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((b) => (typeof b === "string" ? b : (b && typeof b.text === "string" ? b.text : "")))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+function textOfMessages(messages) {
+  const parts = [];
+  for (const m of messages || []) {
+    const content = m?.content;
+    if (typeof content === "string") parts.push(content);
+    else if (Array.isArray(content)) {
+      for (const p of content) if (p && typeof p.text === "string") parts.push(p.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+// ── Internal payload builders (openai-facing) ────────────────────────────────
+function openaiMessages(messages, prompt, system) {
+  let msgs = Array.isArray(messages) && messages.length ? messages : (prompt ? [{ role: "user", content: prompt }] : []);
+  const result = [];
+  for (const message of msgs) {
+    if (!message || typeof message !== "object") continue;
+    const role = String(message.role || "user");
+    const content = message.content;
+    if (typeof content === "string") {
+      const entry = { role, content };
+      for (const k of ["tool_calls", "tool_call_id", "name"]) if (message[k] !== undefined) entry[k] = message[k];
+      result.push(entry);
+      continue;
+    }
+    if (!Array.isArray(content)) {
+      result.push({ role, content: String(content ?? "") });
+      continue;
+    }
+    const converted = [];
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const kind = String(part.type || "text");
+      if (kind === "tool_result") {
+        if (converted.length) { result.push({ role, content: converted.splice(0) }); }
+        result.push({ role: "tool", tool_call_id: String(part.tool_use_id || ""), content: textOf(part.content) });
+      } else if (kind === "text") {
+        converted.push({ type: "text", text: String(part.text || "") });
+      } else if (kind === "image") {
+        const mime = String(part.mime || "image/png");
+        converted.push({ type: "image_url", image_url: { url: `data:${mime};base64,${part.data || ""}` } });
+      } else if (kind === "audio") {
+        const mime = String(part.mime || "audio/wav");
+        converted.push({ type: "input_audio", input_audio: { data: part.data || "", format: mime.split("/").pop().replace("mpeg", "mp3") } });
+      }
+    }
+    const entry = { role, content: converted };
+    for (const k of ["tool_calls", "tool_call_id", "name"]) if (message[k] !== undefined) entry[k] = message[k];
+    if (entry.content.length || Object.keys(entry).length > 2 || !result.length) result.push(entry);
+  }
+  if (system && !result.some((m) => m.role === "system")) {
+    result.unshift({ role: "system", content: String(system) });
+  }
+  return result;
+}
+
+function openaiChatUpstreamBody(spec, modelRow, payload) {
+  const body = { model: cleanModelId(modelRow.provider_model_id), messages: openaiMessages(payload.messages, payload.prompt || "", payload.system) };
+  for (const [k, v] of Object.entries(payload.options || {})) if (v !== undefined && v !== null) body[k] = v;
+  if (Array.isArray(payload.tools) && payload.tools.length) body.tools = payload.tools;
+  body.stream = false;
+  return body;
+}
+
+// ── Gemini translation (ports _gemini_* in adapters.py) ─────────────────────
+const GEMINI_HANDLED_OPTION_KEYS = new Set([
+  "generationConfig", "thinkingConfig", "thinking_level", "reasoning_effort", "thinking_summaries",
+  "response_schema", "responseSchema", "response_format", "systemInstruction", "messages", "prompt",
+  "stream", "tools", "model", "stop_sequences", "thinking", "_protocol", "stream_options",
+]);
+const GEMINI_UNSUPPORTED_SCHEMA_KEYS = new Set([
+  "$schema", "$id", "$ref", "$comment", "$defs", "definitions", "additionalProperties", "additionalItems",
+  "unevaluatedProperties", "patternProperties", "dependencies", "dependentSchemas", "contains",
+  "exclusiveMinimum", "exclusiveMaximum", "const", "if", "then", "else", "uniqueItems", "multipleOf",
+  "readOnly", "writeOnly", "deprecated", "examples", "contentEncoding", "contentMediaType", "discriminator", "xml", "externalDocs",
+]);
+
+function geminiToolSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(geminiToolSchema);
+  if (!schema || typeof schema !== "object") return schema;
+  const cleaned = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (!GEMINI_UNSUPPORTED_SCHEMA_KEYS.has(k)) cleaned[k] = geminiToolSchema(v);
+  }
+  return cleaned;
+}
+
+function anthropicThinkingLevel(options) {
+  const output = options?.output_config;
+  const effort = output && typeof output === "object" ? output.effort : null;
+  if (typeof effort === "string" && effort.trim()) return effort.trim().toUpperCase();
+  const thinking = options?.thinking;
+  if (thinking && typeof thinking === "object" && thinking.type === "enabled") {
+    const budget = thinking.budget_tokens;
+    if (typeof budget === "number" && budget > 0) return budget >= 8000 ? "HIGH" : budget >= 3000 ? "MEDIUM" : "LOW";
+    return "MEDIUM";
+  }
+  return null;
+}
+
+function geminiGenerationConfig(options) {
+  const opts = options || {};
+  const simple = {
+    temperature: "temperature", topP: "topP", top_p: "topP", topK: "topK", top_k: "topK",
+    candidateCount: "candidateCount", maxOutputTokens: "maxOutputTokens", max_tokens: "maxOutputTokens",
+    max_completion_tokens: "maxOutputTokens", includeThoughts: "thinkingConfig.includeThoughts",
+  };
+  const handled = new Set([...GEMINI_HANDLED_OPTION_KEYS, ...Object.keys(simple)]);
+  const config = {};
+  for (const [k, v] of Object.entries(opts)) if (!handled.has(k) && v != null) config[k] = v;
+  for (const [key, target] of Object.entries(simple)) {
+    if (opts[key] !== undefined && opts[key] !== null) {
+      if (target.startsWith("thinkingConfig.")) {
+        config.thinkingConfig = { ...(config.thinkingConfig || {}), [target.split(".")[1]]: opts[key] };
+      } else {
+        config[target] = opts[key];
+      }
+    }
+  }
+  const stop = opts.stop_sequences;
+  if (Array.isArray(stop) && stop.length) config.stopSequences = stop.map(String);
+
+  const thinking = { ...(config.thinkingConfig || {}) };
+  const effort = opts.thinking_level || opts.reasoning_effort || anthropicThinkingLevel(opts);
+  if (typeof effort === "string" && effort.trim()) thinking.thinkingLevel = effort.trim().toUpperCase();
+  if (typeof opts.thinking_summaries === "string") thinking.includeThoughts = opts.thinking_summaries.trim().toLowerCase() === "auto";
+  else if (opts.thinking && typeof opts.thinking === "object" && opts.thinking.type === "enabled") thinking.includeThoughts ??= true;
+  if (opts.thinkingConfig && typeof opts.thinkingConfig === "object") Object.assign(thinking, opts.thinkingConfig);
+  if (Object.keys(thinking).length) config.thinkingConfig = thinking;
+
+  let schema = opts.response_schema ?? opts.responseSchema ?? null;
+  const fmt = opts.response_format;
+  if (schema == null && fmt && typeof fmt === "object" && (fmt.type === "json_object" || fmt.type === "json_schema")) {
+    config.responseMimeType = "application/json";
+    const js = fmt.json_schema;
+    if (js && typeof js === "object") schema = js.schema ?? js.json_schema ?? null;
+  }
+  if (schema != null) config.responseSchema = schema;
+  if (opts.generationConfig && typeof opts.generationConfig === "object") Object.assign(config, opts.generationConfig);
+  return config;
+}
+
+function geminiTools(tools) {
+  const declarations = [];
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!tool || typeof tool !== "object") continue;
+    const fn = tool.function && typeof tool.function === "object" ? tool.function : tool;
+    declarations.push({
+      name: String(fn.name || ""),
+      description: String(fn.description || ""),
+      parameters: geminiToolSchema(fn.parameters || fn.input_schema || {}),
+    });
+  }
+  return declarations.length ? [{ function_declarations: declarations }] : [];
+}
+
+function geminiParts(payload) {
+  const parts = [];
+  for (const line of textOfMessages(payload.messages || []).split("\n")) {
+    if (line.trim()) parts.push({ text: line });
+  }
+  for (const message of payload.messages || []) {
+    const content = message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part && typeof part === "object" && ["image", "audio", "video"].includes(part.type) && typeof part.data === "string") {
+        parts.push({ inline_data: { mime_type: String(part.mime || "application/octet-stream"), data: part.data } });
+      }
+    }
+  }
+  if (!parts.length && payload.prompt) parts.push({ text: String(payload.prompt) });
+  return parts;
+}
+
+function geminiContents(payload) {
+  const messages = payload.messages || [];
+  const toolNames = {};
+  const toolSignatures = {};
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    for (const call of message.tool_calls || []) {
+      if (!call || typeof call !== "object") continue;
+      const fn = call.function && typeof call.function === "object" ? call.function : call;
+      const callId = String(call.id || "");
+      if (callId && fn.name) {
+        toolNames[callId] = String(fn.name);
+        if (call.thought_signature) toolSignatures[callId] = String(call.thought_signature);
+      }
+    }
+  }
+  const simple = messages.length <= 1 && !messages.some((m) => m && (m.tool_calls || m.role === "tool"));
+  if (simple) return [{ role: "user", parts: geminiParts(payload) }];
+
+  const contents = [];
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const role = message.role === "assistant" || message.role === "model" ? "model" : "user";
+    const parts = [];
+    const addText = (text) => { for (const line of String(text).split("\n")) if (line.trim()) parts.push({ text: line }); };
+    const content = message.content;
+    if (typeof content === "string") {
+      if (message.role !== "tool") addText(content);
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (!part || typeof part !== "object") continue;
+        const kind = String(part.type || "text");
+        if (kind === "text" && typeof part.text === "string") addText(part.text);
+        else if (["image", "audio", "video"].includes(kind) && typeof part.data === "string") {
+          parts.push({ inline_data: { mime_type: String(part.mime || "application/octet-stream"), data: part.data } });
+        } else if (kind === "tool_result") {
+          const toolUseId = String(part.tool_use_id || "");
+          const response = { result: textOf(part.content) || JSON.stringify(part.content ?? {}) };
+          if (part.is_error) response.error = true;
+          const resultPart = { functionResponse: { name: String(part.name || toolNames[toolUseId] || ""), response } };
+          if (toolUseId && toolSignatures[toolUseId]) resultPart.thoughtSignature = toolSignatures[toolUseId];
+          parts.push(resultPart);
+        }
+      }
+    }
+    for (const call of message.tool_calls || []) {
+      if (!call || typeof call !== "object") continue;
+      const fn = call.function && typeof call.function === "object" ? call.function : call;
+      let args = {};
+      try { args = JSON.parse(String(fn.arguments || "{}")); } catch { args = {}; }
+      const callPart = { functionCall: { name: String(fn.name || ""), args: args && typeof args === "object" ? args : {} } };
+      if (call.thought_signature) callPart.thoughtSignature = String(call.thought_signature);
+      parts.push(callPart);
+    }
+    if (message.role === "tool") {
+      const toolCallId = String(message.tool_call_id || "");
+      const resultPart = {
+        functionResponse: {
+          name: String(message.name || toolNames[toolCallId] || ""),
+          response: { result: typeof content === "string" ? content : JSON.stringify(content ?? {}) },
+        },
+      };
+      if (toolCallId && toolSignatures[toolCallId]) resultPart.thoughtSignature = toolSignatures[toolCallId];
+      parts.push(resultPart);
+    }
+    if (parts.length) contents.push({ role, parts });
+  }
+  if (!contents.length && payload.prompt) contents.push({ role: "user", parts: [{ text: String(payload.prompt) }] });
+  return contents;
+}
+
+function geminiChatBody(payload) {
+  const body = { contents: geminiContents(payload) };
+  const generationConfig = geminiGenerationConfig(payload.options || {});
+  if (Object.keys(generationConfig).length) body.generationConfig = generationConfig;
+  const systemInstruction = (payload.options || {}).systemInstruction ?? payload.system;
+  if (typeof systemInstruction === "string" && systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
+  else if (systemInstruction && typeof systemInstruction === "object") body.systemInstruction = systemInstruction;
+  const tools = geminiTools(payload.tools);
+  if (tools.length) body.tools = tools;
+  return body;
+}
+
+// ── Anthropic translation (ports _anthropic_* + anthropic_compat) ────────────
+function anthropicContent(payload) {
+  // Internal messages → Anthropic blocks, preserving tool use/results.
+  const merged = [];
+  const push = (role, block) => {
+    const last = merged[merged.length - 1];
+    if (last && last.role === role) last.content.push(block);
+    else merged.push({ role, content: [block] });
+  };
+  const messages = payload.messages || [];
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const role = message.role === "assistant" ? "assistant" : "user";
+    const content = message.content;
+    if (typeof content === "string") {
+      if (content) push(role, { type: "text", text: content });
+    } else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (!part || typeof part !== "object") continue;
+        if (part.type === "text" && typeof part.text === "string") push(role, { type: "text", text: part.text });
+        else if (part.type === "image") push(role, { type: "image", source: { type: "base64", media_type: String(part.mime || "image/png"), data: String(part.data || "") } });
+        else if (part.type === "tool_result") push("user", { type: "tool_result", tool_use_id: String(part.tool_use_id || ""), content: textOf(part.content) });
+      }
+    }
+    for (const call of message.tool_calls || []) {
+      if (!call || typeof call !== "object") continue;
+      const fn = call.function && typeof call.function === "object" ? call.function : call;
+      let input = {};
+      try { input = typeof fn.arguments === "string" ? JSON.parse(fn.arguments || "{}") : (fn.arguments || fn.args || {}); } catch { input = {}; }
+      push("assistant", { type: "tool_use", id: String(call.id || ""), name: String(fn.name || ""), input: input && typeof input === "object" ? input : {} });
+    }
+    if (message.role === "tool") {
+      push("user", { type: "tool_result", tool_use_id: String(message.tool_call_id || ""), content: typeof content === "string" ? content : textOf(content) });
+    }
+  }
+  if (!merged.length && payload.prompt) merged.push({ role: "user", content: [{ type: "text", text: String(payload.prompt) }] });
+  return merged;
+}
+
+function anthropicChatBody(payload, modelId) {
+  const options = payload.options || {};
+  const body = {
+    model: cleanModelId(modelId),
+    max_tokens: parseInt(String(options.max_tokens || 1024), 10) || 1024,
+    messages: anthropicContent(payload),
+  };
+  if (payload.system) body.system = String(payload.system);
+  const handled = new Set(["max_tokens", "temperature", "messages", "model", "tools"]);
+  for (const [k, v] of Object.entries(options)) if (!handled.has(k) && v != null) body[k] = v;
+  if (options.temperature != null) body.temperature = parseFloat(String(options.temperature));
+  if (Array.isArray(payload.tools) && payload.tools.length) {
+    body.tools = payload.tools.filter((t) => t && typeof t === "object").map((tool) => {
+      const fn = tool.function && typeof tool.function === "object" ? tool.function : tool;
+      return {
+        name: String(fn.name || ""),
+        description: String(fn.description || ""),
+        input_schema: fn.parameters || fn.input_schema || { type: "object", properties: {} },
+      };
+    });
+  }
+  return body;
+}
+
+const CLAUDE_ONLY_KEYS = new Set(["context_management", "output_config", "metadata", "safeguards"]);
+
+function anthropicPayload(body) {
+  const messages = [];
+  const system = textOf(body.system);
+  for (const item of body.messages || []) {
+    if (!item || typeof item !== "object") continue;
+    const role = ["assistant", "system", "user"].includes(item.role) ? item.role : "user";
+    const content = item.content;
+    if (typeof content === "string") { messages.push({ role, content }); continue; }
+    const textParts = [];
+    const parts = [];
+    const toolCalls = [];
+    const pendingSignatures = [];
+    for (const block of Array.isArray(content) ? content : []) {
+      if (!block || typeof block !== "object") continue;
+      const kind = String(block.type || "text");
+      if (kind === "text" && typeof block.text === "string") textParts.push(block.text);
+      else if (kind === "thinking" || kind === "redacted_thinking") {
+        if (typeof block.signature === "string" && block.signature) pendingSignatures.push(block.signature);
+      } else if (kind === "image") {
+        const source = block.source && typeof block.source === "object" ? block.source : {};
+        if (source.type === "base64" && typeof source.data === "string") {
+          parts.push({ type: "image", mime: String(source.media_type || "image/png"), data: source.data });
+        }
+      } else if (kind === "tool_use") {
+        const call = {
+          id: String(block.id || ""),
+          type: "function",
+          function: { name: String(block.name || ""), arguments: JSON.stringify(block.input || {}) },
+        };
+        if (pendingSignatures.length) call.thought_signature = pendingSignatures.pop();
+        toolCalls.push(call);
+      } else if (kind === "tool_result") {
+        parts.push({ type: "tool_result", tool_use_id: String(block.tool_use_id || ""), content: block.content });
+      }
+    }
+    if (textParts.length) parts.unshift({ type: "text", text: textParts.join("\n") });
+    const entry = { role, content: parts.length ? parts : "" };
+    if (toolCalls.length) entry.tool_calls = toolCalls;
+    messages.push(entry);
+  }
+  const options = {};
+  for (const [k, v] of Object.entries(body || {})) {
+    if (["model", "messages", "system", "tools", "stream"].includes(k) || CLAUDE_ONLY_KEYS.has(k)) continue;
+    if (v != null) options[k] = v;
+  }
+  const output = body.output_config;
+  if (output && typeof output === "object" && typeof output.effort === "string" && output.effort.trim()) {
+    options.thinking_level = output.effort.trim().toUpperCase();
+  }
+  return { messages, prompt: "", system, options, stream: !!body.stream, tools: body.tools || [] };
+}
+
+function anthropicStopReason(finish, hasToolUse) {
+  if (hasToolUse) return "tool_use";
+  return { stop: "end_turn", length: "max_tokens", content_filter: "refusal", tool_calls: "tool_use", function_call: "tool_use", stop_sequence: "stop_sequence" }[String(finish || "")] || "end_turn";
+}
+
+function anthropicResponseObject(requestedModel, response) {
+  const content = [];
+  if (response.text) content.push({ type: "text", text: response.text });
+  const signatureCall = (response.tool_calls || []).find((c) => c && typeof c === "object" && c.thought_signature);
+  if (signatureCall) content.push({ type: "thinking", thinking: "", signature: String(signatureCall.thought_signature) });
+  for (const call of response.tool_calls || []) {
+    if (!call || typeof call !== "object") continue;
+    const fn = call.function && typeof call.function === "object" ? call.function : call;
+    let args = {};
+    const rawArgs = fn.arguments ?? JSON.stringify(fn.args || {});
+    try { args = JSON.parse(String(rawArgs || "{}")); } catch { args = {}; }
+    content.push({
+      type: "tool_use",
+      id: String(call.id || `toolu_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`),
+      name: String(fn.name || ""),
+      input: args && typeof args === "object" ? args : {},
+    });
+  }
+  if (!content.length) content.push({ type: "text", text: "" });
+  const usage = mapUsageOpenAI(response.usage);
+  return {
+    id: `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`,
+    type: "message",
+    role: "assistant",
+    model: requestedModel,
+    content,
+    stop_reason: anthropicStopReason(null, (response.tool_calls || []).length > 0),
+    stop_sequence: null,
+    usage: { input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens },
+  };
+}
+
+function anthropicErrorBody(status, message, code) {
+  const types = { invalid_request_error: "invalid_request_error", authentication_error: "authentication_error", permission_error: "permission_error", rate_limit_error: "rate_limit_error", quota_exhausted: "rate_limit_error", overloaded_error: "overloaded_error", server_error: "api_error", upstream_error: "api_error" };
+  let kind = types[code] || types[inferTypeFromCode(code)] || "api_error";
+  if ([400, 404, 422].includes(status)) kind = "invalid_request_error";
+  else if (status === 401) kind = "authentication_error";
+  else if (status === 403) kind = "permission_error";
+  else if (status === 429) kind = "rate_limit_error";
+  else if (status === 503 || status === 529) kind = "overloaded_error";
+  return { type: "error", error: { type: kind, message } };
+}
+function inferTypeFromCode(code) { return code; }
+
+// ── Responses / Gemini-native internal conversion (ports protocols.py) ──────
+function responsesToInternal(body) {
+  const messages = [];
+  const instructions = body.instructions;
+  if (typeof instructions === "string" && instructions.trim()) messages.push({ role: "system", content: instructions });
+  const rawInput = body.input;
+  if (typeof rawInput === "string" && rawInput.trim()) {
+    messages.push({ role: "user", content: rawInput });
+  } else if (Array.isArray(rawInput)) {
+    for (const item of rawInput) {
+      if (!item || typeof item !== "object") continue;
+      let role = item.role || "user";
+      if (!["user", "assistant", "system", "tool"].includes(role)) role = "user";
+      let content = item.content ?? "";
+      if (Array.isArray(content)) {
+        content = content.filter((b) => b && typeof b.text === "string").map((b) => b.text).join("\n");
+      }
+      messages.push({ role, content });
+    }
+  }
+  const options = {};
+  for (const key of ["temperature", "top_p", "max_output_tokens", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"]) {
+    if (body[key] != null) options[key] = body[key];
+  }
+  if (body.previous_response_id) options.previous_response_id = String(body.previous_response_id);
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  if (tools.length) options.tools = tools;
+  return { messages, prompt: "", options, stream: !!body.stream, tools, _protocol: "openai_responses" };
+}
+
+function responsesFromInternal(response, model) {
+  const output = [];
+  const message = { type: "message", role: "assistant", content: [] };
+  if (response.text) message.content.push({ type: "output_text", text: response.text });
+  for (const call of response.tool_calls || []) {
+    if (!call || typeof call !== "object") continue;
+    const fn = call.function && typeof call.function === "object" ? call.function : call;
+    message.content.push({
+      type: "function_call",
+      call_id: String(call.id || `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`),
+      name: String(fn.name || ""),
+      arguments: String(fn.arguments ?? "{}"),
+    });
+  }
+  if (message.content.length) output.push(message);
+  return {
+    id: `resp_${crypto.randomUUID().replace(/-/g, "")}`,
+    object: "response",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    output,
+    usage: mapUsageOpenAI(response.usage),
+  };
+}
+
+function geminiNativeToInternal(body) {
+  const messages = [];
+  for (const content of Array.isArray(body.contents) ? body.contents : []) {
+    if (!content || typeof content !== "object") continue;
+    let role = String(content.role || "user");
+    if (role === "model") role = "assistant";
+    const textParts = [];
+    for (const part of Array.isArray(content.parts) ? content.parts : []) {
+      if (!part || typeof part !== "object") continue;
+      if (typeof part.text === "string") textParts.push(part.text);
+      else if (part.functionCall) textParts.push(`[functionCall: ${part.functionCall.name || ""}]`);
+      else if (part.functionResponse) textParts.push("[functionResponse]");
+    }
+    if (textParts.length) messages.push({ role, content: textParts.join("\n") });
+  }
+  const options = {};
+  if (body.generationConfig && typeof body.generationConfig === "object") options.generationConfig = body.generationConfig;
+  const sys = body.systemInstruction;
+  if (sys && typeof sys === "object") {
+    const textParts = (Array.isArray(sys.parts) ? sys.parts : []).filter((p) => p && typeof p.text === "string").map((p) => p.text);
+    if (textParts.length) messages.unshift({ role: "system", content: textParts.join("\n") });
+  } else if (typeof sys === "string") {
+    messages.unshift({ role: "system", content: sys });
+  }
+  const tools = Array.isArray(body.tools) ? body.tools : [];
+  return {
+    messages: messages.length ? messages : [{ role: "user", content: String(body.contents ?? "") }],
+    prompt: "",
+    options,
+    stream: !!body.stream,
+    tools,
+    _protocol: "gemini_native",
+  };
+}
+
+function geminiNativeFromInternal(response, model) {
+  const parts = [];
+  if (response.text) parts.push({ text: response.text });
+  for (const call of response.tool_calls || []) {
+    if (!call || typeof call !== "object") continue;
+    const fn = call.function && typeof call.function === "object" ? call.function : call;
+    let args = {};
+    if (typeof fn.arguments === "string") { try { args = JSON.parse(fn.arguments || "{}"); } catch { args = {}; } }
+    else args = fn.arguments || {};
+    const part = { functionCall: { name: String(fn.name || ""), args } };
+    if (call.thought_signature) part.thoughtSignature = String(call.thought_signature);
+    parts.push(part);
+  }
+  const u = mapUsageOpenAI(response.usage);
+  return {
+    candidates: [{
+      content: { role: "model", parts: parts.length ? parts : [{ text: "" }] },
+      finishReason: (response.tool_calls || []).length ? "TOOL_CALLS" : "STOP",
+      index: 0,
+    }],
+    usageMetadata: { promptTokenCount: u.prompt_tokens, candidatesTokenCount: u.completion_tokens, totalTokenCount: u.total_tokens },
+    modelVersion: response.model_id || model,
+  };
+}
+
+// ── Provider calls (non-streaming) ───────────────────────────────────────────
+async function parseJsonResponse(resp) {
+  const text = await resp.text();
+  try { return JSON.parse(text); } catch { throw new ProviderError("Provider returned invalid JSON.", { code: "upstream_error" }); }
+}
+
+async function callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl) {
+  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/chat/completions`, openaiChatUpstreamBody(spec, modelRow, payload));
+  const data = await parseJsonResponse(resp);
+  const choice = Array.isArray(data.choices) && data.choices[0] ? data.choices[0] : {};
+  const message = choice.message && typeof choice.message === "object" ? choice.message : {};
+  return {
+    text: String(message.content || choice.text || ""),
+    tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls.filter((c) => c && typeof c === "object") : [],
+    usage: data.usage && typeof data.usage === "object" ? data.usage : {},
+    model_id: modelRow.provider_model_id,
+  };
+}
+
+async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
+  const modelPath = cleanModelId(modelRow.provider_model_id);
+  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload));
+  const data = await parseJsonResponse(resp);
+  const candidate = Array.isArray(data.candidates) && data.candidates[0] ? data.candidates[0] : {};
+  const parts = candidate.content && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
+  const textParts = [];
+  const toolCalls = [];
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    if (typeof part.text === "string") textParts.push(part.text);
+    const call = part.functionCall;
+    if (call && typeof call === "object") {
+      const normalized = {
+        id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+        type: "function",
+        function: { name: String(call.name || ""), arguments: JSON.stringify(call.args || {}) },
+      };
+      const signature = part.thoughtSignature || call.thoughtSignature;
+      if (signature) normalized.thought_signature = signature;
+      toolCalls.push(normalized);
+    }
+  }
+  return {
+    text: textParts.join(""),
+    tool_calls: toolCalls,
+    usage: data.usageMetadata && typeof data.usageMetadata === "object" ? data.usageMetadata : {},
+    model_id: modelRow.provider_model_id,
+  };
+}
+
+async function callAnthropic(spec, apiKey, modelRow, payload, baseUrl) {
+  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/messages`, anthropicChatBody(payload, modelRow.provider_model_id));
+  const data = await parseJsonResponse(resp);
+  const textParts = [];
+  const toolCalls = [];
+  for (const block of Array.isArray(data.content) ? data.content : []) {
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "text") textParts.push(String(block.text || ""));
+    else if (block.type === "tool_use") {
+      toolCalls.push({
+        id: block.id,
+        type: "function",
+        function: { name: block.name, arguments: JSON.stringify(block.input || {}) },
+      });
+    }
+  }
+  return {
+    text: textParts.join(""),
+    tool_calls: toolCalls,
+    usage: data.usage && typeof data.usage === "object" ? data.usage : {},
+    model_id: modelRow.provider_model_id,
+  };
+}
+
+async function callProviderChat(spec, apiKey, modelRow, payload, baseUrl) {
+  if (spec.adapter === "openai_compatible") return callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl);
+  if (spec.adapter === "gemini") return callGemini(spec, apiKey, modelRow, payload, baseUrl);
+  if (spec.adapter === "anthropic") return callAnthropic(spec, apiKey, modelRow, payload, baseUrl);
+  throw new ProviderError(`Unsupported adapter: ${spec.adapter}`, { code: "capability_unsupported" });
+}
+
+async function callRawAnthropic(spec, apiKey, modelRow, body, baseUrl, extraHeaders) {
+  const raw = { ...body };
+  for (const k of Object.keys(raw)) if (raw[k] == null) delete raw[k];
+  raw.model = cleanModelId(modelRow.provider_model_id);
+  const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/messages`, raw, { extraHeaders });
+  const text = await resp.text();
+  const headers = {};
+  for (const [k, v] of resp.headers.entries()) {
+    if (k.toLowerCase().startsWith("anthropic-") || ["retry-after", "request-id"].includes(k.toLowerCase())) headers[k] = v;
+  }
+  return { kind: "rawText", text, headers, status: resp.status };
+}
+
+// ── Streaming: open + chunk iteration + client translators ──────────────────
+async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawClientBody) {
+  // Returns { resp, adapter } with headers received (<400 enforced).
+  let url; let body;
+  if (spec.adapter === "openai_compatible") {
+    url = `${baseUrl}/chat/completions`;
+    body = buildMergedStreamBody(rawClientBody, modelRow.provider_model_id);
+  } else if (spec.adapter === "gemini") {
+    url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
+    body = geminiChatBody(payload);
+  } else if (spec.adapter === "anthropic") {
+    url = `${baseUrl}/messages`;
+    body = anthropicChatBody(payload, modelRow.provider_model_id);
+    body.stream = true;
+  } else {
+    throw new ProviderError(`Unsupported adapter: ${spec.adapter}`, { code: "capability_unsupported" });
+  }
+  const resp = await fetchUpstream(spec, apiKey, url, body, { stream: true });
+  return { resp, adapter: spec.adapter };
+}
+
+function buildMergedStreamBody(clientBody, providerModelId) {
+  const merged = {};
+  for (const [k, v] of Object.entries(clientBody || {})) {
+    if (k === "extra_body" || k === "_protocol" || v == null) continue;
+    merged[k] = v;
+  }
+  for (const src of [merged.options, merged.extra_body]) {
+    if (src && typeof src === "object") {
+      for (const [k, v] of Object.entries(src)) if (k !== "_protocol" && k !== "options" && v != null) merged[k] = v;
+    }
+  }
+  delete merged.options;
+  merged.model = cleanModelId(providerModelId);
+  merged.stream = true;
+  return merged;
+}
+
+async function* sseDataPayloads(bodyStream) {
+  const reader = bodyStream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let dataLines = [];
+  const flush = () => {
+    if (!dataLines.length) return null;
+    const raw = dataLines.join("\n");
+    dataLines = [];
+    if (raw === "[DONE]") return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx).replace(/\r$/, "");
+        buffer = buffer.slice(idx + 1);
+        if (line === "") {
+          const payload = flush();
+          if (payload && typeof payload === "object") yield payload;
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).replace(/^ /, ""));
+        }
+      }
+    }
+    const payload = flush();
+    if (payload && typeof payload === "object") yield payload;
+  } finally {
+    try { reader.releaseLock(); } catch { /* noop */ }
+  }
+}
+
+const GEMINI_FINISH = { STOP: "stop", MAX_TOKENS: "length", SAFETY: "content_filter", RECITATION: "content_filter", BLOCKLIST: "content_filter", PROHIBITED_CONTENT: "content_filter", SPII: "content_filter" };
+
+async function* iterateOpenAIChunks(streamHandle, requestedModel) {
+  // Yields normalized OpenAI chunk objects ({choices:[{delta,finish_reason}],usage?}).
+  const { resp, adapter } = streamHandle;
+  if (adapter === "openai_compatible") {
+    for await (const payload of sseDataPayloads(resp.body)) yield payload;
+    return;
+  }
+  if (adapter === "gemini") {
+    let finished = false;
+    let usage = null;
+    let toolIndex = 0;
+    for await (const event of sseDataPayloads(resp.body)) {
+      if (event.usageMetadata) usage = mapUsageOpenAI(event.usageMetadata);
+      const candidate = Array.isArray(event.candidates) && event.candidates[0] ? event.candidates[0] : {};
+      const parts = candidate.content && Array.isArray(candidate.content.parts) ? candidate.content.parts : [];
+      const delta = {};
+      for (const part of parts) {
+        if (!part || typeof part !== "object") continue;
+        if (typeof part.text === "string" && part.text) {
+          const key = part.thought ? "reasoning_content" : "content";
+          delta[key] = (delta[key] || "") + part.text;
+        }
+        const call = part.functionCall;
+        if (call && typeof call === "object") {
+          delta.tool_calls = delta.tool_calls || [];
+          const item = {
+            index: toolIndex,
+            id: `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+            type: "function",
+            function: { name: String(call.name || ""), arguments: JSON.stringify(call.args || {}) },
+          };
+          const signature = part.thoughtSignature || call.thoughtSignature;
+          if (signature) item.thought_signature = signature;
+          delta.tool_calls.push(item);
+          toolIndex += 1;
+        }
+      }
+      const finish = GEMINI_FINISH[String(candidate.finishReason || "")] || null;
+      if (Object.keys(delta).length || finish) {
+        yield { choices: [{ index: 0, delta, finish_reason: finish }], ...(finish && usage ? { usage } : {}) };
+      }
+      if (finish) { finished = true; usage = null; }
+    }
+    if (!finished || usage) {
+      yield { choices: [{ index: 0, delta: {}, finish_reason: finished ? null : "stop" }], ...(usage ? { usage } : {}) };
+    }
+    return;
+  }
+  if (adapter === "anthropic") {
+    let finished = false;
+    let usage = null;
+    const toolBlocks = {};
+    for await (const event of sseDataPayloads(resp.body)) {
+      const kind = event.type;
+      if (kind === "content_block_start") {
+        const block = event.content_block && typeof event.content_block === "object" ? event.content_block : {};
+        if (block.type === "tool_use") {
+          toolBlocks[parseInt(event.index || 0, 10) || 0] = { id: String(block.id || ""), name: String(block.name || "") };
+        }
+      } else if (kind === "content_block_delta") {
+        const delta = event.delta && typeof event.delta === "object" ? event.delta : {};
+        if (delta.type === "text_delta" && typeof delta.text === "string") {
+          yield { choices: [{ index: 0, delta: { content: delta.text }, finish_reason: null }] };
+        } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          yield { choices: [{ index: 0, delta: { reasoning_content: delta.thinking }, finish_reason: null }] };
+        } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+          const index = parseInt(event.index || 0, 10) || 0;
+          const info = toolBlocks[index] || { id: "", name: "" };
+          yield {
+            choices: [{
+              index: 0,
+              delta: { tool_calls: [{ index, id: info.id, type: "function", function: { name: info.name, arguments: delta.partial_json } }] },
+              finish_reason: null,
+            }],
+          };
+        }
+      } else if (kind === "message_delta") {
+        const delta = event.delta && typeof event.delta === "object" ? event.delta : {};
+        usage = mapUsageOpenAI(event.usage);
+        const reason = { end_turn: "stop", max_tokens: "length", stop_sequence: "stop" }[String(delta.stop_reason || "")] || null;
+        if (reason) {
+          finished = true;
+          yield { choices: [{ index: 0, delta: {}, finish_reason: reason }], usage };
+        }
+      } else if (kind === "message_stop") {
+        finished = true;
+      }
+    }
+    if (!finished) yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], ...(usage ? { usage } : {}) };
+    return;
+  }
+  throw new ProviderError(`Unsupported adapter: ${adapter}`, { code: "capability_unsupported" });
+}
+
+function openAIChunkFrame(model, chunkId, created, delta, finishReason = null, usage = null) {
+  const chunk = {
+    id: chunkId,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  };
+  if (usage) chunk.usage = usage;
+  return `data: ${JSON.stringify(chunk)}\n\n`;
+}
+
+async function* streamToOpenAISSE(streamHandle, requestedModel) {
+  const chunkId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
+  const created = Math.floor(Date.now() / 1000);
+  for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+    const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+    yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
+  }
+  yield "data: [DONE]\n\n";
+}
+
+function anthropicSseEvent(name, data) {
+  return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+async function* withIdlePings(gen, intervalMs = 15000) {
+  const iterator = gen[Symbol.asyncIterator]();
+  for (;;) {
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ timeout: true }), intervalMs); });
+    const result = await Promise.race([
+      iterator.next().then((r) => ({ ...r, timeout: false })),
+      timeout,
+    ]);
+    clearTimeout(timer);
+    if (result.timeout) {
+      yield `event: ping\ndata: {"type": "ping"}\n\n`;
+      continue;
+    }
+    if (result.done) return;
+    yield result.value;
+  }
+}
+
+async function* streamToAnthropicSSE(streamHandle, requestedModel) {
+  const messageId = `msg_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let finish = null;
+  let active = null; // [kind, index]
+  let nextIndex = 0;
+  const toolBlocks = {};
+
+  const gen = (async function* () {
+    yield anthropicSseEvent("message_start", {
+      type: "message_start",
+      message: { id: messageId, type: "message", role: "assistant", model: requestedModel, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } },
+    });
+
+    const closeActive = function* () {
+      if (active !== null) {
+        yield anthropicSseEvent("content_block_stop", { type: "content_block_stop", index: active[1] });
+        active = null;
+      }
+    };
+    const openBlock = function* (kind, block) {
+      if (active !== null && active[0] !== kind) yield* closeActive();
+      if (active === null) {
+        const index = nextIndex;
+        nextIndex += 1;
+        active = [kind, index];
+        yield anthropicSseEvent("content_block_start", { type: "content_block_start", index, content_block: block });
+      }
+    };
+
+    for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+      if (chunk.usage) {
+        const u = mapUsageOpenAI(chunk.usage);
+        inputTokens = u.prompt_tokens || inputTokens;
+        outputTokens = u.completion_tokens || outputTokens;
+      }
+      const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+      if (choice.finish_reason) finish = String(choice.finish_reason);
+      const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+
+      if (delta.reasoning_content) {
+        yield* openBlock("thinking", { type: "thinking", thinking: "", signature: "" });
+        yield anthropicSseEvent("content_block_delta", { type: "content_block_delta", index: active[1], delta: { type: "thinking_delta", thinking: delta.reasoning_content } });
+      }
+      if (delta.content) {
+        yield* openBlock("text", { type: "text", text: "" });
+        yield anthropicSseEvent("content_block_delta", { type: "content_block_delta", index: active[1], delta: { type: "text_delta", text: delta.content } });
+      }
+      for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+        if (!call || typeof call !== "object") continue;
+        const toolIndex = parseInt(call.index || 0, 10) || 0;
+        const fn = call.function && typeof call.function === "object" ? call.function : {};
+        if (call.thought_signature) {
+          yield* openBlock("thinking", { type: "thinking", thinking: "", signature: "" });
+          yield anthropicSseEvent("content_block_delta", { type: "content_block_delta", index: active[1], delta: { type: "signature_delta", signature: String(call.thought_signature) } });
+        }
+        if (!(toolIndex in toolBlocks)) {
+          yield* closeActive();
+          const index = nextIndex;
+          nextIndex += 1;
+          toolBlocks[toolIndex] = { index, id: String(call.id || `toolu_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`), name: String(fn.name || "") };
+          yield anthropicSseEvent("content_block_start", {
+            type: "content_block_start", index,
+            content_block: { type: "tool_use", id: toolBlocks[toolIndex].id, name: toolBlocks[toolIndex].name, input: {} },
+          });
+        }
+        if (fn.arguments) {
+          yield anthropicSseEvent("content_block_delta", {
+            type: "content_block_delta", index: toolBlocks[toolIndex].index,
+            delta: { type: "input_json_delta", partial_json: fn.arguments },
+          });
+        }
+      }
+    }
+
+    yield* closeActive();
+    for (const info of Object.values(toolBlocks).sort((a, b) => a.index - b.index)) {
+      yield anthropicSseEvent("content_block_stop", { type: "content_block_stop", index: info.index });
+    }
+    yield anthropicSseEvent("message_delta", {
+      type: "message_delta",
+      delta: { stop_reason: anthropicStopReason(finish, Object.keys(toolBlocks).length > 0), stop_sequence: null },
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+    });
+    yield anthropicSseEvent("message_stop", { type: "message_stop" });
+  })();
+
+  yield* withIdlePings(gen);
+}
+
+async function* streamToResponsesSSE(streamHandle, requestedModel) {
+  const responseId = `resp_${crypto.randomUUID().replace(/-/g, "")}`;
+  yield `event: response.created\ndata: ${JSON.stringify({ id: responseId, object: "response", created: Math.floor(Date.now() / 1000), model: requestedModel, output: [], usage: {} })}\n\n`;
+  const textParts = [];
+  const toolCalls = [];
+  let usage = null;
+  for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+    if (chunk.usage) usage = chunk.usage;
+    const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+    const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+    if (delta.content) {
+      textParts.push(delta.content);
+      yield `event: response.output_text.delta\ndata: ${JSON.stringify({ id: responseId, delta: delta.content, output_index: 0, content_index: 0 })}\n\n`;
+    }
+    for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+      toolCalls.push(call);
+    }
+  }
+  const assembled = {
+    text: textParts.join(""),
+    tool_calls: toolCalls.map((c, i) => {
+      const fn = c.function && typeof c.function === "object" ? c.function : {};
+      return { id: c.id || `call_${i}`, function: { name: fn.name || "", arguments: fn.arguments || "{}" } };
+    }),
+    usage: usage || {},
+    model_id: requestedModel,
+  };
+  yield `event: response.completed\ndata: ${JSON.stringify(responsesFromInternal(assembled, requestedModel))}\n\n`;
+  yield "data: [DONE]\n\n";
+}
+
+async function* streamToGeminiSSE(streamHandle, requestedModel) {
+  let sawTool = false;
+  for await (const chunk of iterateOpenAIChunks(streamHandle, requestedModel)) {
+    const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+    const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+    const parts = [];
+    if (delta.content) parts.push({ text: delta.content });
+    for (const call of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
+      sawTool = true;
+      const fn = call.function && typeof call.function === "object" ? call.function : {};
+      let args = {};
+      try { args = JSON.parse(String(fn.arguments || "{}")); } catch { args = {}; }
+      const part = { functionCall: { name: String(fn.name || ""), args } };
+      if (call.thought_signature) part.thoughtSignature = String(call.thought_signature);
+      parts.push(part);
+    }
+    if (!parts.length && !choice.finish_reason) continue;
+    const candidate = { content: { role: "model", parts }, index: 0 };
+    if (choice.finish_reason) candidate.finishReason = sawTool ? "TOOL_CALLS" : String(choice.finish_reason).toUpperCase() === "LENGTH" ? "MAX_TOKENS" : "STOP";
+    const payload = { candidates: [candidate] };
+    if (chunk.usage) payload.usageMetadata = chunk.usage;
+    yield `data: ${JSON.stringify(payload)}\n\n`;
+  }
+}
+
+function generatorToResponse(gen, headers = {}) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await gen.next();
+        if (done) controller.close();
+        else controller.enqueue(encoder.encode(value));
+      } catch (err) {
+        console.error("stream translation error", err?.message || err);
+        try { controller.close(); } catch { /* noop */ }
+      }
+    },
+    async cancel() {
+      try { await gen.return?.(); } catch { /* noop */ }
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...headers },
+  });
+}
+
+// ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false }) {
+  let quotaBlocked = false;
+  let lastError = null;
+  const pinnedCredentialId = String(profile?.credential_id || "");
+  let rotation = String(profile?.credential_rotation || "round_robin");
+  if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
+
+  for (const model of candidates) {
+    const spec = await resolveProvider(env, model.provider_key);
+    if (!spec) continue;
+    const baseUrl = await effectiveBaseUrl(env, spec, profile);
+    if (!baseUrl) continue;
+    const tried = new Set();
+    const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
+
+    for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
+      let credential = null;
+      if (pinnedCredentialId && !tried.has(pinnedCredentialId)) {
+        const pinnedRows = await sbSelect(env, "ai_provider_credentials", {
+          select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at",
+          filters: { id: `eq.${encodeURIComponent(pinnedCredentialId)}` },
+          limit: 1,
+        }).catch(() => []);
+        const pinned = pinnedRows[0];
+        if (pinned && normalizeProviderKey(pinned.provider_key) === normalizeProviderKey(model.provider_key) && credentialAvailable(pinned)) {
+          credential = pinned;
+          sbPatchQuiet(env, "ai_provider_credentials", credential.id, {
+            last_used_at: new Date().toISOString(),
+            request_count: (credential.request_count || 0) + 1,
+          });
+        } else {
+          tried.add(pinnedCredentialId);
+        }
+      }
+      if (!credential) {
+        credential = await selectCredential(env, model.provider_key, rotation, tried, model);
+        if (!credential) break;
+      }
+      tried.add(credential.id);
+
+      const reserved = await reserveQuota(env, credential, model);
+      if (!reserved) { quotaBlocked = true; continue; }
+
+      let apiKey;
+      try {
+        apiKey = await decryptCredential(env, credential);
+      } catch (err) {
+        console.error("credential decrypt failed", credential.id, err?.message || err);
+        const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
+        const decision = classifyError(decErr);
+        await applyFailure(env, credential, decision, decErr, model, false);
+        lastError = new HttpError(502, decErr.message, "upstream_error", decErr.code);
+        continue;
+      }
+
+      let result = null;
+      let nextModel = false;
+      let verified = false;
+      const attemptsHere = 2 + (modelHasHints ? 1 : 0);
+      for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
+        try {
+          result = await invoke(spec, apiKey, model, baseUrl, credential);
+          break;
+        } catch (err) {
+          if (!(err instanceof ProviderError)) throw err;
+          const decision = classifyError(err);
+          await applyFailure(env, credential, decision, err, model, verified);
+          const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
+          lastError = new HttpError(status, err.message, "upstream_error", err.code);
+          if (decision.category === "account") { nextModel = true; break; }
+          if (!verified && modelHasHints && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
+            verified = true;
+            continue;
+          }
+          if (decision.category === "overload" || decision.category === "server") {
+            if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
+            break; // try the next key in the pool
+          }
+          if (decision.rotate || decision.retryable) break; // next key / candidate
+          throw lastError; // permanent: surface immediately
+        }
+      }
+      if (nextModel) break;
+      if (result == null) continue;
+      await markSuccess(env, credential);
+      return { result, model, credential };
+    }
+  }
+
+  if (quotaBlocked) {
+    throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted");
+  }
+  if (lastError) throw lastError;
+  throw new HttpError(503, "No upstream account is available for this model.", "server_error", "no_capacity");
+}
+
+// ── Response builders ────────────────────────────────────────────────────────
+function chatCompletionResponse(requestedModel, response, servedModel) {
+  const message = { role: "assistant", content: response.text || "" };
+  const calls = (response.tool_calls || []).filter((c) => c && typeof c === "object");
+  if (calls.length) {
+    message.tool_calls = calls.map((call) => {
+      const fn = call.function && typeof call.function === "object" ? call.function : call;
+      const entry = {
+        id: String(call.id || `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`),
+        type: "function",
+        function: {
+          name: String(fn.name || ""),
+          arguments: String(fn.arguments ?? JSON.stringify(fn.args || {})),
+        },
+      };
+      if (call.thought_signature) entry.thought_signature = call.thought_signature;
+      return entry;
+    });
+  }
+  return {
+    id: `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model: requestedModel || servedModel.provider_model_id,
+    choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop" }],
+    usage: mapUsageOpenAI(response.usage),
+  };
+}
+
+function modelsListPayload(records) {
+  return {
+    object: "list",
+    data: records.map((row) => ({
+      id: row.provider_model_id,
+      object: "model",
+      created: row.discovered_at ? Math.floor(new Date(row.discovered_at).getTime() / 1000) : 0,
+      owned_by: row.provider_key,
+      display_name: row.display_name || row.provider_model_id,
+    })),
+  };
+}
+
+const modelsResponseCache = new Map();
+function cachedModelsPayload(key, producer) {
+  const hit = modelsResponseCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.payload;
+  return producer().then((payload) => {
+    modelsResponseCache.set(key, { expires: Date.now() + 300000, payload });
+    return payload;
+  });
+}
+
+// ── Handlers ─────────────────────────────────────────────────────────────────
+function openAIError(env, err) {
+  if (err instanceof HttpError) {
+    return jsonResponse({ error: { message: err.message, type: err.type, code: err.code } }, err.status);
+  }
+  console.error("gateway error", err?.message || err);
+  return jsonResponse({ error: { message: `Gateway error: ${err?.message || "Internal server error"}`, type: "server_error", code: "server_error" } }, 500);
+}
+
+function anthropicError(env, err) {
+  if (err instanceof HttpError) {
+    return jsonResponse(anthropicErrorBody(err.status, err.message, err.code), err.status);
+  }
+  console.error("anthropic gateway error", err?.message || err);
+  return jsonResponse(anthropicErrorBody(500, `Gateway error: ${err?.message || "Internal server error"}`, "server_error"), 500);
+}
+
+async function readJsonBody(request) {
+  try {
+    const body = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    return body;
+  } catch { return null; }
+}
+
+async function handleModels(env, principal) {
+  if (principal.profile_id) {
+    const scoped = await profileTokenModel(env, principal);
+    const payload = await cachedModelsPayload(`scoped:${principal.profile_id}`, async () => modelsListPayload([scoped.model]));
+    return jsonResponse(payload);
+  }
+  const payload = await cachedModelsPayload("all", async () => {
+    const rows = (await listAllModels(env)).filter((m) => m.enabled);
+    return modelsListPayload(rows);
+  });
+  return jsonResponse(payload);
+}
+
+async function handleProfileModels(env, principal, projectId, slug) {
+  if (projectId !== DEFAULT_PROJECT) {
+    return jsonResponse({ error: { message: "Profile not found.", type: "invalid_request_error", code: "profile_not_found" } }, 404);
+  }
+  const profile = await getProfileBySlug(env, projectId, slug);
+  if (!profile || !profile.enabled || !profile.model_id) {
+    return jsonResponse({ error: { message: "Profile not found.", type: "invalid_request_error", code: "profile_not_found" } }, 404);
+  }
+  if (principal.profile_id && String(principal.profile_id) !== String(profile.id)) {
+    return jsonResponse({ error: { message: "This token is scoped to a different profile.", type: "invalid_request_error", code: "profile_not_allowed" } }, 403);
+  }
+  const model = await getModelById(env, profile.model_id);
+  if (!model || !model.enabled) {
+    return jsonResponse({ error: { message: "Profile model is unavailable.", type: "invalid_request_error", code: "model_unavailable" } }, 404);
+  }
+  const payload = await cachedModelsPayload(`profile:${projectId}:${slug}`, async () => modelsListPayload([model]));
+  return jsonResponse(payload);
+}
+
+const STRUCTURAL_KEYS = new Set(["messages", "model", "stream", "tools", "extra_body"]);
+
+function buildOpenAIPayload(body) {
+  const options = {};
+  for (const [k, v] of Object.entries(body)) if (!STRUCTURAL_KEYS.has(k) && v != null) options[k] = v;
+  const extra = body.extra_body;
+  if (extra && typeof extra === "object" && !Array.isArray(extra)) {
+    for (const [k, v] of Object.entries(extra)) if (v != null) options[k] = v;
+  }
+  return { messages: body.messages || [], prompt: "", options, stream: false, tools: body.tools || [] };
+}
+
+async function handleOpenAIChat(request, env, principal, profileRoute) {
+  const body = await readJsonBody(request);
+  if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
+  const streaming = !!body.stream;
+  try {
+    const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    const payload = streaming ? { messages: body.messages || [], prompt: "", options: {}, stream: true, tools: body.tools || [] } : buildOpenAIPayload(body);
+    const invoke = async (spec, apiKey, model, baseUrl) => {
+      if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
+      return await callProviderChat(spec, apiKey, model, payload, baseUrl);
+    };
+    const { result, model: served } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    if (streaming) {
+      if (result.adapter === "openai_compatible") {
+        return new Response(result.resp.body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+        });
+      }
+      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel));
+    }
+    return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
+  } catch (err) {
+    return openAIError(env, err);
+  }
+}
+
+function anthropicForwardHeaders(request) {
+  const headers = {};
+  for (const [k, v] of request.headers.entries()) {
+    const low = k.toLowerCase();
+    if (["anthropic-version", "anthropic-beta", "anthropic-workspace-id"].includes(low) || low.startsWith("x-claude-code-")) {
+      headers[low] = v;
+    }
+  }
+  return headers;
+}
+
+async function handleAnthropicMessages(request, env, principal, profileRoute) {
+  const body = await readJsonBody(request);
+  if (!body) return jsonResponse(anthropicErrorBody(400, "Request body must be valid JSON.", "invalid_request_error"), 400);
+  const streaming = !!body.stream;
+  const forwardHeaders = anthropicForwardHeaders(request);
+  try {
+    const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    const specs = [];
+    for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+    const rawUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "anthropic");
+    const internal = anthropicPayload(body);
+
+    const invoke = async (spec, apiKey, model, baseUrl) => {
+      if (rawUpstream) {
+        if (streaming) {
+          const raw = { ...body };
+          for (const k of Object.keys(raw)) if (raw[k] == null) delete raw[k];
+          raw.model = cleanModelId(model.provider_model_id);
+          const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/messages`, raw, { extraHeaders: forwardHeaders, stream: true });
+          return { kind: "rawStream", resp };
+        }
+        return await callRawAnthropic(spec, apiKey, model, body, baseUrl, forwardHeaders);
+      }
+      if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
+      return await callProviderChat(spec, apiKey, model, internal, baseUrl);
+    };
+
+    const { result } = await executeWithRotation(env, {
+      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true,
+    });
+
+    if (streaming) {
+      if (rawUpstream) {
+        return new Response(result.resp.body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+        });
+      }
+      return generatorToResponse(streamToAnthropicSSE(result, ctx.responseModel));
+    }
+    if (rawUpstream) {
+      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*", ...result.headers } });
+    }
+    return jsonResponse(anthropicResponseObject(ctx.responseModel, result));
+  } catch (err) {
+    return anthropicError(env, err);
+  }
+}
+
+async function handleAnthropicCountTokens(request, env, principal, profileRoute) {
+  const body = (await readJsonBody(request)) || {};
+  try {
+    await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+  } catch (err) {
+    return anthropicError(env, err);
+  }
+  const payload = anthropicPayload(body);
+  let text = "";
+  for (const message of payload.messages) {
+    if (message && Array.isArray(message.content)) {
+      for (const part of message.content) if (part && typeof part.text === "string") text += part.text;
+    }
+  }
+  return jsonResponse({ input_tokens: Math.max(1, Math.floor(text.length / 4)) });
+}
+
+async function handleResponses(request, env, principal, profileRoute) {
+  const body = await readJsonBody(request);
+  if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
+  const streaming = !!body.stream;
+  try {
+    const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    const internal = responsesToInternal(body);
+    const invoke = async (spec, apiKey, model, baseUrl) => {
+      if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
+      return await callProviderChat(spec, apiKey, model, internal, baseUrl);
+    };
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    if (streaming) return generatorToResponse(streamToResponsesSSE(result, ctx.responseModel));
+    return jsonResponse(responsesFromInternal(result, ctx.responseModel));
+  } catch (err) {
+    return openAIError(env, err);
+  }
+}
+
+async function handleGeminiNative(request, env, principal, modelId, operation, profileRoute) {
+  const body = await readJsonBody(request);
+  if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
+  const streaming = operation === "streamGenerateContent";
+  try {
+    const ctx = await resolveGatewayContext(env, principal, String(modelId || ""), profileRoute);
+    const specs = [];
+    for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+    const nativeUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "gemini");
+    const internal = geminiNativeToInternal(body);
+    internal.stream = streaming;
+
+    const invoke = async (spec, apiKey, model, baseUrl) => {
+      if (nativeUpstream) {
+        // Client and upstream both speak Gemini native: forward verbatim
+        // (path model swapped for the resolved upstream model id).
+        const url = `${baseUrl}/models/${cleanModelId(model.provider_model_id)}:${operation}${streaming ? "?alt=sse" : ""}`;
+        const resp = await fetchUpstream(spec, apiKey, url, body, { stream: streaming });
+        if (streaming) return { kind: "rawStream", resp, adapter: "gemini" };
+        const text = await resp.text();
+        return { kind: "rawText", text, status: resp.status };
+      }
+      if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
+      return await callProviderChat(spec, apiKey, model, internal, baseUrl);
+    };
+
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    if (streaming) {
+      if (nativeUpstream) {
+        return new Response(result.resp.body, {
+          status: 200,
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+        });
+      }
+      return generatorToResponse(streamToGeminiSSE(result, ctx.responseModel));
+    }
+    if (nativeUpstream) {
+      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" } });
+    }
+    return jsonResponse(geminiNativeFromInternal(result, ctx.responseModel));
+  } catch (err) {
+    return openAIError(env, err);
+  }
+}
+
+// ── Transparent bridge (ports app/ai/bridge.py, single provider) ─────────────
+const BRIDGE_STRIP_REQUEST = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers",
+  "transfer-encoding", "upgrade", "host", "content-length", "cookie", "set-cookie", "x-csrf-token",
+  "cf-connecting-ip", "cf-ray", "cf-ipcountry",
+]);
+const BRIDGE_STRIP_AUTH = new Set(["authorization", "x-api-key", "x-goog-api-key", "x-auth-token", "api-key"]);
+const BRIDGE_AUTH_QUERY = new Set(["key", "api_key", "api-key", "access_token"]);
+const BRIDGE_IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]);
+
+function bridgeError(status, message, code) {
+  return jsonResponse({ error: { message, type: "bridge_error", code } }, status);
+}
+
+function validateBridgeBaseUrl(raw) {
+  const url = String(raw || "").trim();
+  if (!url) throw new HttpError(400, "The provider has no configured base URL.", "bridge_error", "missing_base_url");
+  let parsed;
+  try { parsed = new URL(url); } catch { throw new HttpError(400, "The provider base URL is invalid.", "bridge_error", "invalid_base_url"); }
+  if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname) {
+    throw new HttpError(400, "Provider base URL must be an absolute http(s) URL.", "bridge_error", "invalid_base_url");
+  }
+  if (parsed.username || parsed.password) {
+    throw new HttpError(400, "Provider base URL must not embed credentials.", "bridge_error", "invalid_base_url");
+  }
+  if (["169.254.169.254", "metadata.google.internal", "metadata.goog"].includes(parsed.hostname.toLowerCase())) {
+    throw new HttpError(400, "Cloud metadata endpoints are not allowed as provider base URLs.", "bridge_error", "blocked_base_url");
+  }
+  return url.replace(/\/+$/, "");
+}
+
+async function handleBridge(request, env, principal, pathname, search) {
+  const match = pathname.match(/^\/v1\/bridge\/([^/]+)(\/.*)?$/);
+  if (!match) return bridgeError(404, "Provider not found.", "provider_not_found");
+  const providerKey = decodeURIComponent(match[1]);
+  const suffix = match[2] || "/";
+
+  if (principal.profile_id) {
+    const profile = await getProfileById(env, principal.profile_id).catch(() => null);
+    const expected = profile && profile.enabled && profile.model_id ? profile.provider_key : null;
+    if (!expected || normalizeProviderKey(expected) !== normalizeProviderKey(providerKey)) {
+      return bridgeError(403, "This bearer token is scoped to a different provider.", "provider_not_allowed");
+    }
+  }
+
+  const spec = await resolveProvider(env, providerKey);
+  if (!spec) return bridgeError(404, `Provider '${normalizeProviderKey(providerKey)}' is not configured.`, "provider_not_found");
+  let baseUrl;
+  try { baseUrl = validateBridgeBaseUrl(await effectiveBaseUrl(env, spec, null)); }
+  catch (err) { return bridgeError(err.status || 400, err.message, err.code || "invalid_base_url"); }
+
+  // Query: strip inline auth params for header-auth providers (Gemini key).
+  let query = search.startsWith("?") ? search.slice(1) : search;
+  if (query && String(spec.auth_header || "").toLowerCase() === "x-goog-api-key") {
+    query = query.split("&").filter((part) => !BRIDGE_AUTH_QUERY.has(part.split("=")[0].toLowerCase())).join("&");
+  }
+  const targetUrl = `${baseUrl}${suffix.startsWith("/") ? suffix : `/${suffix}`}${query ? `?${query}` : ""}`;
+
+  const method = request.method.toUpperCase();
+  const hasBody = !["GET", "HEAD"].includes(method);
+  const bodyBytes = hasBody ? new Uint8Array(await request.arrayBuffer()) : null;
+  const isSinglePass = false; // worker buffers the body, so replay is safe
+
+  const rotationHeader = String(request.headers.get("x-agentmesh-routing") || "").trim().toLowerCase();
+  const rotation = CREDENTIAL_ROTATIONS.has(rotationHeader) ? rotationHeader : "round_robin";
+  const pinnedId = String(request.headers.get("x-agentmesh-credential") || "").trim();
+
+  const buildHeaders = (apiKey) => {
+    const headers = {};
+    const strippedAuth = new Set(BRIDGE_STRIP_AUTH);
+    strippedAuth.add(String(spec.auth_header || "").toLowerCase());
+    for (const [k, v] of request.headers.entries()) {
+      const low = k.toLowerCase();
+      if (BRIDGE_STRIP_REQUEST.has(low) || strippedAuth.has(low) || low.startsWith("x-agentmesh-") || low.startsWith("x-forwarded-")) continue;
+      headers[k] = v;
+    }
+    for (const [k, v] of Object.entries(spec.extra_headers || {})) {
+      if (!(k.toLowerCase() in Object.fromEntries(Object.keys(headers).map((h) => [h.toLowerCase(), h])))) headers[k] = v;
+    }
+    Object.assign(headers, authHeaders(spec, apiKey));
+    return headers;
+  };
+
+  const attempt = async (credential, apiKey) => {
+    const resp = await fetch(targetUrl, {
+      method,
+      headers: buildHeaders(apiKey),
+      body: hasBody ? bodyBytes : undefined,
+      redirect: "manual",
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    }).catch((err) => {
+      throw new ProviderError(`Provider request failed: ${err?.name || "network error"}`, { code: "provider_unavailable", retryable: true });
+    });
+    return resp;
+  };
+
+  const pinned = pinnedId ? (await sbSelect(env, "ai_provider_credentials", {
+    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,consecutive_failures,success_count,failure_count,request_count",
+    filters: { id: `eq.${encodeURIComponent(pinnedId)}` }, limit: 1,
+  }).catch(() => []))[0] : null;
+  if (pinnedId) {
+    if (!pinned || normalizeProviderKey(pinned.provider_key) !== normalizeProviderKey(spec.key)) {
+      return bridgeError(400, "The pinned API key does not belong to this provider.", "invalid_pinned_credential");
+    }
+    if (!pinned.enabled || pinned.status === "invalid") {
+      return bridgeError(400, "The pinned API key is unavailable.", "pinned_credential_unavailable");
+    }
+  }
+
+  const tried = new Set();
+  const verified = new Set();
+  let lastProviderResponse = null;
+  let quotaBlocked = false;
+  let lastTransportError = false;
+  const maxAttempts = pinnedId ? 1 : 4;
+
+  for (let i = 0; i < maxAttempts; i += 1) {
+    let credential = pinned;
+    if (!pinnedId) {
+      credential = await selectCredential(env, spec.key, rotation, tried, null);
+      if (!credential) break;
+    }
+    tried.add(credential.id);
+    let apiKey;
+    try { apiKey = await decryptCredential(env, credential); }
+    catch {
+      const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
+      await applyFailure(env, credential, classifyError(decErr), decErr, null, false);
+      continue;
+    }
+
+    let resp;
+    try {
+      resp = await attempt(credential, apiKey);
+    } catch (err) {
+      const decision = classifyError(err);
+      await applyFailure(env, credential, decision, err, null, false);
+      lastTransportError = true;
+      if (BRIDGE_IDEMPOTENT.has(method) && !isSinglePass) continue;
+      break;
+    }
+
+    if (resp.status < 400) {
+      await markSuccess(env, credential);
+      const headers = new Headers();
+      for (const [k, v] of resp.headers.entries()) {
+        const low = k.toLowerCase();
+        if (["connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization"].includes(low)) continue;
+        if (low === "content-length" && method === "HEAD") continue;
+        headers.set(k, v);
+      }
+      headers.set("access-control-allow-origin", "*");
+      const body = method === "HEAD" || [204, 304].includes(resp.status) ? null : resp.body;
+      return new Response(body, { status: resp.status, statusText: resp.statusText, headers });
+    }
+
+    // Upstream rejection: rotate only on auth/quota (401/403/429) or
+    // idempotent transient failures; otherwise surface verbatim upstream.
+    lastProviderResponse = resp.clone();
+    const providerErr = await responseError(resp);
+    const decision = classifyError(providerErr);
+    const category = decision.category;
+    const isAuthOrQuota = [401, 403, 429].includes(resp.status);
+    const shouldRotate = isAuthOrQuota || (BRIDGE_IDEMPOTENT.has(method) && decision.retryable);
+    await applyFailure(env, credential, decision, providerErr, null, false);
+
+    if (resp.status === 429 && ["rpm", "tpm", "daily", "monthly"].includes(category) && !pinnedId && !verified.has(credential.id)) {
+      // Same-key verification call before parking (bridge has no model hint
+      // rows here, so park on the confirmed second refusal via parkHinted).
+      verified.add(credential.id);
+      let retryResp;
+      try { retryResp = await attempt(credential, apiKey); } catch { continue; }
+      if (retryResp.status < 400) {
+        await markSuccess(env, credential);
+        const headers = new Headers(retryResp.headers);
+        headers.set("access-control-allow-origin", "*");
+        return new Response(retryResp.body, { status: retryResp.status, statusText: retryResp.statusText, headers });
+      }
+      lastProviderResponse = retryResp.clone();
+      const retryErr = await responseError(retryResp);
+      await applyFailure(env, credential, classifyError(retryErr), retryErr, null, true);
+      quotaBlocked = true;
+      continue;
+    }
+
+    if (resp.status === 429) quotaBlocked = true;
+    if (category === "account") break;
+    if (!shouldRotate) break;
+  }
+
+  if (lastProviderResponse) {
+    const headers = new Headers(lastProviderResponse.headers);
+    headers.set("access-control-allow-origin", "*");
+    return new Response(lastProviderResponse.body, { status: lastProviderResponse.status, statusText: lastProviderResponse.statusText, headers });
+  }
+  if (quotaBlocked) return bridgeError(429, "All accounts have reached their configured quota for this model.", "quota_exhausted");
+  if (lastTransportError) return bridgeError(502, "The upstream provider could not be reached.", "upstream_unavailable");
+  return bridgeError(503, `No active API key is configured for provider '${normalizeProviderKey(providerKey)}'.`, "credential_unavailable");
+}
+
+// ── Health ───────────────────────────────────────────────────────────────────
+async function handleHealthz(request, env) {
+  const isHead = request.method === "HEAD";
+  try {
+    await sbSelect(env, "ai_models", { select: "id", limit: 1 });
+  } catch {
+    return isHead
+      ? new Response(null, { status: 503 })
+      : jsonResponse({ status: "degraded", database: "error", gateway: "universal" }, 503);
+  }
+  return isHead
+    ? new Response(null, { status: 200 })
+    : jsonResponse({ status: "ok", database: "ok", gateway: "universal" });
+}
+
+async function handleGatewayHealth(env) {
+  let databaseOk = true;
+  let healthy = 0;
+  let total = 0;
+  try {
+    const rows = await sbSelect(env, "ai_provider_credentials", { select: "enabled,status,cooldown_until", limit: 1000 });
+    total = rows.length;
+    healthy = rows.filter((r) => credentialAvailable(r)).length;
+  } catch { databaseOk = false; }
+  const ok = databaseOk && (total === 0 || healthy > 0);
+  return jsonResponse({
+    status: ok ? "ok" : "degraded",
+    database: databaseOk ? "ok" : "error",
+    credentials: { healthy, total },
+    gateway: "universal",
+    protocols: ["openai_chat", "openai_responses", "anthropic_messages", "gemini_native"],
+  }, ok ? 200 : 503);
+}
+
+// ── Fallback proxy (only when native secrets are missing) ────────────────────
+async function proxyToRender(request, env) {
+  const backend = String(env.BACKEND_ORIGIN || env.API_PUBLIC_BASE_URL || "https://agentmesh-y4mf.onrender.com").replace(/\/+$/, "");
+  const url = new URL(request.url);
+  const target = new URL(url.pathname + url.search, backend);
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  headers.set("x-forwarded-host", url.host);
+  headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
+  const clientIp = request.headers.get("cf-connecting-ip");
+  if (clientIp) headers.set("x-forwarded-for", clientIp);
+  headers.set("accept-encoding", "identity");
+  if (!headers.get("user-agent")) headers.set("user-agent", env.AGENTMESH_USER_AGENT || "AgentMesh-AI/1.0");
+  const init = { method: request.method, headers, redirect: "manual" };
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    init.body = request.body;
+    init.duplex = "half";
+  }
+  const upstream = await fetch(target, init);
+  const responseHeaders = new Headers(upstream.headers);
+  for (const name of ["connection", "keep-alive", "transfer-encoding"]) responseHeaders.delete(name);
+  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
+}
+
+// ── Router ───────────────────────────────────────────────────────────────────
+function routeNotFound(env, method, path) {
+  const base = String(env.API_PUBLIC_BASE_URL || env.BACKEND_ORIGIN || "https://agentmesh-y4mf.onrender.com").replace(/\/+$/, "");
+  return jsonResponse({
+    error: {
+      message: `No route matches ${method} ${path}.`,
+      type: "not_found_error",
+      code: "route_not_found",
+      details: { method, path, suggested_base: `${base}/v1` },
+    },
+  }, 404);
+}
+
+async function handleRequest(request, env) {
+  const url = new URL(request.url);
+  const path = normalizePath(url.pathname);
+  const method = request.method.toUpperCase();
+
+  if (method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "access-control-allow-headers": "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-claude-code-session-id, user-agent",
+        "access-control-expose-headers": "anthropic-version, request-id, retry-after",
+        "access-control-max-age": "86400",
+      },
+    });
+  }
+
+  if (!env.SUPABASE_SERVICE_ROLE_KEY || !env.SUPABASE_URL || !env.SECRET_KEY) {
+    return proxyToRender(request, env);
+  }
+
+  if (path === "/healthz") return handleHealthz(request, env);
+
+  let principal;
+  try {
+    principal = await authenticate(request, env);
+    requireAiGatewayScope(principal);
+  } catch (err) {
+    if (err instanceof HttpError) {
+      return jsonResponse({ error: { message: err.message, type: err.type, code: err.code } }, err.status);
+    }
+    throw err;
+  }
+
+  // Profile routes: /p/{project}/{slug}/v1/... (and the no-/v1 Gemini form).
+  const profileMatch = path.match(/^\/p\/([^/]+)\/([^/]+)\/(.*)$/);
+  let profileRoute = null;
+  let rest = path;
+  if (profileMatch) {
+    const [, projectId, slug, tail] = profileMatch;
+    if (tail.startsWith("v1/")) {
+      profileRoute = [projectId, slug];
+      rest = `/${tail}`;
+    } else if (tail === "v1") {
+      profileRoute = [projectId, slug];
+      rest = "/v1";
+    } else if (tail.startsWith("models/")) {
+      profileRoute = [projectId, slug];
+      rest = `/v1/${tail}`;
+    } else {
+      return routeNotFound(env, method, path);
+    }
+  }
+
+  // Bridge must be matched before the generic /v1 routes.
+  let effectivePath = rest;
+  if (effectivePath.startsWith("/v1/v1/")) effectivePath = effectivePath.slice(3); // /v1/v1/x → /v1/x (after profile strip)
+  if (effectivePath === "/v1/bridge" || effectivePath.startsWith("/v1/bridge/")) {
+    return handleBridge(request, env, principal, effectivePath, url.search);
+  }
+
+  const geminiMatch = effectivePath.match(/^(?:\/v1)?\/models\/([^/]+):(generateContent|streamGenerateContent)$/);
+  if (geminiMatch && method === "POST") {
+    const modelId = decodeURIComponent(geminiMatch[1]);
+    return handleGeminiNative(request, env, principal, modelId, geminiMatch[2], profileRoute);
+  }
+
+  if (effectivePath === "/v1/models" && method === "GET") {
+    if (profileRoute) return handleProfileModels(env, principal, profileRoute[0], profileRoute[1]);
+    return handleModels(env, principal);
+  }
+  if (effectivePath === "/v1/gateway/health" && method === "GET") return handleGatewayHealth(env);
+  if (effectivePath === "/v1/chat/completions" && method === "POST") return handleOpenAIChat(request, env, principal, profileRoute);
+  if (effectivePath === "/v1/messages" && method === "POST") return handleAnthropicMessages(request, env, principal, profileRoute);
+  if (effectivePath === "/v1/messages/count_tokens" && method === "POST") return handleAnthropicCountTokens(request, env, principal, profileRoute);
+  if ((effectivePath === "/v1/responses" || effectivePath === "/responses") && method === "POST") {
+    return handleResponses(request, env, principal, profileRoute);
+  }
+  if (effectivePath === "/v1/models" && method !== "GET") return routeNotFound(env, method, path);
+
+  return routeNotFound(env, method, path);
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await handleRequest(request, env);
+    } catch (err) {
+      console.error("gateway worker error", err?.message || err);
+      return jsonResponse({
+        error: { message: `Gateway error: ${err?.message || "Internal server error"}`, type: "server_error", code: "server_error" },
+      }, 500);
+    }
+  },
+};

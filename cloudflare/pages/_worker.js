@@ -1168,6 +1168,266 @@ export default {
       return json({ error: { code: 'worker_artifact_error', message: String(err?.message || err) } }, 500);
     }
 
+    // ── Route remaining API routes to Cloudflare Dashboard API Worker ─────
+    // Universal API, integrations, projects, agent files (non-artifact), and
+    // AI admin routes are served by the Dashboard API Worker to replace the
+    // Render backend. Artifact upload/download routes are handled above.
+    const DASHBOARD_API_WORKER_URL = env.DASHBOARD_API_WORKER_URL;
+    const isDashboardApiRoute =
+      path.startsWith('/api/v1/universal-api') ||
+      path.startsWith('/api/v1/integrations') ||
+      path === '/api/v1/projects' ||
+      path === '/api/v1/agent/files' ||
+      path === '/api/v1/agent/files/' ||
+      path.startsWith('/api/v1/ai');
+
+    if (isDashboardApiRoute && DASHBOARD_API_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, DASHBOARD_API_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'dashboard_api_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Route AI API routes to Cloudflare Gateway Worker ──────────────────
+    // AI gateway API routes (/v1/*, /p/*/v1/*, /models/*) are served by the
+    // Gateway Worker to replace Render bandwidth for all AI inference traffic.
+    // Dashboard HTML pages (/ai/*) are NOT routed here - they fall through to
+    // Render to preserve the exact existing dashboard UI/UX.
+    const GATEWAY_WORKER_URL = env.GATEWAY_WORKER_URL;
+    const isAiApiRoute =
+      path.startsWith('/v1/') ||
+      path.startsWith('/p/') ||
+      path.startsWith('/models/') ||
+      path === '/healthz' ||
+      path === '/responses';
+
+    if (isAiApiRoute && GATEWAY_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, GATEWAY_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'gateway_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Route Colab execution routes to Colab Worker ─────────────────────
+    // /api/v1/colab/* is served by the standalone Colab Worker to replace
+    // Render bandwidth for Colab GPU execution. The /api/v1 prefix is
+    // stripped so the Colab Worker receives /colab/* paths.
+    const COLAB_WORKER_URL = env.COLAB_WORKER_URL;
+    const isColabRoute = path.startsWith('/api/v1/colab/');
+
+    if (isColabRoute && COLAB_WORKER_URL) {
+      try {
+        const target = new URL(
+          requestUrl.pathname.replace(/^\/api\/v1/, '') + requestUrl.search,
+          COLAB_WORKER_URL,
+        );
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'colab_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Route Sandbox & Orchestrate API routes to Cloudflare Sandbox Worker ─
+    // Sandbox profiles, execution (proxied to Colab MCP), and parallel
+    // orchestration are served by the standalone agentmesh-sandbox Worker.
+    const SANDBOX_WORKER_URL = env.SANDBOX_WORKER_URL;
+    const isSandboxApiRoute =
+      path.startsWith('/api/v1/sandboxes') ||
+      path.startsWith('/api/v1/sandbox/') ||
+      path.startsWith('/api/v1/orchestrate/');
+
+    if (isSandboxApiRoute && SANDBOX_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, SANDBOX_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'sandbox_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+
+        // ── Route Integrations API routes to Integrations Worker ────────────────
+    // GitHub, Google Drive, and Universal API calls are proxied to the
+    // standalone Integrations Worker to replace Render bandwidth for external
+    // API proxying.
+    const INTEGRATIONS_WORKER_URL = env.INTEGRATIONS_WORKER_URL;
+    const isIntegrationsRoute =
+      path.startsWith('/api/v1/github/') ||
+      path.startsWith('/api/v1/drive/') ||
+      path.startsWith('/api/v1/integrations/github-mcp/') ||
+      path.startsWith('/api/v1/integrations/google-drive/') ||
+      path.startsWith('/api/v1/integrations/universal-api/');
+
+    if (isIntegrationsRoute && INTEGRATIONS_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, INTEGRATIONS_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'integrations_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Route File routes to Files Worker ──────────────────────────────────
+    // Artifact upload/download are served by the standalone Files Worker to
+    // replace Render bandwidth for file transfer. Bytes go directly to
+    // Tigris/S3 storage, never through Render.
+    const FILES_WORKER_URL = env.FILES_WORKER_URL;
+    const isFilesRoute =
+      path.startsWith('/api/v1/agent/uploads/') ||
+      path.startsWith('/api/v1/agent/files/') ||
+      path.startsWith('/api/v1/agent/download/');
+
+    if (isFilesRoute && FILES_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, FILES_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'files_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Serve static assets (dashboard HTML pages) ────────────────────────
+    // Serve static HTML/JS/CSS assets from the Pages build output for
+    // dashboard pages before falling back to the Render backend.
+    if (env.ASSETS && request.method === 'GET') {
+      try {
+        const asset = await env.ASSETS.fetch(request);
+        if (asset.status !== 404) return asset;
+      } catch {
+        /* fall through to backend */
+      }
+    }
+
     if (!env.BACKEND_ORIGIN) {
       // If backend not configured, still serve health for worker-handled routes.
       if (path === '/healthz') return json({ status: 'ok', worker: true, backend: false });

@@ -437,3 +437,45 @@ def test_profile_coexists_with_general_gateway_api_keys(
             return row.last_used_at if row else None
 
     assert client.portal.call(_last_used) is not None
+
+
+def test_auth_verify_endpoint_resolves_principals(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The edge auth-verification endpoint mirrors real gateway auth."""
+    monkeypatch.setattr("app.config.settings.control_api_token", "static-token")
+    _signin(client)
+    client.portal.call(lambda: _add_key("openai", "sk-openai"))
+    model_id = client.portal.call(lambda: _add_model("openai", "pt-verify"))
+    profile_id = client.portal.call(lambda: _add_profile("openai", model_id, "Verify"))
+
+    async def _make_token() -> str:
+        from app.ai.profile_tokens import create_profile_token
+
+        async with AsyncSessionLocal() as db:
+            _record, raw = await create_profile_token(db, profile_id, name="verify-agent")
+            return raw
+
+    raw = client.portal.call(_make_token)
+
+    for path in ("/auth/verify", "/api/v1/auth/verify"):
+        resp = client.post(path, headers={"Authorization": f"Bearer {raw}"})
+        assert resp.status_code == 200, (path, resp.text)
+        body = resp.json()
+        assert body["valid"] is True
+        assert body["kind"] == "profile_token"
+        assert body["profile_id"] == profile_id
+        assert body["scopes"] == ["ai_gateway"]
+
+    static = client.post("/auth/verify", headers={"Authorization": "Bearer static-token"})
+    assert static.status_code == 200
+    assert static.json()["kind"] == "static"
+    assert static.json()["scopes"] == ["*"]
+
+    invalid = client.post("/auth/verify", headers={"Authorization": "Bearer am_pt_nope"})
+    assert invalid.status_code == 401
+    assert invalid.json()["valid"] is False
+
+    missing = client.post("/auth/verify")
+    assert missing.status_code == 401
+    assert missing.json()["error"]["code"] == "missing_token"

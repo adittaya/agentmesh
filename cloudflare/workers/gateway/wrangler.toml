@@ -1,0 +1,26 @@
+name = "agentmesh-gateway"
+main = "src/index.js"
+compatibility_date = "2026-12-26"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Public frontend origin (Cloudflare Pages)
+PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
+# Render backend origin. The worker serves AI traffic natively (Supabase +
+# direct provider calls) so inference bandwidth never touches Render; this
+# origin is only a fallback proxy when worker secrets are missing.
+BACKEND_ORIGIN = "https://agentmesh-y4mf.onrender.com"
+API_PUBLIC_BASE_URL = "https://agentmesh-y4mf.onrender.com"
+# Shared Supabase project (same database as the Render backend).
+SUPABASE_URL = "https://reogjjrpbqpxiggohtgs.supabase.co"
+# Sent when a client omits a User-Agent (fixes Cloudflare BIC 403/1010)
+AGENTMESH_USER_AGENT = "AgentMesh-AI/1.0"
+ENVIRONMENT = "production"
+# Secrets (managed with `wrangler secret put`, never committed):
+#   SECRET_KEY               – Fernet key material matching the Render backend
+#                              (provider credentials are encrypted with it)
+#   CONTROL_API_TOKEN        – static control-plane token
+#   SUPABASE_SERVICE_ROLE_KEY – Supabase REST access
+
+[observability]
+enabled = true

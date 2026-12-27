@@ -14,6 +14,20 @@ name = "agentmesh"
 pages_build_output_dir = "."
 compatibility_date = "2026-11-20"
 
+[vars]
+# URL of the deployed Gateway Worker
+GATEWAY_WORKER_URL = "https://agentmesh-gateway.adityazyrogami.workers.dev"
+# URL of the deployed Integrations Worker (GitHub, Google Drive, Universal API)
+INTEGRATIONS_WORKER_URL = "https://agentmesh-integrations.adityazyrogami.workers.dev"
+# URL of the deployed Files Worker (upload/download)
+FILES_WORKER_URL = "https://agentmesh-files.adityazyrogami.workers.dev"
+# URL of the deployed Dashboard API Worker (remaining Render API routes)
+DASHBOARD_API_WORKER_URL = "https://agentmesh-dashboard-api.adityazyrogami.workers.dev"
+# URL of the deployed Sandbox & Orchestration Worker
+SANDBOX_WORKER_URL = "https://agentmesh-sandbox.adityazyrogami.workers.dev"
+# URL of the deployed Colab execution Worker (/colab/* routes)
+COLAB_WORKER_URL = "https://agentmesh-colab.adityazyrogami.workers.dev"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "agentmesh-db"
