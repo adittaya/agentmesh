@@ -126,10 +126,18 @@ def get_base_url(request: Request) -> str:
 def get_api_base_url(request: Request) -> str:
     """BIC-free base URL for client-facing API endpoints.
 
-    Uses ``API_PUBLIC_BASE_URL`` when configured; otherwise falls back to
-    Render's own external hostname (the direct, BIC-free origin) before falling
-    back to the request's UI origin.
+    Uses the request's origin (from ``X-Forwarded-Host``) so client-facing API
+    URLs work whether the website is accessed via Cloudflare Pages or via
+    Render directly. Falls back to ``API_PUBLIC_BASE_URL`` when the request
+    host is not available.
     """
+
+    # Use the request's origin so client-facing API URLs work whether the
+    # website is accessed via Cloudflare Pages or via Render directly.
+    forwarded_host = request.headers.get("x-forwarded-host")
+    if forwarded_host:
+        scheme = request.headers.get("x-forwarded-proto", "https")
+        return f"{scheme}://{forwarded_host}".rstrip("/")
 
     configured = (settings.api_public_base_url or "").strip()
     if configured:
