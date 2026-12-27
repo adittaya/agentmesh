@@ -1915,9 +1915,13 @@ _GEMINI_FINISH_REASONS = {
 
 
 def _map_usage(usage: Any) -> dict[str, int]:
-    """Best-effort mapping of provider usage onto OpenAI's token counts."""
+    """Best-effort mapping of provider usage onto OpenAI's token counts.
+
+    Includes ``reasoning_tokens`` when the provider reports them (e.g.
+    Gemini's ``thoughtsTokenCount``).
+    """
     if not isinstance(usage, dict):
-        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "reasoning_tokens": 0}
     prompt = (
         usage.get("prompt_tokens")
         or usage.get("input_tokens")
@@ -1930,11 +1934,13 @@ def _map_usage(usage: Any) -> dict[str, int]:
         or usage.get("candidatesTokenCount")
         or 0
     )
+    reasoning = usage.get("thoughtsTokenCount") or usage.get("reasoning_tokens") or 0
     total = usage.get("total_tokens") or usage.get("totalTokenCount") or (int(prompt) + int(completion))
     return {
         "prompt_tokens": int(prompt or 0),
         "completion_tokens": int(completion or 0),
         "total_tokens": int(total or 0),
+        "reasoning_tokens": int(reasoning or 0),
     }
 
 

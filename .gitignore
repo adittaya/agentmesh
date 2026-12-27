@@ -53,6 +53,22 @@ worker-configuration.d.ts
 .wrangler/
 cloudflare/.dev.vars
 
+# Untracked Cloudflare worker sprawl (not part of the gateway deployment)
+cloudflare/workers/colab-execution/
+cloudflare/workers/colab/
+cloudflare/workers/dashboard-api/
+cloudflare/workers/files/
+cloudflare/workers/integrations/
+cloudflare/workers/sandbox-orchestrate/
+cloudflare/workers/sandbox/
+
+# Local secrets and credentials (never commit)
+credential.txt
+Supabase
+codex-launcher.py
+cloudflare-credentials.local.json
+render-credentials.local.json
+
 # Stitch local captures (keep .stitch.json and manifest tracked)
 .stitch/*.html
 .stitch/*.png

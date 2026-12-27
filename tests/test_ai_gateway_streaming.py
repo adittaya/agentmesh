@@ -73,6 +73,7 @@ def test_gemini_sse_translates_to_openai_chunks_and_preserves_xhigh(
         "prompt_tokens": 7,
         "completion_tokens": 2,
         "total_tokens": 9,
+        "reasoning_tokens": 3,
     }
     assert resp.text.strip().endswith("data: [DONE]")
 

@@ -430,7 +430,124 @@ async def reconcile_generation(
     await db.commit()
 
 
-# ── Tool-call execution ledger ────────────────────────────────────────────────
+async def batch_complete_generation(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    generation_id: str,
+    credential_id: str,
+    model_id: str,
+    reserved_tokens: int = 0,
+    actual_tokens: int | None = None,
+    release_concurrency: bool = True,
+    response_headers: dict[str, str] | None = None,
+    succeeded: bool = True,
+    rate_limited: bool = False,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    turn_id: str | None = None,
+    conversation_id: str | None = None,
+    event_type: str = "success",
+    category: str = "success",
+    detail: str = "",
+    credential_db_id: str | None = None,
+    model_db_id: str | None = None,
+) -> None:
+    """Complete a generation in a single DB transaction.
+
+    Combines reconcile_generation + record_turn_tokens + record_routing_event
+    into one commit, reducing DB round-trips from 3 to 1. Called after a
+    successful generation to release quota, accumulate turn telemetry, and
+    record the routing event atomically.
+    """
+
+    # Release quota + reconcile generation state.
+    await limits.reconcile_quota(
+        db,
+        credential_id,
+        model_id,
+        reserved_tokens=max(0, int(reserved_tokens or 0)),
+        actual_tokens=actual_tokens,
+        release_concurrency=release_concurrency,
+        response_headers=response_headers,
+        succeeded=succeeded,
+        rate_limited=rate_limited,
+    )
+    gen = await get_generation(db, project_id, generation_id)
+    if gen is not None:
+        if actual_tokens is not None:
+            gen.output_tokens = max(0, gen.output_tokens)
+        gen.updated_at = utcnow()
+
+    # Accumulate turn tokens.
+    if turn_id:
+        turn = await get_turn(db, project_id, turn_id)
+        if turn is not None:
+            turn.input_tokens = max(0, turn.input_tokens + max(0, int(input_tokens)))
+            turn.output_tokens = max(0, turn.output_tokens + max(0, int(output_tokens)))
+            turn.generation_count = max(0, turn.generation_count) + 1
+            turn.updated_at = utcnow()
+
+    # Record routing event.
+    if conversation_id or turn_id:
+        db.add(
+            AIRoutingEvent(
+                id=new_uuid(),
+                turn_id=turn_id,
+                conversation_id=conversation_id,
+                project_id=project_id,
+                credential_id=credential_db_id,
+                model_id=model_db_id,
+                event_type=event_type,
+                category=category,
+                detail=detail[:2000],
+            )
+        )
+
+    await db.commit()
+
+
+async def create_generation_and_set_state(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    conversation_id: str,
+    turn_id: str,
+    generation_id: str | None = None,
+    requested_model: str = "",
+    provider_key: str = "",
+    credential_id: str | None = None,
+    model_id: str | None = None,
+    operation: str = "chat",
+    estimated_tokens: int = 0,
+    state: str = GENERATION_GENERATING,
+) -> AIGeneration:
+    """Create a generation row and set its state in one transaction.
+
+    Reduces DB round-trips from 2 to 1. Called when dispatching a generation
+    to a credential.
+    """
+
+    generation_id = generation_id or _generation_id()
+    row = AIGeneration(
+        id=new_uuid(),
+        generation_id=generation_id,
+        turn_id=turn_id,
+        conversation_id=conversation_id,
+        project_id=project_id,
+        credential_id=credential_id,
+        model_id=model_id,
+        requested_model=requested_model,
+        provider_key=provider_key,
+        operation=operation,
+        state=state,
+        input_tokens_est=max(0, int(estimated_tokens or 0)),
+    )
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    await db.commit()
+    return row
 
 async def record_tool_call(
     db: AsyncSession,

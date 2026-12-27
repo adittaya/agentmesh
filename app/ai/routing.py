@@ -927,7 +927,7 @@ async def execute(
 
                 current_generation_id = None
                 last_credential_id = credential.id
-                gen = await _conv.create_generation(
+                gen = await _conv.create_generation_and_set_state(
                     db,
                     project_id=catalog.get_project_id(db),
                     conversation_id=turn_row.conversation_id,
@@ -938,14 +938,9 @@ async def execute(
                     model_id=candidate.model_id,
                     operation=operation,
                     estimated_tokens=est_tokens,
-                )
-                current_generation_id = gen.generation_id
-                await _conv.set_generation_state(
-                    db,
-                    catalog.get_project_id(db),
-                    current_generation_id,
                     state="generating",
                 )
+                current_generation_id = gen.generation_id
 
             response: ProviderResponse | None = None
             started = time.monotonic()
@@ -1092,11 +1087,11 @@ async def execute(
                 )
                 await _record(candidate, credential.id, latency, "success")
                 # Stateful conversation: record the completed generation and
-                # accumulate turn telemetry.
+                # accumulate turn telemetry in one DB transaction.
                 if turn_row is not None:
                     from app.ai import conversation as _conv  # noqa: PLC0415
 
-                    await _conv.reconcile_generation(
+                    await _conv.batch_complete_generation(
                         db,
                         project_id=catalog.get_project_id(db),
                         generation_id=current_generation_id,
@@ -1108,24 +1103,15 @@ async def execute(
                         response_headers=response_headers,
                         succeeded=True,
                         rate_limited=False,
-                    )
-                    await _conv.record_turn_tokens(
-                        db,
-                        catalog.get_project_id(db),
-                        turn_row.turn_id,
                         input_tokens=max(0, actual_tokens or 0),
                         output_tokens=0,
-                    )
-                    await _conv.record_routing_event(
-                        db,
-                        project_id=catalog.get_project_id(db),
                         turn_id=turn_row.turn_id,
                         conversation_id=turn_row.conversation_id,
-                        credential_id=credential.id,
-                        model_id=candidate.model_id,
                         event_type="success",
                         category="success",
                         detail=f"Generation served by {credential.id} for {candidate.model_id}",
+                        credential_db_id=credential.id,
+                        model_db_id=candidate.model_id,
                     )
                 # Context assessment for observability/dashboard exposure.
                 context_payload = None
@@ -1161,11 +1147,11 @@ async def execute(
             # Release reservation & concurrency when leaving this key without success.
             # Stateful conversation: reconcile the in-flight generation as
             # failed/interrupted so continuity and tool-call state survive the
-            # failover to the next credential.
+            # failover to the next credential. Batched into one DB transaction.
             if turn_row is not None and current_generation_id is not None:
                 from app.ai import conversation as _conv  # noqa: PLC0415
 
-                await _conv.reconcile_generation(
+                await _conv.batch_complete_generation(
                     db,
                     project_id=catalog.get_project_id(db),
                     generation_id=current_generation_id,
@@ -1179,17 +1165,13 @@ async def execute(
                         a.get("category") in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
                         for a in attempts
                     ),
-                )
-                await _conv.record_routing_event(
-                    db,
-                    project_id=catalog.get_project_id(db),
                     turn_id=turn_row.turn_id,
                     conversation_id=turn_row.conversation_id,
-                    credential_id=credential.id,
-                    model_id=candidate.model_id,
                     event_type="failover",
                     category="quota_exhausted" if quota_blocked else "retry",
                     detail=f"Generation {current_generation_id} failed on {credential.id}; rotating.",
+                    credential_db_id=credential.id,
+                    model_db_id=candidate.model_id,
                 )
             await limits.reconcile_quota(
                 db,
