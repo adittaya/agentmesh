@@ -438,6 +438,35 @@ def test_chat_multiturn_signature_restored_from_durable_vault(
     assert fc_parts and fc_parts[0].get("thoughtSignature") == "sig-db-1", sent2
 
 
+def test_gemini_retry_delay_extracted_and_drives_tpm_cooldown() -> None:
+    """Gemini TPM 429s carry RetryInfo.retryDelay in the body (no header):
+    the gateway must park the key for exactly that long, not a guessed 60s."""
+    import httpx as _httpx
+
+    from app.ai.adapters import _response_error
+    from app.ai.quota import classify_error
+
+    resp = _httpx.Response(
+        429,
+        json={
+            "error": {
+                "message": "Quota exceeded for metric: generate_content_free_tier_input_token_count",
+                "status": "RESOURCE_EXHAUSTED",
+                "code": 429,
+                "details": [
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"},
+                ],
+            }
+        },
+    )
+    err = _response_error(resp)
+    assert err.retry_after == 42.0
+    decision = classify_error(err)
+    assert decision.category == "tpm"
+    assert decision.pause is not None
+    assert decision.pause.total_seconds() == 42.0
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

@@ -921,6 +921,7 @@ function retryAfterSeconds(value) {
 
 async function responseError(resp) {
   let detail = "";
+  let retryHint = null;
   try {
     const payload = JSON.parse(await resp.clone().text());
     if (payload && typeof payload === "object") {
@@ -930,6 +931,15 @@ async function responseError(resp) {
         const structured = {};
         for (const k of ["status", "code", "details"]) if (errObj[k] != null) structured[k] = errObj[k];
         if (Object.keys(structured).length) detail = `${detail} ${JSON.stringify(structured)}`.trim();
+        // Gemini puts the authoritative wait in a RetryInfo detail
+        // (retryDelay "42s") rather than a Retry-After header.
+        for (const det of errObj.details || []) {
+          if (det && String(det["@type"] || "").includes("RetryInfo") && det.retryDelay) {
+            const m = String(det.retryDelay).match(/^(\d+(?:\.\d+)?)s$/);
+            if (m) retryHint = parseFloat(m[1]);
+            break;
+          }
+        }
       } else if (typeof errObj === "string") detail = errObj;
       detail = detail || String(payload.message || "");
     }
@@ -940,7 +950,8 @@ async function responseError(resp) {
     return new ProviderError(`Invalid or unauthorized API key: ${message}`, { code: "invalid_credential", statusCode: status });
   }
   if (status === 429) {
-    return new ProviderError(`Rate limited: ${message}`, { code: "rate_limited", statusCode: status, retryable: true, retryAfter: retryAfterSeconds(resp.headers.get("retry-after")) });
+    const headerRetry = retryAfterSeconds(resp.headers.get("retry-after"));
+    return new ProviderError(`Rate limited: ${message}`, { code: "rate_limited", statusCode: status, retryable: true, retryAfter: headerRetry != null ? headerRetry : retryHint });
   }
   if (status === 408 || status >= 500) {
     return new ProviderError(`Provider unavailable: ${message}`, { code: "provider_unavailable", statusCode: status, retryable: true, retryAfter: retryAfterSeconds(resp.headers.get("retry-after")) });
@@ -2760,7 +2771,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
             if (decision.category === "account") return { value: null, nextModel: true };
-            if (!verified && modelHasHints && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
+            if (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
               verified = true;
               continue;
             }

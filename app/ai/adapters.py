@@ -107,6 +107,7 @@ def _model_id(value: str) -> str:
 
 def _response_error(response: httpx.Response) -> ProviderCallError:
     detail = ""
+    retry_hint: float | None = None
     try:
         payload = response.json()
         if isinstance(payload, dict):
@@ -126,6 +127,14 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
                 if structured:
                     extra = json.dumps(structured, ensure_ascii=False, separators=(",", ":"))
                     detail = f"{detail} {extra}".strip()
+                # Gemini puts the authoritative wait in a RetryInfo detail
+                # (e.g. retryDelay "42s") rather than a Retry-After header.
+                for det in error.get("details") or []:
+                    if isinstance(det, dict) and "RetryInfo" in str(det.get("@type", "")) and det.get("retryDelay"):
+                        match = re.match(r"^(\d+(?:\.\d+)?)s$", str(det["retryDelay"]))
+                        if match:
+                            retry_hint = float(match.group(1))
+                        break
             elif isinstance(error, str):
                 detail = error
             detail = detail or str(payload.get("message") or "")
@@ -141,6 +150,8 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
         )
     if status == 429:
         retry_after = retry_after_seconds(response.headers.get("retry-after"))
+        if retry_after is None:
+            retry_after = retry_hint
         return ProviderCallError(
             f"Rate limited: {message}",
             code="rate_limited",

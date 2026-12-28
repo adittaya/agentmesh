@@ -324,6 +324,7 @@ async def _route_and_call(
                         not verified
                         and model_has_hints
                         and decision.rotate
+                        and exc.retry_after is None
                         and decision.category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
                     ):
                         # One more call on this same key to check it still works.
