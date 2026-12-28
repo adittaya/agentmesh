@@ -3556,7 +3556,10 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     // output headroom), no key rotation can make it fit without shrinking
     // history. mark as oversized; compaction is handled in the caller
     // (handleOpenAIChat) where the full payload is available.
-    if (estTokens > 0 && candidates.length > 0) {
+    // Skip this check after compaction — the compacted payload may still
+    // exceed the fresh-project ceiling but individual keys might have
+    // enough headroom; quota enforcement handles admission per key.
+    if (!opts.budgetChecked && estTokens > 0 && candidates.length > 0) {
       const firstModel = candidates[0];
       const hint = modelTpmHint(firstModel);
       const ctxRaw = positiveInt(firstModel.context_window);
@@ -4229,6 +4232,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         if (comp.compacted) {
           payload = comp.payload;
           execOpts.estimatedTokens = estimateTokens(payload);
+          execOpts.budgetChecked = true; // skip pre-flight budget check after compaction
           if (streaming) {
             const specs = [];
             for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
