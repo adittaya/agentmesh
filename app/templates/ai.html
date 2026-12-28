@@ -1167,7 +1167,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
 {# ── Platform Gateway (Gateway & Routing) ──────────────────────────────── #}
 {% if section == 'gateway' %}
 <section class="card" aria-labelledby="ai-gateway-title">
-  <div class="card-head"><div><h2 id="ai-gateway-title">Your platform API</h2><p class="hint">This is AgentMesh's own gateway — not an upstream provider. Point any OpenAI-compatible client here, authenticate with a platform API key, and request a model by its id. The gateway routes each request to an account that has quota.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-gateway-title">Your platform API</h2><p class="hint">Authenticate with a platform API key and request a model by id.</p></div></div>
   <div class="card-body stack">
     <div class="form-grid two">
       <div class="field"><span class="label-hint">Platform API base URL</span><div class="copy-field"><code class="mono">{{ api_base }}/v1</code><button type="button" class="btn btn-sm" data-copy="{{ api_base }}/v1" data-copy-label="Base URL copied.">{{ icon('copy', 'icon icon-sm') }} Copy</button></div></div>

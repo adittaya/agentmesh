@@ -1675,6 +1675,12 @@ body.auth-body .toast-root {
   overflow-wrap: anywhere;
 }
 
+/* Setup checklist rows: hint sits under the title, not squeezed beside it. */
+.check-row .quiet-note {
+  display: block;
+  margin-top: 2px;
+}
+
 /* ── Responsive ────────────────────────────────────────────────────────── */
 @media (min-width: 760px) {
   body {
