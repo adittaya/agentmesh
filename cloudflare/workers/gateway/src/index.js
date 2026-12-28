@@ -71,6 +71,16 @@ function logTiming(fields) {
   } catch { /* noop */ }
 }
 
+function logEvent(event, fields = {}) {
+  try {
+    console.log(JSON.stringify({ event, ...fields }));
+  } catch { /* noop */ }
+}
+
+function credentialRef(id) {
+  return String(id || "").slice(0, 8);
+}
+
 // ── Registry (mirrors app/ai/registry.py) ────────────────────────────────────
 const PROVIDERS = {
   openrouter: { key: "openrouter", adapter: "openai_compatible", base_url: "https://openrouter.ai/api/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
@@ -2628,6 +2638,22 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
     }
     return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
   };
+  const streamStartedAt = Date.now();
+  let firstChunkAt = null;
+  let streamActualTokens = null;
+  let streamEventEmitted = false;
+  const finishStream = (outcome) => {
+    if (streamEventEmitted) return;
+    streamEventEmitted = true;
+    logEvent("gateway_stream", {
+      model: requestedModel, outcome,
+      duration_ms: Date.now() - streamStartedAt,
+      first_chunk_ms: firstChunkAt != null ? firstChunkAt - streamStartedAt : null,
+      estimated_tokens: options.estimatedTokens ?? null,
+      actual_tokens: streamActualTokens,
+      tokens_source: streamActualTokens != null ? "provider" : "estimate",
+    });
+  };
   if (typeof streamHandleOrFn === "function") {
     // Lazy open: emit the initial role chunk immediately so the client sees
     // headers/first byte while the upstream (possibly slow to first chunk,
@@ -2667,6 +2693,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         });
       }
     } catch (err) {
+      finishStream("open_error");
       console.error("chat stream open error", err?.message || err);
       yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
       yield "data: [DONE]\n\n";
@@ -2679,15 +2706,20 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (firstChunkAt == null) firstChunkAt = Date.now();
           yield value;
         }
+        finishStream("completed");
       } catch (err) {
+        finishStream("error");
         yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: "stream_error" } })}\n\n`;
         yield "data: [DONE]\n\n";
       }
       return;
     }
   }
+  let streamFinishedNormally = false;
+  let streamFailed = false;
   try {
     const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
     let pendingChunk = chunkIter.next();
@@ -2698,9 +2730,14 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         continue;
       }
       if (raced.done) break;
+      if (firstChunkAt == null) firstChunkAt = Date.now();
       gapStatusEmitted = false;
       pendingChunk = chunkIter.next();
       const chunk = raced.value;
+      if (chunk?.usage) {
+        const tot = chunk.usage.total_tokens ?? chunk.usage.totalTokens;
+        if (typeof tot === "number") streamActualTokens = tot;
+      }
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
       const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
@@ -2720,12 +2757,16 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
       yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
     }
+    streamFinishedNormally = true;
   } catch (err) {
+    streamFailed = true;
     // Mid-stream upstream failure: explicit error frame instead of silently
     // truncating (clients report that as "ended without finish_reason").
     // Never fabricate a successful finish.
     console.error("chat stream error", err?.message || err);
     yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
+  } finally {
+    finishStream(streamFinishedNormally ? "completed" : streamFailed ? "error" : "cancelled");
   }
   yield "data: [DONE]\n\n";
 }
@@ -3161,6 +3202,19 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   let lastError = null;
   let lastCategory = null;
   let sawNonOversized = false;
+  let attemptsTotal = 0;
+  let quotaRejections = 0;
+  let quotaWaitMs = 0;
+  let lastUpstreamMs = null;
+  const failEvent = (outcome, code) => logEvent("gateway_request_failed", {
+    outcome, code: code || null,
+    models: candidates.map((m) => m.provider_model_id),
+    estimated_tokens: estTokens,
+    attempts_total: attemptsTotal,
+    quota_rejections: quotaRejections,
+    quota_wait_ms: quotaWaitMs,
+    execute_ms: Date.now() - executeStartedAt,
+  });
   const pinnedCredentialId = String(profile?.credential_id || "");
   let rotation = String(profile?.credential_rotation || "round_robin");
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
@@ -3212,19 +3266,35 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       }
       if (!credential) {
         credential = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap, estTokens);
-        if (!credential) break;
+        if (!credential) {
+          logEvent("gateway_selection", {
+            model: model.provider_model_id, provider: model.provider_key,
+            reason: tried.size >= credRows.length && credRows.length ? "all_credentials_tried" : "no_available_credential",
+            credentials_total: credRows.length,
+            credentials_available: credRows.filter((c) => credentialAvailable(c)).length,
+            tried: tried.size, pinned: !!pinnedCredentialId,
+          });
+          break;
+        }
         noteCredentialUsed(env, credential);
       }
       tried.add(credential.id);
 
+      const quotaStartedAt = Date.now();
       const reserved = await reserveQuota(env, credential, model, quotaMap, estTokens);
-      if (!reserved) { quotaBlocked = true; continue; }
+      quotaWaitMs += Date.now() - quotaStartedAt;
+      if (!reserved) { quotaBlocked = true; quotaRejections += 1; continue; }
 
       let apiKey;
       try {
         apiKey = await decryptCredential(env, credential);
       } catch (err) {
-        console.error("credential decrypt failed", credential.id, err?.message || err);
+        logEvent("gateway_attempt", {
+          model: model.provider_model_id, provider: model.provider_key,
+          credential_ref: credentialRef(credential.id), via: "primary",
+          outcome: "decrypt_failed", code: "invalid_credential",
+        });
+        console.error("credential decrypt failed", credentialRef(credential.id), err?.message || err);
         const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
         const decision = classifyError(decErr);
         await applyFailure(env, credential, decision, decErr, model, false);
@@ -3237,23 +3307,51 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       // models, overload retries with backoff). Resolves {value} on success,
       // {value:null} on transient exhaustion, {nextModel:true} on
       // account-wide limits; permanent failures throw.
-      const runAttempts = async (cred, key) => {
+      const runAttempts = async (cred, key, via = "primary") => {
         let verified = false;
         const attemptsHere = 2 + (modelHasHints ? 1 : 0);
         for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
           if (overSubrequestBudget(36)) break;
+          const attemptStartedAt = Date.now();
+          attemptsTotal += 1;
           try {
             const value = await invoke(spec, key, model, baseUrl, cred);
-            const actual = value?.usage ? mapUsageOpenAI(value.usage).prompt_tokens : estTokens;
+            lastUpstreamMs = Date.now() - attemptStartedAt;
+            const mapped = value?.usage ? mapUsageOpenAI(value.usage) : null;
+            logEvent("gateway_attempt", {
+              model: model.provider_model_id, provider: model.provider_key,
+              credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
+              outcome: "success", duration_ms: lastUpstreamMs,
+              actual_tokens: mapped?.total_tokens ?? null,
+              tokens_source: mapped ? "provider" : "estimate",
+            });
+            const actual = mapped ? mapped.prompt_tokens : estTokens;
             settleReservation(env, cred, model, quotaMap, estTokens, actual);
             return { value };
           } catch (err) {
-            if (!(err instanceof ProviderError)) { settleReservation(env, cred, model, quotaMap, estTokens, null); throw err; }
+            if (!(err instanceof ProviderError)) {
+              logEvent("gateway_attempt", {
+                model: model.provider_model_id, provider: model.provider_key,
+                credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
+                outcome: "error", duration_ms: Date.now() - attemptStartedAt,
+              });
+              settleReservation(env, cred, model, quotaMap, estTokens, null); throw err;
+            }
             const decision = classifyError(err);
             lastCategory = decision.category;
             await applyFailure(env, cred, decision, err, model, verified);
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
+            const retrySameKey = (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category))
+              || ((decision.category === "overload" || decision.category === "server") && attempt + 1 < 2);
+            logEvent("gateway_attempt", {
+              model: model.provider_model_id, provider: model.provider_key,
+              credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
+              outcome: decision.category === "account" ? "next_model" : retrySameKey ? "retry_same_key" : (decision.rotate || decision.retryable || decision.category === "overload" || decision.category === "server") ? "rotate" : "permanent",
+              category: decision.category, code: err.code || null,
+              status: err.statusCode || null, rotate: !!decision.rotate,
+              retryable: !!decision.retryable, duration_ms: Date.now() - attemptStartedAt,
+            });
             if (decision.category === "account") { settleReservation(env, cred, model, quotaMap, estTokens, null); return { value: null, nextModel: true }; }
             if (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
               verified = true;
@@ -3265,6 +3363,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
             }
             if (decision.rotate || decision.retryable) break; // next key / candidate
             settleReservation(env, cred, model, quotaMap, estTokens, null);
+            failEvent("upstream_error", err.code);
             throw lastError; // permanent: surface immediately
           }
         }
@@ -3288,30 +3387,41 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           (v) => ({ which, ok: true, ...v }),
           (e) => ({ which, ok: false, error: e }),
         );
-        const primaryWrapped = wrap(runAttempts(credential, apiKey), 1);
+        const primaryWrapped = wrap(runAttempts(credential, apiKey, "primary"), 1);
         primaryWrapped.then(() => { primarySettled = true; });
+        const hedgeLog = (outcome, reason) => logEvent("gateway_hedge", {
+          model: model.provider_model_id, provider: model.provider_key, outcome, reason: reason || null,
+        });
         const hedgeWrapped = (async () => {
           await sleep(HEDGE_DELAY_MS);
-          if (primarySettled || overSubrequestBudget(38)) return { which: 2, skipped: true };
-          if (Date.now() - lastQuota429At < 60000) return { which: 2, skipped: true };
+          if (primarySettled) return { which: 2, skipped: true };
+          if (overSubrequestBudget(38)) { hedgeLog("suppressed", "subrequest_budget"); return { which: 2, skipped: true }; }
+          if (Date.now() - lastQuota429At < 60000) { hedgeLog("suppressed", "recent_quota_429"); return { which: 2, skipped: true }; }
           const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap, estTokens);
-          if (!cred2) return { which: 2, skipped: true };
+          if (!cred2) { hedgeLog("suppressed", "no_credential"); return { which: 2, skipped: true }; }
           hedgeState.launched = true;
           hedgeState.credential = cred2;
           tried.add(cred2.id);
           noteCredentialUsed(env, cred2);
+          const quotaStartedAt2 = Date.now();
           const reserved2 = await reserveQuota(env, cred2, model, quotaMap, estTokens);
-          if (!reserved2) { quotaBlocked = true; return { which: 2, skipped: true }; }
+          quotaWaitMs += Date.now() - quotaStartedAt2;
+          if (!reserved2) { quotaBlocked = true; quotaRejections += 1; hedgeLog("suppressed", "quota_rejected"); return { which: 2, skipped: true }; }
+          hedgeLog("launched", null);
           let key2;
           try {
             key2 = await decryptCredential(env, cred2);
           } catch {
             const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
+            logEvent("gateway_attempt", {
+              model: model.provider_model_id, provider: model.provider_key,
+              credential_ref: credentialRef(cred2.id), via: "hedge", outcome: "decrypt_failed", code: "invalid_credential",
+            });
             await applyFailure(env, cred2, classifyError(decErr), decErr, model, false);
             settleReservation(env, cred2, model, quotaMap, estTokens, null);
             return { which: 2, skipped: true };
           }
-          return wrap(runAttempts(cred2, key2), 2);
+          return wrap(runAttempts(cred2, key2, "hedge"), 2);
         })();
         const discardLoser = (wrapped, cred) => {
           wrapped.then((out) => {
@@ -3358,9 +3468,15 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         model: model.provider_model_id,
         provider: model.provider_key,
         estimated_tokens: estTokens,
+        actual_tokens: hedged.value?.usage ? (mapUsageOpenAI(hedged.value.usage).total_tokens ?? null) : null,
+        tokens_source: hedged.value?.usage ? "provider" : "estimate",
         execute_ms: Date.now() - executeStartedAt,
         total_ms: requestStartedAt() ? Date.now() - requestStartedAt() : null,
         preflight_ms: requestStartedAt() ? executeStartedAt - requestStartedAt() : null,
+        upstream_ms: lastUpstreamMs,
+        quota_wait_ms: quotaWaitMs,
+        quota_rejections: quotaRejections,
+        attempts_total: attemptsTotal,
         hedged: !!hedged.hedged,
       });
       return { result: hedged.value, model, credential: hedged.credential };
@@ -3368,17 +3484,21 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   }
 
   if (!sawNonOversized && candidates.length > 0) {
+    failEvent("oversized", "context_too_large_for_quota");
     throw new HttpError(413, `Request input is approximately ${estTokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.`, "invalid_request_error", "context_too_large_for_quota");
   }
   if (quotaBlocked) {
+    failEvent("quota_exhausted", "quota_exhausted");
     throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted");
   }
   if (lastError && ["rpm", "tpm", "daily", "monthly", "credits"].includes(lastCategory)) {
     // Every tried key was quota-limited (e.g. Gemini free-tier TPM): say so
     // plainly with a retryable 429 instead of an opaque no-capacity 503.
+    failEvent("quota_exhausted", "quota_exhausted");
     throw new HttpError(429, `All available accounts have reached their ${lastCategory} limit for this model. Please retry shortly.`, "rate_limit_error", "quota_exhausted");
   }
-  if (lastError) throw lastError;
+  if (lastError) { failEvent("upstream_error", lastError.code); throw lastError; }
+  failEvent("no_capacity", "no_capacity");
   throw new HttpError(503, "No upstream account is available for this model.", "server_error", "no_capacity");
 }
 
@@ -3678,7 +3798,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         return generatorToResponse(streamToOpenAISSE(
           async () => (await executeWithRotation(env, execOpts)).result,
           ctx.responseModel,
-          { contextPrepared },
+          { contextPrepared, estimatedTokens: execOpts.estimatedTokens },
         ));
       }
       const { result } = await executeWithRotation(env, execOpts);
@@ -3688,7 +3808,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
           headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
         });
       }
-      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel, { contextPrepared }));
+      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel, { contextPrepared, estimatedTokens: execOpts.estimatedTokens }));
     }
     const { result, model: served } = await executeWithRotation(env, execOpts);
     return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));

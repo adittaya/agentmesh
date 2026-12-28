@@ -208,6 +208,22 @@ def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
 _Invoke = Callable[..., Awaitable[Any]]
 
 
+def _log_event(event: str, **fields: Any) -> None:
+    """One structured JSON log line (mirrors the Worker gateway_* events).
+
+    Fields are operational metadata only — never secrets, signatures, or
+    prompt contents. Logging must never break or slow the request path.
+    """
+    try:
+        logger.info(json.dumps({"event": event, **fields}, default=str))
+    except Exception:
+        pass
+
+
+def _cred_ref(credential: Any) -> str:
+    return str(getattr(credential, "id", "") or "")[:8]
+
+
 async def _route_and_call(
     db: AsyncSession,
     candidates: list[AIModel],
@@ -241,6 +257,26 @@ async def _route_and_call(
         rotation = CREDENTIAL_ROTATION
     profile_base_url = str(profile.get("base_url_override") or "").rstrip("/") if profile else ""
     est_tokens = limits.estimate_tokens(payload)
+    _started_at = time.monotonic()
+    _attempts_total = 0
+    _quota_rejections = 0
+    _quota_wait_ms = 0.0
+    _last_quota_reason = ""
+    _last_upstream_ms: int | None = None
+
+    def _fail_event(outcome: str, code: str | None) -> None:
+        _log_event(
+            "gateway_request_failed",
+            outcome=outcome, code=code,
+            models=[m.provider_model_id for m in candidates],
+            estimated_tokens=est_tokens,
+            attempts_total=_attempts_total,
+            quota_rejections=_quota_rejections,
+            quota_rejection_reason=_last_quota_reason or None,
+            quota_wait_ms=int(_quota_wait_ms),
+            execute_ms=int((time.monotonic() - _started_at) * 1000),
+        )
+
     saw_non_oversized = False
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
@@ -311,6 +347,12 @@ async def _route_and_call(
                         model_id=model.id,
                     )
                 except RoutingError as exc:
+                    _log_event(
+                        "gateway_selection",
+                        model=model.provider_model_id, provider=model.provider_key,
+                        reason="no_eligible_credential", code=exc.code,
+                        tried=len(tried), pinned=bool(pinned_credential_id),
+                    )
                     # No eligible key for this provider — all keys are in
                     # cooldown, invalid, or already tried. Preserve the reason
                     # so the final error is diagnostic rather than generic.
@@ -322,11 +364,15 @@ async def _route_and_call(
                     )
                     break  # no more eligible keys for this provider
             tried.add(credential.id)
+            _quota_started = time.monotonic()
             reserved, reason = await limits.reserve_quota(
                 db, credential.id, model.id, estimated_tokens=model_est
             )
+            _quota_wait_ms += (time.monotonic() - _quota_started) * 1000
             if not reserved:
                 quota_blocked = True
+                _quota_rejections += 1
+                _last_quota_reason = reason
                 continue  # this account is at its limit for THIS model; try another
             response = None
             next_model = False
@@ -338,6 +384,8 @@ async def _route_and_call(
             model_has_hints = rpm_hint is not None or rpd_hint is not None
             attempts_here = overload_retries + int(model_has_hints)
             for attempt in range(attempts_here):
+                _attempt_started = time.monotonic()
+                _attempts_total += 1
                 try:
                     invoke = _invoke or call_provider
                     kwargs: dict[str, Any] = {"base_url": base_url, "timeout": GATEWAY_TIMEOUT}
@@ -351,6 +399,17 @@ async def _route_and_call(
                         eff_payload,
                         **kwargs,
                     )
+                    _last_upstream_ms = int((time.monotonic() - _attempt_started) * 1000)
+                    _actual = limits.usage_total_tokens(getattr(response, "usage", None))
+                    _log_event(
+                        "gateway_attempt",
+                        model=model.provider_model_id, provider=model.provider_key,
+                        credential_ref=_cred_ref(credential), via="primary",
+                        attempt=attempt + 1, outcome="success",
+                        duration_ms=_last_upstream_ms,
+                        actual_tokens=_actual,
+                        tokens_source="provider" if _actual is not None else "estimate",
+                    )
                     break
                 except ProviderCallError as exc:
                     decision = quota.classify_error(exc)
@@ -361,6 +420,16 @@ async def _route_and_call(
                     status = exc.status_code if preserve_upstream_status and exc.status_code else 502
                     last_provider_error = GatewayError(status, exc.message, "upstream_error", exc.code)
                     last_category = decision.category
+                    _log_event(
+                        "gateway_attempt",
+                        model=model.provider_model_id, provider=model.provider_key,
+                        credential_ref=_cred_ref(credential), via="primary",
+                        attempt=attempt + 1, outcome="failed",
+                        category=str(decision.category), code=exc.code,
+                        status=exc.status_code, rotate=bool(decision.rotate),
+                        retryable=bool(decision.retryable),
+                        duration_ms=int((time.monotonic() - _attempt_started) * 1000),
+                    )
                     if decision.category == quota.ACCOUNT:
                         next_model = True
                         break
@@ -418,6 +487,7 @@ async def _route_and_call(
                         release_concurrency=True, succeeded=False,
                         rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
                     )
+                    _fail_event("upstream_error", last_provider_error.code)
                     raise last_provider_error
             if next_model:
                 await limits.reconcile_quota(
@@ -436,17 +506,32 @@ async def _route_and_call(
                 )
                 continue
             await mark_success(db, credential)
+            _actual_tokens = limits.usage_total_tokens(getattr(response, "usage", None))
             await limits.reconcile_quota(
                 db, credential.id, model.id,
                 reserved_tokens=model_est,
-                actual_tokens=limits.usage_total_tokens(getattr(response, "usage", None)),
+                actual_tokens=_actual_tokens,
                 release_concurrency=True,
                 response_headers=getattr(response, "response_headers", None),
                 succeeded=True,
                 rate_limited=False,
             )
+            _log_event(
+                "gateway_timing",
+                model=model.provider_model_id, provider=model.provider_key,
+                estimated_tokens=model_est, actual_tokens=_actual_tokens,
+                tokens_source="provider" if _actual_tokens is not None else "estimate",
+                execute_ms=int((time.monotonic() - _started_at) * 1000),
+                upstream_ms=_last_upstream_ms,
+                quota_wait_ms=int(_quota_wait_ms),
+                quota_rejections=_quota_rejections,
+                quota_rejection_reason=_last_quota_reason or None,
+                attempts_total=_attempts_total,
+                hedged=False, outcome="success",
+            )
             return response, model
     if candidates and not saw_non_oversized:
+        _fail_event("oversized", "context_too_large_for_quota")
         raise GatewayError(
             413,
             f"Request input is approximately {est_tokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.",
@@ -454,6 +539,7 @@ async def _route_and_call(
             "context_too_large_for_quota",
         )
     if quota_blocked:
+        _fail_event("quota_exhausted", "quota_exhausted")
         raise GatewayError(
             429,
             "All available accounts have reached their configured RPM/RPD limit for this model.",
@@ -461,6 +547,7 @@ async def _route_and_call(
             "quota_exhausted",
         )
     if last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY, quota.CREDITS):
+        _fail_event("quota_exhausted", "quota_exhausted")
         raise GatewayError(
             429,
             f"All available accounts have reached their {last_category} limit for this model. Please retry shortly.",
@@ -468,7 +555,9 @@ async def _route_and_call(
             "quota_exhausted",
         )
     if last_provider_error is not None:
+        _fail_event("upstream_error", last_provider_error.code)
         raise last_provider_error
+    _fail_event("no_capacity", "no_capacity")
     raise GatewayError(
         503,
         "No upstream account is available for this model: no eligible credentials "

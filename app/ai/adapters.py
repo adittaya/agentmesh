@@ -1997,6 +1997,10 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
     async for event in _iter_sse_data(stream.response):
         if event.get("usageMetadata"):
             usage = _map_usage(event["usageMetadata"])
+            try:
+                stream.actual_total_tokens = usage.get("total_tokens")  # noqa: SLOTS000 - telemetry only
+            except Exception:
+                pass
         candidates = event.get("candidates")
         candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
         if not isinstance(candidate, dict):
@@ -2083,6 +2087,10 @@ async def _iter_anthropic_chunks(stream: ChatStream, chunk_id: str, created: int
         elif kind == "message_delta":
             delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
             usage = _map_usage(event.get("usage"))
+            try:
+                stream.actual_total_tokens = usage.get("total_tokens")  # noqa: SLOTS000 - telemetry only
+            except Exception:
+                pass
             reason = {"end_turn": "stop", "max_tokens": "length", "stop_sequence": "stop"}.get(
                 str(delta.get("stop_reason") or "")
             )
@@ -2105,31 +2113,62 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
 
     chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
+    _started = time.monotonic()
+    _first_at: float | None = None
+    _failed = False
+    _cancelled = False
     try:
         if stream.raw:
             async for raw in stream.response.aiter_raw():
+                if _first_at is None:
+                    _first_at = time.monotonic()
                 yield raw
         elif stream.spec.adapter == "openai_compatible":
             # OpenAI-compatible SSE is forwarded byte-for-byte, including
             # provider-specific chunk fields and [DONE] framing.
             async for raw in stream.response.aiter_raw():
+                if _first_at is None:
+                    _first_at = time.monotonic()
                 yield raw
         elif stream.spec.adapter == "gemini":
             async for frame in _iter_gemini_chunks(stream, chunk_id, created):
+                if _first_at is None:
+                    _first_at = time.monotonic()
                 yield frame
         elif stream.spec.adapter == "anthropic":
             async for frame in _iter_anthropic_chunks(stream, chunk_id, created):
+                if _first_at is None:
+                    _first_at = time.monotonic()
                 yield frame
         else:
             raise ProviderCallError(f"Unsupported adapter: {stream.spec.adapter}", code="capability_unsupported")
     except ProviderCallError as exc:
+        _failed = True
         # Mid-stream upstream failure: explicit error frame instead of a
         # silently truncated stream (clients report that as "ended without
         # finish_reason"). Never fabricate a successful finish.
         yield _sse_frame({"error": {"message": exc.message, "type": "server_error", "code": exc.code or "stream_error"}})
         yield _DONE_FRAME
+    except (GeneratorExit, asyncio.CancelledError):
+        _cancelled = True
+        raise
     except Exception as exc:  # noqa: BLE001 - surfaced to the client below
+        _failed = True
         yield _sse_frame({"error": {"message": str(exc), "type": "server_error", "code": "stream_error"}})
         yield _DONE_FRAME
     finally:
+        try:
+            _actual = getattr(stream, "actual_total_tokens", None)
+            logger.info(json.dumps({
+                "event": "gateway_stream",
+                "model": getattr(stream, "requested_model", None),
+                "provider": getattr(stream.spec, "key", None) or getattr(stream.spec, "adapter", None),
+                "outcome": "cancelled" if _cancelled else "error" if _failed else "completed",
+                "duration_ms": int((time.monotonic() - _started) * 1000),
+                "first_chunk_ms": int((_first_at - _started) * 1000) if _first_at else None,
+                "actual_tokens": _actual,
+                "tokens_source": "provider" if _actual is not None else "estimate",
+            }, default=str))
+        except Exception:
+            pass
         await stream.aclose()

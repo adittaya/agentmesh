@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -796,6 +797,103 @@ def test_python_streaming_applies_thinking_defaults_from_capabilities(
     thinking = gen_cfg["thinkingConfig"]
     assert thinking["thinkingLevel"] == "MEDIUM"
     assert thinking["includeThoughts"] is True
+
+
+def _events_from_caplog(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    events = []
+    for record in caplog.records:
+        try:
+            parsed = json.loads(record.getMessage())
+        except Exception:
+            continue
+        if isinstance(parsed, dict) and parsed.get("event"):
+            events.append(parsed)
+    return events
+
+
+def test_gateway_attempt_and_timing_events_logged_on_rotation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Rotation emits structured attempt/timing events with provider-reported
+    actual tokens, and never leaks credential secrets into logs."""
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret-one"))
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret-two"))
+    client.portal.call(lambda: _add_model("gemini", "gw-compat"))
+    state = {"calls": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["calls"] == 1:
+            return httpx.Response(429, json={
+                "error": {
+                    "message": "Quota exceeded",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "code": 429,
+                    "details": [{
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [{
+                            "quotaId": "GenerateContentInputTokensPerModelPerMinute-FreeTier",
+                            "quotaDimensions": {"model": "gw-compat", "location": "global"},
+                        }],
+                    }],
+                },
+            })
+        return _gemini_json([{"text": "recovered"}])
+
+    _mock_provider(monkeypatch, handler)
+    with caplog.at_level(logging.INFO, logger="app.routers.ai_gateway"):
+        resp = client.post("/v1/chat/completions", json={
+            "model": "gw-compat",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+    assert resp.status_code == 200, resp.text
+    assert state["calls"] >= 2
+    events = _events_from_caplog(caplog)
+    attempts = [e for e in events if e.get("event") == "gateway_attempt"]
+    failed = [a for a in attempts if a.get("outcome") == "failed"]
+    assert failed and failed[0].get("category") == "tpm", attempts
+    timings = [e for e in events if e.get("event") == "gateway_timing"]
+    assert timings and timings[0].get("attempts_total", 0) >= 2
+    assert timings[0].get("tokens_source") == "provider"
+    assert timings[0].get("actual_tokens") == 8
+    log_text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "gemini-secret" not in log_text
+
+
+@pytest.mark.asyncio
+async def test_iter_chat_sse_logs_stream_completion_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Stream completion emits a gateway_stream event distinguishing
+    provider-reported actual tokens from estimates."""
+
+    class _StubResponse:
+        async def aiter_lines(self):  # type: ignore[no-untyped-def]
+            yield 'data: {"candidates": [{"content": {"parts": [{"text": "Planning.", "thought": true}]}}]}'
+            yield ""
+            yield 'data: {"candidates": [{"content": {"parts": [{"text": "Done."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 8}}'
+            yield ""
+
+    class _StubStream:
+        raw = False
+        spec = SimpleNamespace(adapter="gemini", key="gemini")
+        requested_model = "gw-compat"
+
+        def __init__(self) -> None:
+            self.response = _StubResponse()
+
+        async def aclose(self) -> None:
+            return None
+
+    with caplog.at_level(logging.INFO, logger="app.ai.adapters"):
+        frames = [frame async for frame in iter_chat_sse(_StubStream())]  # type: ignore[arg-type]
+    assert b"data: [DONE]" in b"".join(frames)
+    events = _events_from_caplog(caplog)
+    streams = [e for e in events if e.get("event") == "gateway_stream"]
+    assert streams and streams[0].get("outcome") == "completed"
+    assert streams[0].get("actual_tokens") == 8
+    assert streams[0].get("tokens_source") == "provider"
 
 
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
