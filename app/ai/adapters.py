@@ -1525,6 +1525,9 @@ class ChatStream:
     # Sanitized -> original Gemini tool names for this request, restored into
     # client-facing tool calls while streaming.
     tool_name_map: dict[str, str] | None = None
+    # Set when the request was served by a different key than the session's
+    # previous affinity, so the client can show a short "Key changed." note.
+    affinity_rebound: bool = False
 
     async def aclose(self) -> None:
         try:
@@ -2160,6 +2163,13 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
     _first_at: float | None = None
     _failed = False
     _cancelled = False
+    # Emit key-change notice before upstream bytes if the session was
+    # rebound to a different credential.
+    if getattr(stream, "affinity_rebound", False):
+        yield _sse_frame({
+            "choices": [{"index": 0, "delta": {"reasoning_content": "Key changed.\n"}, "finish_reason": None}],
+            "id": chunk_id, "object": "chat.completion.chunk", "created": created,
+        })
     try:
         if stream.raw:
             async for raw in stream.response.aiter_raw():

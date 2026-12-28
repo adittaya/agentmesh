@@ -609,7 +609,7 @@ def test_compact_messages_preserves_head_tail_and_pairs() -> None:
     assert new_msgs[1]["role"] == "user"
     assert "Build the thing" in new_msgs[1]["content"]
     # Digest present and mentions a completed tool call.
-    digest = next(m for m in new_msgs if "compacted by AgentMesh" in str(m.get("content", "")))
+    digest = next(m for m in new_msgs if "History shortened" in str(m.get("content", "")))
     assert "shell" in digest["content"]
     # Pair integrity: every assistant tool_call in output is followed by
     # its tool result before any other assistant message.
@@ -674,7 +674,7 @@ def test_gateway_compacts_oversized_history_instead_of_rejecting(
     sent = json.loads(calls[0].content)
     sent_contents = sent["contents"]
     sent_text = json.dumps(sent_contents)
-    assert "compacted by AgentMesh" in sent_text
+    assert "History shortened" in sent_text
     # Dropped middle pairs are gone; final turn retained.
     assert len(sent_contents) < len(history)
 
@@ -1118,7 +1118,7 @@ def test_gateway_skips_compaction_when_request_fits_tpm_budget(
     assert resp.status_code == 200, resp.text
     assert len(calls) == 1
     sent_text = json.dumps(json.loads(calls[0].content)["contents"])
-    assert "compacted by AgentMesh" not in sent_text
+    assert "History shortened" not in sent_text
     # Full history reached the provider (modulo Gemini role pairing).
     assert "output 9" in sent_text
 

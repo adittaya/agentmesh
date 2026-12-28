@@ -2830,10 +2830,10 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
     reasoningPartOpen = true;
     if (!gapStatusEmitted) {
       gapStatusEmitted = true;
-      let text = "\nGot your request — waiting for the next response…\n";
+      let text = "\nWaiting for response…\n";
       if (options.contextPrepared && !contextNoteEmitted) {
         contextNoteEmitted = true;
-        text += "Your long history was shortened so this request fits the provider's limits.\n";
+        text += "History shortened.\n";
       }
       return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: text });
     }
@@ -2890,9 +2890,14 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       }
       if (openError) throw openError;
       streamHandle = opened;
+      if (streamHandle.affinity_rebound) {
+        yield openAIChunkFrame(requestedModel, chunkId, created, {
+          reasoning_content: "Key changed.\n",
+        });
+      }
       if (gapStatusEmitted) {
         yield openAIChunkFrame(requestedModel, chunkId, created, {
-          reasoning_content: "Connected — generation in progress…\n",
+          reasoning_content: "Generating…\n",
         });
       }
     } catch (err) {
@@ -3757,6 +3762,9 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           });
         }
         track(upsertAffinity(env, affinity.sessionKey, model, servedId, affinityRow?.id || null));
+        if (affOutcome === "rebound") {
+          hedged.value.affinity_rebound = true;
+        }
       }
       logTiming({
         model: model.provider_model_id,

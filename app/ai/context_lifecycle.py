@@ -134,10 +134,8 @@ def build_digest(
     dropped: list[dict[str, Any]], dropped_tokens: int, char_budget: int = _DIGEST_CHAR_BUDGET
 ) -> str:
     lines = [
-        f"[Context compacted by AgentMesh gateway: {len(dropped)} earlier "
-        f"messages (~{dropped_tokens} tokens) condensed to fit provider "
-        "limits. Your original session history is unchanged; this is a "
-        "condensed continuation view. Current task state:]"
+        f"[History shortened to fit provider limits. {len(dropped)} earlier "
+        f"messages condensed; original session history unchanged.]"
     ]
     completed: list[str] = []
     errors: list[str] = []

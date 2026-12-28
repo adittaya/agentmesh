@@ -392,6 +392,7 @@ async def _route_and_call(
         for _ in range(MAX_KEYS_PER_MODEL):
             credential = None
             affinity_hit = False
+            _aff_outcome = None
             if pinned_credential_id and pinned_credential_id not in tried:
                 pinned = await catalog.get_credential(db, pinned_credential_id)
                 if pinned is not None and pinned.provider_key == model.provider_key and is_credential_available(pinned):
@@ -584,6 +585,8 @@ async def _route_and_call(
                 )
                 continue
             await mark_success(db, credential)
+            if affinity_key and _aff_outcome == "rebound":
+                response.affinity_rebound = True
             _actual_tokens = limits.usage_total_tokens(getattr(response, "usage", None))
             _resp_headers = getattr(response, "response_headers", None)
             if not _resp_headers and getattr(response, "response", None) is not None:
