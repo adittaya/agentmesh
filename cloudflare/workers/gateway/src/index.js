@@ -620,6 +620,13 @@ function estimateTokens(payload) {
   if (typeof payload.prompt === "string") chars += payload.prompt.length;
   if (typeof payload.system === "string") chars += payload.system.length;
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  let images = 0;
+  const countImagePart = (part) => {
+    if (!part || typeof part !== "object") return;
+    const kind = String(part.type || "");
+    if (["image", "image_url", "input_image"].includes(kind) || "inline_data" in part || "inlineData" in part) images += 1;
+    if (Array.isArray(part.content)) part.content.forEach(countImagePart);
+  };
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") continue;
     const content = msg.content;
@@ -628,6 +635,7 @@ function estimateTokens(payload) {
       for (const part of content) {
         if (typeof part?.text === "string") chars += part.text.length;
         else if (typeof part === "string") chars += part.length;
+        countImagePart(part);
       }
     }
     for (const tc of msg.tool_calls || []) {
@@ -638,7 +646,25 @@ function estimateTokens(payload) {
   if (payload.tools) {
     try { chars += JSON.stringify(payload.tools).length; } catch { /* noop */ }
   }
-  return Math.max(0, Math.ceil(chars / 3.5) + messages.length * 4);
+  // Images bill per tile at providers (Gemini 258 tokens/768px tile;
+  // screenshots capped ~2000px ≈ up to ~2300): flat mid-range allowance
+  // so image-heavy requests are not estimated as free.
+  return Math.max(0, Math.ceil(chars / 3.5) + messages.length * 4 + images * 1200);
+}
+
+function partIsImage(part) {
+  if (!part || typeof part !== "object") return false;
+  const kind = String(part.type || "");
+  if (["image", "image_url", "input_image"].includes(kind) || "inline_data" in part || "inlineData" in part) return true;
+  return Array.isArray(part.content) && part.content.some(partIsImage);
+}
+
+function countImages(messages) {
+  let total = 0;
+  for (const msg of messages || []) {
+    if (Array.isArray(msg?.content)) total += msg.content.filter(partIsImage).length;
+  }
+  return total;
 }
 
 // ── Context lifecycle: deterministic extractive compaction ──────────────────
@@ -738,6 +764,8 @@ function buildDigest(dropped, droppedTokens, charBudget) {
     if (completed.length > 20) lines.push(`- …and ${completed.length - 20} more`);
   }
   if (files.length) lines.push(`Files touched: ${files.join(", ")}`);
+  const droppedImages = countImages(dropped);
+  if (droppedImages) lines.push(`- [${droppedImages} image attachment(s) omitted by compaction; the originals remain in the client session history]`);
   if (errors.length) {
     lines.push("Errors seen:");
     for (const e of errors) lines.push(`- ${e}`);
@@ -769,6 +797,22 @@ function compactMessages(messages, tools, targetTokens) {
     tailTokens += unitToks;
   }
   tailUnits.reverse();
+  // Pin the two most recent image-bearing units (screenshots the model may
+  // still analyze); older images are dropped but marked in the digest.
+  const forced = [];
+  for (let k = units.length - 1; k >= 0 && forced.length < 2; k -= 1) {
+    if (units[k].some((i) => countImages([msgs[i]]) > 0)) forced.push(units[k]);
+  }
+  if (forced.length) {
+    const seen = new Set();
+    const merged = [];
+    for (const u of [...tailUnits, ...forced].sort((a, b) => a[0] - b[0])) {
+      const key = u.join(",");
+      if (!seen.has(key)) { seen.add(key); merged.push(u); }
+    }
+    tailUnits.length = 0;
+    tailUnits.push(...merged);
+  }
   const tailIdx = tailUnits.flat();
   const tailSet = new Set(tailIdx);
   const dropped = msgs.filter((_, i) => !headIdx.has(i) && !tailSet.has(i));

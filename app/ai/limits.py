@@ -62,6 +62,7 @@ def estimate_tokens(payload: dict[str, Any] | None) -> int:
     if not isinstance(payload, dict):
         return 0
     chars = 0
+    images = 0
     prompt = payload.get("prompt")
     if isinstance(prompt, str):
         chars += len(prompt)
@@ -77,6 +78,18 @@ def estimate_tokens(payload: dict[str, Any] | None) -> int:
                     txt = part.get("text")
                     if isinstance(txt, str):
                         chars += len(txt)
+                    kind = str(part.get("type") or "")
+                    if kind in {"image", "image_url", "input_image"} or "inline_data" in part or "inlineData" in part:
+                        images += 1
+                    # Anthropic-style tool_result parts nest media one level down.
+                    nested = part.get("content")
+                    if isinstance(nested, list):
+                        for sub in nested:
+                            if isinstance(sub, dict) and (
+                                str(sub.get("type") or "") in {"image", "image_url", "input_image"}
+                                or "inline_data" in sub or "inlineData" in sub
+                            ):
+                                images += 1
                 elif isinstance(part, str):
                     chars += len(part)
         for tc in msg.get("tool_calls") or []:
@@ -91,7 +104,11 @@ def estimate_tokens(payload: dict[str, Any] | None) -> int:
         except Exception:
             pass
     msg_count = len(payload.get("messages") or [])
-    base = math.ceil(chars / 3.5) + msg_count * 4
+    # Images are not text: Gemini bills them per 768px tile (258 tokens/tile,
+    # OpenCode screenshots capped at 2000px ≈ up to ~2300 tokens). A flat
+    # mid-range allowance keeps pre-flight/compaction decisions from
+    # treating image-heavy requests as free.
+    base = math.ceil(chars / 3.5) + msg_count * 4 + images * 1200
     return max(0, base)
 
 

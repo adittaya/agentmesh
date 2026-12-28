@@ -896,6 +896,62 @@ async def test_iter_chat_sse_logs_stream_completion_event(
     assert streams[0].get("tokens_source") == "provider"
 
 
+def test_estimate_tokens_counts_image_parts() -> None:
+    """Images bill per tile at providers; estimating them as free breaks
+    pre-flight admission and compaction budgets for screenshot-heavy
+    coding sessions."""
+    from app.ai import limits
+
+    text_only = {"messages": [{"role": "user", "content": "hello"}]}
+    with_image = {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "hello"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]}]}
+    assert limits.estimate_tokens(with_image) >= limits.estimate_tokens(text_only) + 1200
+
+
+def test_compaction_pins_recent_image_and_marks_omitted_ones() -> None:
+    """Recent screenshot units survive compaction verbatim; older dropped
+    images are marked in the digest instead of silently vanishing (which
+    made models conclude they could not handle images at all)."""
+    from app.ai.context_lifecycle import compact_messages
+
+    def _img(marker: str) -> dict[str, Any]:
+        return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{marker}"}}
+
+    msgs: list[dict[str, Any]] = [
+        {"role": "system", "content": "You are a coding agent."},
+        {"role": "user", "content": "Build the thing step by step."},
+    ]
+
+    def _pair(idx: int, content: Any) -> None:
+        cid = f"call_img_{idx}"
+        msgs.append({
+            "role": "assistant", "content": "",
+            "tool_calls": [{"id": cid, "type": "function",
+                            "function": {"name": "screenshot", "arguments": "{}"}}],
+        })
+        msgs.append({"role": "tool", "tool_call_id": cid, "content": content})
+
+    _pair(0, [_img("OLDSCREENSHOT"), {"type": "text", "text": "old shot"}])
+    for i in range(1, 8):
+        _pair(i, "filler output " + "x" * 3000)
+    _pair(7, [_img("MIDSCREENSHOT"), {"type": "text", "text": "mid shot"}])
+    _pair(8, [_img("RECENTSCREENSHOT"), {"type": "text", "text": "recent shot"}])
+    for i in range(9, 17):
+        _pair(i, "filler output " + "y" * 8000)
+    msgs.append({"role": "user", "content": "Continue."})
+
+    new_msgs, _after, _stats = compact_messages(msgs, None, target_tokens=3000)
+    assert new_msgs is not None
+    joined = json.dumps(new_msgs)
+    assert "RECENTSCREENSHOT" in joined
+    assert "MIDSCREENSHOT" in joined
+    assert "OLDSCREENSHOT" not in joined
+    assert "image attachment(s) omitted by compaction" in joined
+    assert new_msgs[-1]["content"] == "Continue."
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

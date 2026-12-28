@@ -103,6 +103,28 @@ def _units(messages: list[dict[str, Any]]) -> list[list[int]]:
     return units
 
 
+def _part_is_image(part: Any) -> bool:
+    if not isinstance(part, dict):
+        return False
+    kind = str(part.get("type") or "")
+    if kind in {"image", "image_url", "input_image"} or "inline_data" in part or "inlineData" in part:
+        return True
+    nested = part.get("content")
+    return isinstance(nested, list) and any(_part_is_image(sub) for sub in nested)
+
+
+def count_images(messages: list[dict[str, Any]]) -> int:
+    """Count image parts across messages (including tool-result nesting)."""
+    total = 0
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            total += sum(1 for part in content if _part_is_image(part))
+    return total
+
+
 def _excerpt(text: str, limit: int) -> str:
     flat = " ".join(str(text).split())
     return flat[:limit] + ("…" if len(flat) > limit else "")
@@ -161,6 +183,12 @@ def build_digest(
             lines.append(f"- …and {len(completed) - 20} more")
     if files:
         lines.append("Files touched: " + ", ".join(files))
+    dropped_images = count_images(dropped)
+    if dropped_images:
+        lines.append(
+            f"- [{dropped_images} image attachment(s) omitted by compaction; "
+            "the originals remain in the client session history]"
+        )
     if errors:
         lines.append("Errors seen:")
         lines += [f"- {e}" for e in errors]
@@ -216,6 +244,18 @@ def compact_messages(
         tail_units.append(unit)
         tail_tokens += unit_tokens
     tail_units.reverse()
+    # Pin the two most recent image-bearing units: screenshot/tool-result
+    # images the model may still need to analyze must not silently fall
+    # into the text-only digest. Older images are dropped but marked in
+    # the digest (see build_digest) instead of vanishing without trace.
+    forced: list[list[int]] = []
+    for unit in reversed(units):
+        if len(forced) >= 2:
+            break
+        if any(count_images([messages[i]]) for i in unit):
+            forced.append(unit)
+    if forced:
+        tail_units = [list(u) for u in sorted({tuple(u) for u in tail_units + forced})]
     tail_idx = [i for u in tail_units for i in u]
     dropped_idx = [i for i in range(len(messages)) if i not in head_idx and i not in set(tail_idx)]
     dropped = [messages[i] for i in dropped_idx]
