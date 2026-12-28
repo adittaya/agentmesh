@@ -631,6 +631,207 @@ function estimateTokens(payload) {
   return Math.max(0, Math.ceil(chars / 3.5) + messages.length * 4);
 }
 
+// ── Context lifecycle: deterministic extractive compaction ──────────────────
+// Mirrors app/ai/context_lifecycle.py. Compaction transforms a COPY of the
+// request history (client-visible history stays intact), never splits a
+// tool-call/tool-result pair, always keeps system + first user + latest
+// turn, and replaces the dropped middle with an extractive digest (no
+// extra model call, no invented progress).
+function msgTextOf(msg) {
+  const content = msg?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((p) => (typeof p?.text === "string" ? p.text : typeof p === "string" ? p : "")).join("");
+  }
+  return "";
+}
+
+function msgTokensOf(msg) {
+  return estimateTokens({ messages: [msg] });
+}
+
+function compactUnits(messages) {
+  const units = [];
+  let i = 0;
+  while (i < messages.length) {
+    const msg = messages[i];
+    if (msg && (msg.tool_calls || msg.role === "assistant")) {
+      const group = [i];
+      let j = i + 1;
+      while (j < messages.length && messages[j]?.role === "tool") {
+        group.push(j);
+        j += 1;
+      }
+      units.push(group);
+      i = j;
+    } else {
+      units.push([i]);
+      i += 1;
+    }
+  }
+  return units;
+}
+
+function excerptOf(text, limit) {
+  // Slice before normalizing: callers pass multi-KB tool outputs and the
+  // Worker CPU budget is tight — never process unbounded text.
+  const flat = String(text || "").slice(0, limit * 2).split(/\s+/).join(" ").trim();
+  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
+}
+
+function buildDigest(dropped, droppedTokens, charBudget) {
+  const lines = [
+    `[Context compacted by AgentMesh gateway: ${dropped.length} earlier messages (~${droppedTokens} tokens) condensed to fit provider limits. Your original session history is unchanged; this is a condensed continuation view. Current task state:]`,
+  ];
+  const completed = [];
+  const errors = [];
+  const userReqs = [];
+  const files = [];
+  const resultsByCall = new Map();
+  for (const msg of dropped) {
+    if (msg.role === "tool" && msg.tool_call_id) {
+      resultsByCall.set(String(msg.tool_call_id), excerptOf(msgTextOf(msg), 180));
+    }
+  }
+  const fileRe = /[\w.~/-]+\.(?:py|dart|js|ts|tsx|jsx|json|yaml|yml|md|txt|html|css|toml)\b/g;
+  for (const msg of dropped) {
+    for (const m of msgTextOf(msg).slice(0, 2000).matchAll(fileRe)) {
+      if (!files.includes(m[0]) && files.length < 15) files.push(m[0]);
+    }
+    if (msg.role === "user") {
+      const t = excerptOf(msgTextOf(msg), 200);
+      if (t && userReqs[userReqs.length - 1] !== t) userReqs.push(t);
+    }
+    for (const call of msg.tool_calls || []) {
+      const fn = call?.function && typeof call.function === "object" ? call.function : call;
+      const name = String(fn?.name || "tool");
+      const args = excerptOf(String(fn?.arguments || ""), 140);
+      const result = resultsByCall.get(String(call?.id || "")) || "";
+      completed.push(`- ${name}(${args})${result ? ` -> ${result}` : ""}`);
+    }
+    if (msg.role === "tool") {
+      for (const line of msgTextOf(msg).slice(0, 4000).split("\n")) {
+        if (/\b(error|failed|exception|traceback)\b/i.test(line)) {
+          const ex = excerptOf(line, 160);
+          if (ex && !errors.includes(ex) && errors.length < 5) errors.push(ex);
+        }
+      }
+    }
+  }
+  if (userReqs.length) {
+    lines.push("User requests (condensed):");
+    for (const r of userReqs.slice(0, 5)) lines.push(`- ${r}`);
+  }
+  if (completed.length) {
+    lines.push("Completed tool calls:");
+    lines.push(...completed.slice(0, 20));
+    if (completed.length > 20) lines.push(`- …and ${completed.length - 20} more`);
+  }
+  if (files.length) lines.push(`Files touched: ${files.join(", ")}`);
+  if (errors.length) {
+    lines.push("Errors seen:");
+    for (const e of errors) lines.push(`- ${e}`);
+  }
+  let digest = lines.join("\n");
+  if (digest.length > charBudget) digest = `${digest.slice(0, charBudget)}…`;
+  return digest;
+}
+
+function compactMessages(messages, tools, targetTokens) {
+  const msgs = (messages || []).filter((m) => m && typeof m === "object");
+  const estBefore = estimateTokens({ messages: msgs, tools });
+  if (estBefore <= targetTokens || !msgs.length) return null;
+  const headIdx = new Set();
+  msgs.forEach((m, i) => { if (m.role === "system") headIdx.add(i); });
+  const firstUser = msgs.findIndex((m) => m.role === "user");
+  if (firstUser >= 0) headIdx.add(firstUser);
+  const head = [...headIdx].sort((a, b) => a - b).map((i) => msgs[i]);
+  const headTokens = estimateTokens({ messages: head, tools });
+  const units = compactUnits(msgs).filter((u) => !u.every((i) => headIdx.has(i)));
+  if (!units.length) return null;
+  const tailBudget = Math.max(0, Math.floor(targetTokens * 0.8) - headTokens);
+  const tailUnits = [];
+  let tailTokens = 0;
+  for (let k = units.length - 1; k >= 0; k -= 1) {
+    const unitToks = units[k].reduce((s, i) => s + msgTokensOf(msgs[i]), 0);
+    if (tailUnits.length && tailTokens + unitToks > tailBudget) break;
+    tailUnits.push(units[k]);
+    tailTokens += unitToks;
+  }
+  tailUnits.reverse();
+  const tailIdx = tailUnits.flat();
+  const tailSet = new Set(tailIdx);
+  const dropped = msgs.filter((_, i) => !headIdx.has(i) && !tailSet.has(i));
+  if (!dropped.length) return null;
+  const droppedTokens = dropped.reduce((s, m) => s + msgTokensOf(m), 0);
+  const digestBudget = Math.min(4800, Math.max(700, Math.floor(targetTokens * 0.35 * 3.5)));
+  const digest = buildDigest(dropped, droppedTokens, digestBudget);
+  const digestMsg = { role: "user", content: digest };
+  let newMessages = [...head, digestMsg, ...tailIdx.map((i) => msgs[i])];
+  let estAfter = estimateTokens({ messages: newMessages, tools });
+  if (estAfter > targetTokens) {
+    for (const msg of newMessages) {
+      if (head.includes(msg)) continue;
+      if (typeof msg.content === "string" && msg.content.length > 1200) {
+        msg.content = `${msg.content.slice(0, 800)}\n…[truncated by gateway context lifecycle to fit provider limits]…\n${msg.content.slice(-400)}`;
+        estAfter = estimateTokens({ messages: newMessages, tools });
+        if (estAfter <= targetTokens) break;
+      }
+    }
+  }
+  if (estAfter >= estBefore) return null;
+  return { messages: newMessages, after: estAfter, before: estBefore, dropped: dropped.length, digest: digest.slice(0, 400) };
+}
+
+async function conversationKey(messages) {
+  const parts = [];
+  for (const m of messages || []) if (m?.role === "system") parts.push(msgTextOf(m));
+  const firstUser = (messages || []).find((m) => m?.role === "user");
+  if (firstUser) parts.push(msgTextOf(firstUser));
+  const hash = await sha256Hex(parts.join("\n"));
+  return hash.slice(0, 32);
+}
+
+async function persistCheckpoint(env, convKey, model, before, after, digest) {
+  if (!env?.SUPABASE_URL || !subrequestBudgetOk()) return;
+  const nowIso = new Date().toISOString();
+  try {
+    const existing = await sbSelect(env, "ai_context_checkpoints", {
+      select: "id",
+      filters: { conv_key: `eq.${convKey}`, model_id: `eq.${encodeURIComponent(model.id)}` },
+      limit: 1,
+    }).catch(() => []);
+    if (existing.length) {
+      track(sbPatchQuiet(env, "ai_context_checkpoints", existing[0].id, {
+        tokens_before: before, tokens_after: after, summary_digest: String(digest || "").slice(0, 4000), updated_at: nowIso,
+      }));
+    } else {
+      track(sbInsert(env, "ai_context_checkpoints", {
+        id: crypto.randomUUID(), conv_key: convKey, model_id: model.id,
+        provider_key: model.provider_key || "", tokens_before: before, tokens_after: after,
+        summary_digest: String(digest || "").slice(0, 4000), created_at: nowIso, updated_at: nowIso,
+      }).catch(() => {}));
+    }
+  } catch { /* checkpointing is advisory */ }
+}
+
+async function maybeCompactPayload(env, payload, model) {
+  const est = estimateTokens(payload);
+  const budgetVals = [modelTpmHint(model), positiveInt(model?.context_window)].filter((v) => v != null);
+  if (!budgetVals.length) return { payload, estTokens: est, compacted: false };
+  const budget = Math.min(...budgetVals);
+  if (est <= budget * 0.85) return { payload, estTokens: est, compacted: false };
+  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(budget * 0.5));
+  if (!res) return { payload, estTokens: est, compacted: false };
+  const newPayload = { ...payload, messages: res.messages };
+  try {
+    console.log(JSON.stringify({ event: "context_compaction", model: model.provider_model_id, before: est, after: res.after, dropped: res.dropped }));
+  } catch { /* noop */ }
+  const convKey = await conversationKey(payload.messages || []).catch(() => "");
+  if (convKey) track(persistCheckpoint(env, convKey, model, est, res.after, res.digest).catch(() => {}));
+  return { payload: newPayload, estTokens: res.after, compacted: true };
+}
+
 // In-isolate in-flight token reservations: admission adds estimated tokens
 // for the request duration so concurrent turns in the same isolate don't
 // all pile onto one key's minute budget. Entries expire after 5 minutes.
@@ -3367,7 +3568,11 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
   const streaming = !!body.stream;
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
-    const payload = streaming ? { messages: body.messages || [], prompt: "", options: {}, stream: true, tools: body.tools || [] } : buildOpenAIPayload(body);
+    let payload = streaming ? { messages: body.messages || [], prompt: "", options: {}, stream: true, tools: body.tools || [] } : buildOpenAIPayload(body);
+    {
+      const comp = await maybeCompactPayload(env, payload, ctx.candidates?.[0]);
+      if (comp.compacted) payload = comp.payload;
+    }
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
@@ -3424,6 +3629,10 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const rawUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "anthropic");
     const internal = anthropicPayload(body);
+    {
+      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
+      if (comp.compacted) internal.messages = comp.payload.messages;
+    }
 
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (rawUpstream) {
@@ -3495,6 +3704,10 @@ async function handleResponses(request, env, principal, profileRoute) {
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
     const internal = responsesToInternal(body);
+    {
+      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
+      if (comp.compacted) internal.messages = comp.payload.messages;
+    }
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
@@ -3522,6 +3735,10 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const nativeUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "gemini");
     const internal = geminiNativeToInternal(body);
+    {
+      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
+      if (comp.compacted) internal.messages = comp.payload.messages;
+    }
     internal.stream = streaming;
 
     const invoke = async (spec, apiKey, model, baseUrl) => {

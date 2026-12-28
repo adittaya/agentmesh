@@ -899,3 +899,32 @@ class AIThoughtSignature(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+
+
+class AIContextCheckpoint(Base):
+    """Latest gateway-side context compaction checkpoint per conversation.
+
+    Written when the lifecycle manager condenses an oversized request
+    history so restarts and diagnostics can observe what was compacted,
+    when, and how much it saved. One row per (conversation key, model),
+    updated in place on each subsequent compaction.
+    """
+
+    __tablename__ = "ai_context_checkpoints"
+    __table_args__ = (
+        UniqueConstraint("conv_key", "model_id", name="uq_context_checkpoint_conv_model"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    conv_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    model_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    tokens_before: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_after: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summary_digest: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )

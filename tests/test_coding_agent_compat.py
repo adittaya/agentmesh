@@ -570,6 +570,114 @@ def test_oversized_request_rejected_preflight_without_upstream_call(
     assert calls == []
 
 
+def _history_messages(pairs: int, result_chars: int) -> list[dict[str, Any]]:
+    msgs: list[dict[str, Any]] = [
+        {"role": "system", "content": "You are a coding agent."},
+        {"role": "user", "content": "Build the thing step by step."},
+    ]
+    for i in range(pairs):
+        cid = f"call_{i}"
+        msgs.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": cid,
+                "type": "function",
+                "function": {"name": "shell", "arguments": '{"command": "echo step"}'},
+            }],
+        })
+        msgs.append({
+            "role": "tool",
+            "tool_call_id": cid,
+            "content": (f"output {i} " + "x" * result_chars),
+        })
+    msgs.append({"role": "user", "content": "Continue."})
+    return msgs
+
+
+def test_compact_messages_preserves_head_tail_and_pairs() -> None:
+    from app.ai.context_lifecycle import compact_messages
+
+    msgs = _history_messages(pairs=20, result_chars=3000)
+    new_msgs, after, stats = compact_messages(msgs, None, target_tokens=3000)
+    assert new_msgs is not None
+    assert after < stats["before"]
+    assert stats["dropped"] > 0
+    # Protected head preserved verbatim.
+    assert new_msgs[0]["role"] == "system"
+    assert new_msgs[1]["role"] == "user"
+    assert "Build the thing" in new_msgs[1]["content"]
+    # Digest present and mentions a completed tool call.
+    digest = next(m for m in new_msgs if "compacted by AgentMesh" in str(m.get("content", "")))
+    assert "shell" in digest["content"]
+    # Pair integrity: every assistant tool_call in output is followed by
+    # its tool result before any other assistant message.
+    for i, msg in enumerate(new_msgs):
+        for call in msg.get("tool_calls") or []:
+            nxt = new_msgs[i + 1] if i + 1 < len(new_msgs) else {}
+            assert nxt.get("role") == "tool"
+            assert nxt.get("tool_call_id") == call["id"]
+    # Final user turn retained.
+    assert new_msgs[-1]["content"] == "Continue."
+
+
+def test_short_conversation_not_compacted() -> None:
+    from app.ai.context_lifecycle import compact_messages
+
+    msgs = _history_messages(pairs=1, result_chars=100)
+    new_msgs, est, _stats = compact_messages(msgs, None, target_tokens=5000)
+    assert new_msgs is None
+    assert est <= 5000
+
+
+def test_gateway_compacts_oversized_history_instead_of_rejecting(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """History over the TPM budget but compactable: gateway compacts and
+    dispatches (200) instead of the pre-flight 413."""
+    from sqlalchemy import select as _select
+
+    from app.ai.models import AIModel as _AIModel
+
+    _setup_gemini(client)
+
+    async def _set_tpm() -> None:
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    _select(_AIModel).where(_AIModel.provider_model_id == "gw-compat")
+                )
+            ).scalars().first()
+            assert row is not None
+            row.tpm_limit = 3000
+            await db.commit()
+
+    client.portal.call(_set_tpm)
+    calls = _mock_provider(monkeypatch, lambda req: _gemini_json([{"text": "done"}]))
+
+    history = _history_messages(pairs=10, result_chars=1500)
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": history,
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "shell",
+                "description": "Run shell",
+                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+            },
+        }],
+    })
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+    sent = json.loads(calls[0].content)
+    sent_contents = sent["contents"]
+    sent_text = json.dumps(sent_contents)
+    assert "compacted by AgentMesh" in sent_text
+    # Dropped middle pairs are gone; final turn retained.
+    assert len(sent_contents) < len(history)
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

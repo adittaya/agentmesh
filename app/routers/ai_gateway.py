@@ -41,7 +41,7 @@ from fastapi import Path as FastPath
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import anthropic_compat, catalog, limits, quota
+from app.ai import anthropic_compat, catalog, context_lifecycle, limits, quota
 from app.ai.adapters import (
     ChatStream,
     ProviderCallError,
@@ -247,11 +247,35 @@ async def _route_and_call(
         if spec is None:
             continue
         base_url = profile_base_url or (await catalog.effective_urls(db, model.provider_key))[0]
-        # Pre-flight oversize check: a single request larger than every
-        # key's per-minute TPM budget (with margin) can never succeed —
-        # fail fast instead of burning attempts across the pool.
+        # Context lifecycle: if the request cannot fit the tightest budget
+        # (per-project TPM or model context window), compact history
+        # extractively first; only reject pre-flight if even the compacted
+        # representation exceeds the TPM budget with margin.
+        eff_payload = payload
+        model_est = est_tokens
         tpm_hint = await limits.model_tpm_hint(db, model.id)
-        if tpm_hint is not None and est_tokens > tpm_hint * 1.25:
+        budget_vals = [v for v in (tpm_hint, model.context_window) if v]
+        budget = min(budget_vals) if budget_vals else None
+        if budget is not None and est_tokens > budget * 0.85:
+            compacted, after, stats = context_lifecycle.compact_messages(
+                payload.get("messages") or [], payload.get("tools"), int(budget * 0.5)
+            )
+            if compacted is not None and after < est_tokens:
+                eff_payload = {**payload, "messages": compacted}
+                model_est = after
+                logger.info(
+                    "context compacted model=%s before=%s after=%s dropped=%s",
+                    model.provider_model_id, stats["before"], after, stats["dropped"],
+                )
+                await context_lifecycle.persist_checkpoint(
+                    db,
+                    conv_key=context_lifecycle.conversation_key(payload.get("messages") or []),
+                    model=model,
+                    tokens_before=stats["before"],
+                    tokens_after=after,
+                    digest=str(stats.get("digest") or ""),
+                )
+        if tpm_hint is not None and model_est > tpm_hint * 1.25:
             continue
         saw_non_oversized = True
         tried: set[str] = set()
@@ -290,7 +314,7 @@ async def _route_and_call(
                     break  # no more eligible keys for this provider
             tried.add(credential.id)
             reserved, reason = await limits.reserve_quota(
-                db, credential.id, model.id, estimated_tokens=est_tokens
+                db, credential.id, model.id, estimated_tokens=model_est
             )
             if not reserved:
                 quota_blocked = True
@@ -315,7 +339,7 @@ async def _route_and_call(
                         decrypt_secret(credential.secret_encrypted),
                         model.provider_model_id,
                         "chat",
-                        payload,
+                        eff_payload,
                         **kwargs,
                     )
                     break
@@ -381,7 +405,7 @@ async def _route_and_call(
                         break  # immediately try another key / candidate
                     await limits.reconcile_quota(
                         db, credential.id, model.id,
-                        reserved_tokens=est_tokens, actual_tokens=None,
+                        reserved_tokens=model_est, actual_tokens=None,
                         release_concurrency=True, succeeded=False,
                         rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
                     )
@@ -389,7 +413,7 @@ async def _route_and_call(
             if next_model:
                 await limits.reconcile_quota(
                     db, credential.id, model.id,
-                    reserved_tokens=est_tokens, actual_tokens=None,
+                    reserved_tokens=model_est, actual_tokens=None,
                     release_concurrency=True, succeeded=False,
                     rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
                 )
@@ -397,7 +421,7 @@ async def _route_and_call(
             if response is None:
                 await limits.reconcile_quota(
                     db, credential.id, model.id,
-                    reserved_tokens=est_tokens, actual_tokens=None,
+                    reserved_tokens=model_est, actual_tokens=None,
                     release_concurrency=True, succeeded=False,
                     rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
                 )
@@ -405,7 +429,7 @@ async def _route_and_call(
             await mark_success(db, credential)
             await limits.reconcile_quota(
                 db, credential.id, model.id,
-                reserved_tokens=est_tokens,
+                reserved_tokens=model_est,
                 actual_tokens=limits.usage_total_tokens(getattr(response, "usage", None)),
                 release_concurrency=True,
                 response_headers=getattr(response, "response_headers", None),
