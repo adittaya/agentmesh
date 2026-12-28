@@ -1502,8 +1502,26 @@ function anthropicThinkingLevel(options) {
   return null;
 }
 
+function parseCapabilities(value) {
+  // capabilities_json is normally a JSON array string, but tolerate every
+  // shape it has been stored in (already-parsed arrays, {cap: state}
+  // objects, plain comma lists) so capability-driven defaults never
+  // silently miss because of serialization drift.
+  if (Array.isArray(value)) return value.map(String);
+  if (value && typeof value === "object") return Object.keys(value);
+  if (typeof value === "string" && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed.map(String);
+      if (parsed && typeof parsed === "object") return Object.keys(parsed);
+    } catch { /* fall through to comma list */ }
+    return value.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
 function supportsGeminiThinking(capabilities) {
-  const keys = new Set(Array.isArray(capabilities) ? capabilities : []);
+  const keys = new Set(parseCapabilities(capabilities));
   return keys.has("text.reasoning") || keys.has("language.adaptive_thinking");
 }
 
@@ -2325,9 +2343,7 @@ async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
   const modelPath = cleanModelId(modelRow.provider_model_id);
   // Capability-driven thinking defaults: keyed off the serving model's
   // advertised capabilities, never the model name.
-  payload._geminiCapabilities = modelRow.capabilities_json
-    ? (() => { try { return JSON.parse(modelRow.capabilities_json); } catch { return []; } })()
-    : [];
+  payload._geminiCapabilities = parseCapabilities(modelRow.capabilities_json);
   const resp = await fetchUpstream(spec, apiKey, `${baseUrl}/models/${modelPath}:generateContent`, geminiChatBody(payload, modelRow.provider_model_id));
   const data = await parseJsonResponse(resp);
   const candidate = Array.isArray(data.candidates) && data.candidates[0] ? data.candidates[0] : {};
@@ -2414,9 +2430,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
   } else if (spec.adapter === "gemini") {
     url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
     await primeSignatureVault(payload).catch(() => {});
-    payload._geminiCapabilities = modelRow.capabilities_json
-      ? (() => { try { return JSON.parse(modelRow.capabilities_json); } catch { return []; } })()
-      : [];
+    payload._geminiCapabilities = parseCapabilities(modelRow.capabilities_json);
     body = geminiChatBody(payload, modelRow.provider_model_id);
   } else if (spec.adapter === "anthropic") {
     url = `${baseUrl}/messages`;
@@ -3585,7 +3599,12 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
   const streaming = !!body.stream;
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
-    let payload = streaming ? { messages: body.messages || [], prompt: "", options: {}, stream: true, tools: body.tools || [] } : buildOpenAIPayload(body);
+    // Streaming must preserve request options exactly like non-streaming
+    // (reasoning_effort / thinkingConfig / extra_body / temperature …):
+    // dropping them silently disabled Gemini thought summaries and effort
+    // control for every streaming OpenCode/Codex session.
+    let payload = buildOpenAIPayload(body);
+    payload.stream = streaming;
     {
       const comp = await maybeCompactPayload(env, payload, ctx.candidates?.[0]);
       if (comp.compacted) payload = comp.payload;

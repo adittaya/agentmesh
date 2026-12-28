@@ -707,6 +707,51 @@ def test_gemini_safety_threshold_defaults_block_only_high_explicit_wins(
     assert sent2["safetySettings"] == explicit
 
 
+def test_chat_streaming_preserves_explicit_thinking_config(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Streaming chat must forward client thinking settings upstream:
+    options dropped on the streaming path silently disable Gemini thought
+    summaries (OpenCode then shows no thinking until the answer burst)."""
+    _setup_gemini(client)
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            content=(
+                b'data: {"candidates": [{"content": {"parts": [{"text": "Planning.", "thought": true}]}}]}\n\n'
+                b'data: {"candidates": [{"content": {"parts": [{"text": "Done."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3}}\n\n'
+            ),
+            headers={"content-type": "text/event-stream"},
+        ),
+    )
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": True,
+        "extra_body": {"thinkingConfig": {"thinkingLevel": "LOW", "includeThoughts": True}},
+    })
+    assert resp.status_code == 200, resp.text
+    assert "reasoning_content" in resp.text
+    assert "Planning." in resp.text
+    sent = json.loads(calls[-1].content)
+    thinking = sent["generationConfig"]["thinkingConfig"]
+    assert thinking["thinkingLevel"] == "LOW"
+    assert thinking["includeThoughts"] is True
+
+
+def test_supports_thinking_tolerates_stored_capability_shapes() -> None:
+    """Reasoning detection must not depend on one serialization shape."""
+    from app.ai.adapters import _supports_thinking
+
+    assert _supports_thinking(["text.reasoning"])
+    assert _supports_thinking({"text.reasoning": "supported"})
+    assert _supports_thinking('["language.adaptive_thinking"]')
+    assert _supports_thinking("text.reasoning, text.chat")
+    assert not _supports_thinking(["text.chat", "text.generation"])
+    assert not _supports_thinking(None)
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

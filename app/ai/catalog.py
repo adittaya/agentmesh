@@ -703,7 +703,35 @@ async def upsert_discovered_models(
         overrides = loads(row.capability_overrides_json, {}) if row is not None else {}
         if row is not None:
             if incremental and row.metadata_json == raw_dump:
-                unchanged += 1
+                # Raw payload unchanged, but curated documented caps may
+                # have been added since the row was last scanned (e.g.
+                # text.reasoning for Gemini 4): merge any missing
+                # documented-supported capabilities instead of skipping,
+                # otherwise stale rows permanently miss thinking defaults.
+                from app.ai.provider_docs import documented_spec as _doc_spec
+
+                _spec = _doc_spec(key, model_id)
+                _states = loads(row.capability_states_json, {})
+                _changed = False
+                for _cap, _entry in ((_spec or {}).get("capability_states") or {}).items():
+                    if (
+                        isinstance(_entry, dict)
+                        and _entry.get("state") == "supported"
+                        and str(_cap) not in _states
+                    ):
+                        _states[str(_cap)] = {
+                            "state": "supported",
+                            "notes": str(_entry.get("notes") or ""),
+                            "source_url": str(_entry.get("source_url") or ""),
+                        }
+                        _changed = True
+                if _changed:
+                    apply_overrides(_states, overrides)
+                    row.capability_states_json = dumps(_states)
+                    row.capabilities_json = dumps(effective_capabilities(_states))
+                    updated += 1
+                else:
+                    unchanged += 1
                 continue
             updated += 1
         else:

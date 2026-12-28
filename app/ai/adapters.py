@@ -706,7 +706,18 @@ def _supports_thinking(capabilities: Any) -> bool:
     a model list.
     """
 
-    keys = set(capabilities or ())
+    # Tolerate every stored shape (list, {cap: state} mapping, JSON string)
+    # so serialization drift can never silently disable thinking defaults.
+    if isinstance(capabilities, dict):
+        keys = set(capabilities)
+    elif isinstance(capabilities, str):
+        try:
+            parsed = json.loads(capabilities)
+            keys = set(parsed) if isinstance(parsed, (list, dict)) else set()
+        except Exception:
+            keys = {part.strip() for part in capabilities.split(",") if part.strip()}
+    else:
+        keys = set(capabilities or ())
     return "text.reasoning" in keys or "language.adaptive_thinking" in keys
 
 
