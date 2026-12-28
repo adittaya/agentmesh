@@ -258,6 +258,16 @@ def compact_messages(
     dropped_idx = [i for i in range(len(messages)) if i not in head_idx and i not in set(tail_idx)]
     dropped = [messages[i] for i in dropped_idx]
     if not dropped:
+        # All messages are in the head (system + first user). Truncate head
+        # message content as last resort to try to fit the target.
+        for msg in sorted(head, key=lambda m: -len(str(m.get("content") or ""))):
+            content = msg.get("content")
+            if isinstance(content, str) and len(content) > 1200:
+                msg["content"] = content[:800] + "\n…[truncated by gateway context lifecycle to fit provider limits]…\n" + content[-400:]
+                est_after = limits.estimate_tokens({"messages": messages, "tools": tools})
+                if est_after <= target_tokens:
+                    stats = {"before": est_before, "after": est_after, "dropped": 0, "digest": ""}
+                    return messages, est_after, stats
         return None, est_before, stats
 
     dropped_tokens = sum(_msg_tokens(m) for m in dropped)

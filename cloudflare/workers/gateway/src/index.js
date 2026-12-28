@@ -816,7 +816,18 @@ function compactMessages(messages, tools, targetTokens) {
   const tailIdx = tailUnits.flat();
   const tailSet = new Set(tailIdx);
   const dropped = msgs.filter((_, i) => !headIdx.has(i) && !tailSet.has(i));
-  if (!dropped.length) return null;
+  if (!dropped.length) {
+    // All messages are in the head (system + first user). Truncate head
+    // message content as last resort to try to fit the target.
+    for (const msg of [...head].sort((a, b) => -((a?.content || "").length - (b?.content || "").length))) {
+      if (typeof msg.content === "string" && msg.content.length > 1200) {
+        msg.content = `${msg.content.slice(0, 800)}\n…[truncated by gateway context lifecycle to fit provider limits]…\n${msg.content.slice(-400)}`;
+        const _estAfter = estimateTokens({ messages: msgs, tools });
+        if (_estAfter <= targetTokens) return { messages: msgs, after: _estAfter, before: estBefore, dropped: 0, digest: "" };
+      }
+    }
+    return null;
+  }
   const droppedTokens = dropped.reduce((s, m) => s + msgTokensOf(m), 0);
   const digestBudget = Math.min(4800, Math.max(700, Math.floor(targetTokens * 0.35 * 3.5)));
   const digest = buildDigest(dropped, droppedTokens, digestBudget);
@@ -889,7 +900,7 @@ async function maybeCompactPayload(env, payload, model) {
   if (!budgetVals.length) return { payload, estTokens: est, compacted: false };
   const budget = Math.min(...budgetVals);
   if (est <= budget) return { payload, estTokens: est, compacted: false };
-  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(est * 0.8));
+  const res = compactMessages(payload.messages || [], payload.tools, budget);
   if (!res) return { payload, estTokens: est, compacted: false };
   const newPayload = { ...payload, messages: res.messages };
   try {

@@ -406,7 +406,7 @@ async def _route_and_call(
 
         if _budget is not None and est_tokens > _budget:
             compacted, after, stats = context_lifecycle.compact_messages(
-                payload.get("messages") or [], payload.get("tools"), int(est_tokens * 0.8)
+                payload.get("messages") or [], payload.get("tools"), _budget
             )
             if compacted is not None and after < est_tokens:
                 logger.info(
@@ -772,11 +772,11 @@ async def _route_and_call(
             return response, model
 
     # All candidates exhausted without a successful response.
-    if candidates and not _compacted:
-        # Request fits within fresh-project TPM ceiling but no project
-        # currently has headroom. Wait for rolling-window recovery
-        # instead of compacting — waiting preserves history;
-        # compaction loses it. Retry once after waiting.
+    # If compaction already ran, est_tokens is the compacted value which
+    # should fit the fresh-project ceiling; if keys still lack headroom,
+    # wait for rolling-window recovery and retry. Waiting preserves history;
+    # compaction loses it.
+    if candidates:
         _tpm_hint = await limits.model_tpm_hint(db, candidates[0].provider_model_id)
         _ctx_headroom = None
         if candidates[0].context_window:
