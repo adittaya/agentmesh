@@ -3549,14 +3549,13 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
 
   let retried = false;
-  let compactedOnce = false;
   retryLoop:
   for (;;) {
     // Pre-flight budget check: if the estimated input exceeds the tightest
     // hard budget (fresh-project TPM ceiling, or context window minus max
     // output headroom), no key rotation can make it fit without shrinking
-    // history. Try compaction first; if it refuses, the request is truly
-    // oversized and we reject with 413.
+    // history. mark as oversized; compaction is handled in the caller
+    // (handleOpenAIChat) where the full payload is available.
     if (estTokens > 0 && candidates.length > 0) {
       const firstModel = candidates[0];
       const hint = modelTpmHint(firstModel);
@@ -3566,19 +3565,6 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       const budgetVals = [hint, ctxHeadroom].filter((v) => v != null);
       const budget = budgetVals.length ? Math.min(...budgetVals) : null;
       if (budget != null && estTokens > budget) {
-        if (!compactedOnce) {
-          compactedOnce = true;
-          const comp = await maybeCompactPayload(env, payload, firstModel);
-          if (comp.compacted) {
-            payload = comp.payload;
-            estTokens = comp.estTokens;
-            continue retryLoop;
-          }
-          // Compaction refused — minimal form won't fit either. Truly oversized.
-          sawNonOversized = false;
-          break retryLoop;
-        }
-        // Already tried compaction once and it didn't help (or wasn't applicable).
         sawNonOversized = false;
         break retryLoop;
       }
