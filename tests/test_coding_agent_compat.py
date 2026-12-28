@@ -1071,6 +1071,57 @@ def test_max_tokens_normalized_per_provider(
     assert "max_completion_tokens" not in sent_deepseek
 
 
+def test_gateway_skips_compaction_when_request_fits_tpm_budget(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Safety-net semantics: a request that fits a fresh project's TPM
+    budget (even above the old 85% trigger) passes through untouched —
+    no digest, no dropped history, native client compaction preferred."""
+    from sqlalchemy import select as _select
+
+    from app.ai import limits as _limits
+    from app.ai.models import AIModel as _AIModel
+
+    _setup_gemini(client)
+    history = _history_messages(pairs=10, result_chars=1500)
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "shell",
+            "description": "Run shell",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        },
+    }]
+    est = _limits.estimate_tokens({"messages": history, "tools": tools})
+    tpm = int(est * 1.1)  # est is ~91% of TPM: old trigger compacted, new must not
+    assert est > tpm * 0.85
+
+    async def _set_tpm() -> None:
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    _select(_AIModel).where(_AIModel.provider_model_id == "gw-compat")
+                )
+            ).scalars().first()
+            assert row is not None
+            row.tpm_limit = tpm
+            await db.commit()
+
+    client.portal.call(_set_tpm)
+    calls = _mock_provider(monkeypatch, lambda req: _gemini_json([{"text": "done"}]))
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": history,
+        "tools": tools,
+    })
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 1
+    sent_text = json.dumps(json.loads(calls[0].content)["contents"])
+    assert "compacted by AgentMesh" not in sent_text
+    # Full history reached the provider (modulo Gemini role pairing).
+    assert "output 9" in sent_text
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

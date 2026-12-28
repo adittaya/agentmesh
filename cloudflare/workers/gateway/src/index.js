@@ -851,10 +851,16 @@ async function persistCheckpoint(env, convKey, model, before, after, digest) {
   const nowIso = new Date().toISOString();
   try {
     const existing = await sbSelect(env, "ai_context_checkpoints", {
-      select: "id",
+      select: "id,tokens_before,tokens_after,summary_digest",
       filters: { conv_key: `eq.${convKey}`, model_id: `eq.${encodeURIComponent(model.id)}` },
       limit: 1,
     }).catch(() => []);
+    if (existing.length
+      && existing[0].tokens_before === before
+      && existing[0].tokens_after === after
+      && existing[0].summary_digest === String(digest || "").slice(0, 4000)) {
+      return; // identical history (e.g. client retry): checkpoint already current
+    }
     if (existing.length) {
       track(sbPatchQuiet(env, "ai_context_checkpoints", existing[0].id, {
         tokens_before: before, tokens_after: after, summary_digest: String(digest || "").slice(0, 4000), updated_at: nowIso,
@@ -871,11 +877,19 @@ async function persistCheckpoint(env, convKey, model, before, after, digest) {
 
 async function maybeCompactPayload(env, payload, model) {
   const est = estimateTokens(payload);
-  const budgetVals = [modelTpmHint(model), positiveInt(model?.context_window)].filter((v) => v != null);
+  // Safety-net compaction only: skip entirely when the request fits the
+  // tightest hard budget (fresh-project TPM, or context window minus max
+  // output headroom). Native client compaction is preferred; measured
+  // compaction CPU is ~100ms at 850K history, so admission — not CPU —
+  // is the reason to compact. Target 80% of budget.
+  const ctxRaw = positiveInt(model?.context_window);
+  const maxOut = positiveInt(model?.max_output_tokens) || 0;
+  const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
+  const budgetVals = [modelTpmHint(model), ctxHeadroom].filter((v) => v != null);
   if (!budgetVals.length) return { payload, estTokens: est, compacted: false };
   const budget = Math.min(...budgetVals);
-  if (est <= budget * 0.85) return { payload, estTokens: est, compacted: false };
-  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(budget * 0.5));
+  if (est <= budget) return { payload, estTokens: est, compacted: false };
+  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(budget * 0.8));
   if (!res) return { payload, estTokens: est, compacted: false };
   const newPayload = { ...payload, messages: res.messages };
   try {

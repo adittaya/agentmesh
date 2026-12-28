@@ -327,6 +327,14 @@ async def persist_checkpoint(
                 summary_digest=str(digest or "")[:4000],
             ))
         else:
+            # Identical history (e.g. client retry) re-compacts to the same
+            # checkpoint: skip the redundant write entirely.
+            if (
+                existing.tokens_before == int(tokens_before)
+                and existing.tokens_after == int(tokens_after)
+                and existing.summary_digest == str(digest or "")[:4000]
+            ):
+                return
             existing.tokens_before = int(tokens_before)
             existing.tokens_after = int(tokens_after)
             existing.summary_digest = str(digest or "")[:4000]

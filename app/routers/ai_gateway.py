@@ -283,18 +283,31 @@ async def _route_and_call(
         if spec is None:
             continue
         base_url = profile_base_url or (await catalog.effective_urls(db, model.provider_key))[0]
-        # Context lifecycle: if the request cannot fit the tightest budget
-        # (per-project TPM or model context window), compact history
-        # extractively first; only reject pre-flight if even the compacted
-        # representation exceeds the TPM budget with margin.
+        # Context lifecycle (safety net only): compact extractively only
+        # when the request cannot fit the tightest hard budget — a fresh
+        # project's per-minute TPM, or the context window minus the
+        # model's max output headroom. Requests that fit either budget
+        # pass through untouched (native client compaction preferred;
+        # measured gateway compaction CPU is ~100ms at 850K history, so
+        # admission, not CPU, is the reason to compact). Target 80% of
+        # the budget leaves margin for estimation error + rotation.
+        # TPM admission/oversize rejection downstream is unchanged.
         eff_payload = payload
         model_est = est_tokens
         tpm_hint = await limits.model_tpm_hint(db, model.id)
-        budget_vals = [v for v in (tpm_hint, model.context_window) if v]
+        ctx_headroom = None
+        if model.context_window:
+            _max_out = model.max_output_tokens or 0
+            ctx_headroom = (
+                model.context_window - _max_out
+                if model.context_window > _max_out
+                else model.context_window
+            )
+        budget_vals = [v for v in (tpm_hint, ctx_headroom) if v]
         budget = min(budget_vals) if budget_vals else None
-        if budget is not None and est_tokens > budget * 0.85:
+        if budget is not None and est_tokens > budget:
             compacted, after, stats = context_lifecycle.compact_messages(
-                payload.get("messages") or [], payload.get("tools"), int(budget * 0.5)
+                payload.get("messages") or [], payload.get("tools"), int(budget * 0.8)
             )
             if compacted is not None and after < est_tokens:
                 eff_payload = {**payload, "messages": compacted}
