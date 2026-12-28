@@ -2607,17 +2607,24 @@ function openAIChunkFrame(model, chunkId, created, delta, finishReason = null, u
   return `data: ${JSON.stringify(chunk)}\n\n`;
 }
 
-async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
+async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}) {
   const chunkId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
   const created = Math.floor(Date.now() / 1000);
   let streamHandle = streamHandleOrFn;
   let gapStatusEmitted = false;
+  let contextNoteEmitted = false;
+  let reasoningPartOpen = false;
+  let toolStatusEmitted = false;
   const idleReasoningFrame = () => {
+    reasoningPartOpen = true;
     if (!gapStatusEmitted) {
       gapStatusEmitted = true;
-      return openAIChunkFrame(requestedModel, chunkId, created, {
-        reasoning_content: "\nAgentMesh status: request accepted — waiting for provider output…\n",
-      });
+      let text = "\nGot your request — waiting for the next response…\n";
+      if (options.contextPrepared && !contextNoteEmitted) {
+        contextNoteEmitted = true;
+        text += "Your long history was shortened so this request fits the provider's limits.\n";
+      }
+      return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: text });
     }
     return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
   };
@@ -2629,9 +2636,13 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
     // Live-waiting status for silent upstreams: the role chunk above is
     // the immediate "accepted" signal (OpenCode shows its spinner/timer
     // from it). If no real output arrives within 5s, open the client's
-    // live reasoning part with ONE labelled gateway-status line, then
+    // live reasoning part with ONE short human-readable status line
+    // ("Got your request — waiting for the next response…", plus a
+    // context-preparation note only when compaction really ran), then
     // whitespace keepalives (" ") that reset event-based watchdogs
     // (OpenCode/Codex) without claiming anything about the model.
+    // Tool-call receipt is narrated the same way when a part is open;
+    // the client's native tool UI still owns execution state/duration.
     // AI-SDK/OpenCode parsers require non-empty reasoning text to open
     // a part (verified upstream). Status text is gateway narration,
     // never fabricated thought content/signatures; history replay
@@ -2652,7 +2663,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
       streamHandle = opened;
       if (gapStatusEmitted) {
         yield openAIChunkFrame(requestedModel, chunkId, created, {
-          reasoning_content: "AgentMesh status: provider stream open — processing…\n",
+          reasoning_content: "Connected — generation in progress…\n",
         });
       }
     } catch (err) {
@@ -2691,7 +2702,23 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
       pendingChunk = chunkIter.next();
       const chunk = raced.value;
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
-      yield openAIChunkFrame(requestedModel, chunkId, created, choice.delta || {}, choice.finish_reason ?? null, chunk.usage || null);
+      const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+      if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
+      const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(Boolean) : [];
+      // Tool-call receipt, narrated only when a live reasoning part is
+      // already open (long turn): fast turns keep the client's native
+      // tool UI uncluttered, and later parallel calls are shown there.
+      if (toolCalls.length && reasoningPartOpen && !toolStatusEmitted) {
+        toolStatusEmitted = true;
+        const names = [...new Set(toolCalls.map((c) => c?.function?.name || c?.name).filter(Boolean))];
+        if (names.length) {
+          yield openAIChunkFrame(requestedModel, chunkId, created, {
+            reasoning_content: `\nTool call${names.length > 1 ? "s" : ""} received (${names.join(", ")}) — executing now.\n`,
+          });
+        }
+      }
+      if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
+      yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
     }
   } catch (err) {
     // Mid-stream upstream failure: explicit error frame instead of silently
@@ -3627,9 +3654,13 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
     // control for every streaming OpenCode/Codex session.
     let payload = buildOpenAIPayload(body);
     payload.stream = streaming;
+    let contextPrepared = false;
     {
       const comp = await maybeCompactPayload(env, payload, ctx.candidates?.[0]);
-      if (comp.compacted) payload = comp.payload;
+      if (comp.compacted) {
+        payload = comp.payload;
+        contextPrepared = true;
+      }
     }
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
@@ -3647,6 +3678,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         return generatorToResponse(streamToOpenAISSE(
           async () => (await executeWithRotation(env, execOpts)).result,
           ctx.responseModel,
+          { contextPrepared },
         ));
       }
       const { result } = await executeWithRotation(env, execOpts);
@@ -3656,7 +3688,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
           headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
         });
       }
-      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel));
+      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel, { contextPrepared }));
     }
     const { result, model: served } = await executeWithRotation(env, execOpts);
     return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
