@@ -594,7 +594,7 @@ async function quotaRowsForModel(env, modelId) {
   let rows;
   try {
     rows = await sbSelect(env, "ai_credential_model_quotas", {
-      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start,quota_mode,header_limits_json",
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start,quota_mode,header_limits_json,concurrency_limit,active_concurrency",
       filters,
       limit: 500,
     });
@@ -928,6 +928,34 @@ function inFlightFor(credId, modelId) {
   return cur.tokens;
 }
 
+// In-isolate in-flight REQUEST counts for concurrency_limit enforcement
+// (parity with Python's DB active_concurrency, configured rows only).
+// Effective active = max(DB snapshot, this isolate's count) — the DB
+// snapshot already includes this isolate's patched increments once they
+// land, so max() avoids double-counting while still seeing other
+// instances' increments. Patches are best-effort like other counters.
+const inFlightRequests = new Map();
+function addInFlightRequest(credId, modelId) {
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightRequests.get(k);
+  inFlightRequests.set(k, { count: (cur?.count || 0) + 1, expiresAt: Date.now() + 300000 });
+}
+function releaseInFlightRequest(credId, modelId) {
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightRequests.get(k);
+  if (!cur) return;
+  const left = cur.count - 1;
+  if (left <= 0) inFlightRequests.delete(k);
+  else inFlightRequests.set(k, { count: left, expiresAt: cur.expiresAt });
+}
+function inFlightRequestsFor(credId, modelId) {
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightRequests.get(k);
+  if (!cur) return 0;
+  if (cur.expiresAt < Date.now()) { inFlightRequests.delete(k); return 0; }
+  return cur.count;
+}
+
 function positiveInt(v) {
   const n = parseInt(String(v ?? ""), 10);
   return Number.isFinite(n) && n > 0 ? n : null;
@@ -969,7 +997,14 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
       if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) return false;
       const effTpm = positiveInt(row.tpm_limit);
       if (effTpm != null && u.tpmUsage + u.tpmReserved + est > effTpm) return false;
+      const concLimit = positiveInt(row.concurrency_limit);
+      const effectiveActive = Math.max(row.active_concurrency || 0, inFlightRequestsFor(credential.id, model.id));
+      if (concLimit != null && effectiveActive >= concLimit) return false;
       const patch = { updated_at: nowIso };
+      if (concLimit != null || row.active_concurrency != null) {
+        row.active_concurrency = (row.active_concurrency || 0) + 1;
+        patch.active_concurrency = row.active_concurrency;
+      }
       if (row.rpm_limit != null) {
         row.rpm_usage = u.rpmReset ? 1 : u.rpmUsage + 1;
         if (u.rpmReset) row.rpm_window_start = nowIso;
@@ -997,6 +1032,7 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
       row.updated_at = nowIso;
       if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
       addInFlight(credential.id, model.id, est);
+      if (patch.active_concurrency != null) addInFlightRequest(credential.id, model.id);
       return true;
     }
 
@@ -1098,9 +1134,23 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
 // synchronously; persistence is tracked fire-and-forget (budget-gated).
 function settleReservation(env, credential, model, quotaMap, est, actualTokens, headersObj = null) {
   releaseInFlight(credential.id, model.id, est);
-  if (!quotaMap || !(est > 0)) return;
+  releaseInFlightRequest(credential.id, model.id);
+  if (!quotaMap) return;
   const row = quotaMap.get(credential.id);
   if (!row) return;
+  // Concurrency decrement (parity with Python reconcile): persisted even
+  // for zero-token requests, whose reserve still incremented the counter.
+  let concPatch = null;
+  if (row.active_concurrency != null) {
+    row.active_concurrency = Math.max(0, row.active_concurrency - 1);
+    concPatch = { active_concurrency: row.active_concurrency, updated_at: new Date().toISOString() };
+  }
+  if (!(est > 0)) {
+    if (concPatch && row.id && subrequestBudgetOk()) {
+      track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, concPatch));
+    }
+    return;
+  }
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const u = windowUsage(row, now);
@@ -1123,6 +1173,7 @@ function settleReservation(env, credential, model, quotaMap, est, actualTokens, 
     tpm_window_start: row.tpm_window_start,
     updated_at: nowIso,
   };
+  if (concPatch) patch.active_concurrency = concPatch.active_concurrency;
   if (Object.keys(parsedHeaders).length) {
     row.header_limits_json = JSON.stringify(parsedHeaders);
     patch.header_limits_json = row.header_limits_json;
