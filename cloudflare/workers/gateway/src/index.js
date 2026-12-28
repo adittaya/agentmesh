@@ -881,7 +881,7 @@ async function maybeCompactPayload(env, payload, model) {
   // tightest hard budget (fresh-project TPM, or context window minus max
   // output headroom). Native client compaction is preferred; measured
   // compaction CPU is ~100ms at 850K history, so admission — not CPU —
-  // is the reason to compact. Target 80% of budget.
+  // is the reason to compact. Target 80% of current estimate.
   const ctxRaw = positiveInt(model?.context_window);
   const maxOut = positiveInt(model?.max_output_tokens) || 0;
   const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
@@ -889,7 +889,7 @@ async function maybeCompactPayload(env, payload, model) {
   if (!budgetVals.length) return { payload, estTokens: est, compacted: false };
   const budget = Math.min(...budgetVals);
   if (est <= budget) return { payload, estTokens: est, compacted: false };
-  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(budget * 0.8));
+  const res = compactMessages(payload.messages || [], payload.tools, Math.floor(est * 0.8));
   if (!res) return { payload, estTokens: est, compacted: false };
   const newPayload = { ...payload, messages: res.messages };
   try {
@@ -3524,7 +3524,7 @@ function upsertAffinity(env, sessionKey, model, credentialId, existingId) {
   }).catch(() => {});
 }
 
-async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null }) {
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null, budgetChecked = false }) {
   let estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
@@ -3559,7 +3559,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     // Skip this check after compaction — the compacted payload may still
     // exceed the fresh-project ceiling but individual keys might have
     // enough headroom; quota enforcement handles admission per key.
-    if (!opts.budgetChecked && estTokens > 0 && candidates.length > 0) {
+    if (!budgetChecked && estTokens > 0 && candidates.length > 0) {
       const firstModel = candidates[0];
       const hint = modelTpmHint(firstModel);
       const ctxRaw = positiveInt(firstModel.context_window);
@@ -3587,7 +3587,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
     const affinityRow = affinity?.sessionKey ? await fetchAffinity(env, affinity.sessionKey) : null;
     const boundCredentialId = affinityRow?.credential_id || "";
-    if (estTokens > 0) {
+    if (!budgetChecked && estTokens > 0) {
       const hint = modelTpmHint(model);
       const ctxRaw = positiveInt(model.context_window);
       const maxOut = positiveInt(model.max_output_tokens) || 0;
@@ -4232,34 +4232,30 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         if (comp.compacted) {
           payload = comp.payload;
           execOpts.estimatedTokens = estimateTokens(payload);
-          execOpts.budgetChecked = true; // skip pre-flight budget check after compaction
-          if (streaming) {
-            const specs = [];
-            for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
-            const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
-            if (!rawPossible) {
-              return generatorToResponse(streamToOpenAISSE(
-                async () => (await executeWithRotation(env, execOpts)).result,
-                ctx.responseModel,
-              ));
-            }
-            const { result: r } = await executeWithRotation(env, execOpts);
-            if (r.adapter === "openai_compatible") {
-              return new Response(r.resp.body, {
-                status: 200,
-                headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
-              });
-            }
-            return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
-          }
-          const rotationResult2 = await executeWithRotation(env, execOpts);
-          result = rotationResult2.result;
-          served = rotationResult2.model;
-        } else {
-          throw err;
         }
-      } else {
-        throw err;
+        execOpts.budgetChecked = true; // skip pre-flight budget check after compaction attempt
+        if (streaming) {
+          const specs = [];
+          for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+          const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
+          if (!rawPossible) {
+            return generatorToResponse(streamToOpenAISSE(
+              async () => (await executeWithRotation(env, execOpts)).result,
+              ctx.responseModel,
+            ));
+          }
+          const { result: r } = await executeWithRotation(env, execOpts);
+          if (r.adapter === "openai_compatible") {
+            return new Response(r.resp.body, {
+              status: 200,
+              headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+            });
+          }
+          return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
+        }
+        const rotationResult2 = await executeWithRotation(env, execOpts);
+        result = rotationResult2.result;
+        served = rotationResult2.model;
       }
     }
     return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
