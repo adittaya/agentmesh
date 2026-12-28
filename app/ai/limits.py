@@ -180,6 +180,18 @@ async def model_rate_hint(db: AsyncSession, model_id: str) -> tuple[int | None, 
     return (_positive_int(row.rpm_limit), _positive_int(row.rpd_limit))
 
 
+async def model_tpm_hint(db: AsyncSession, model_id: str) -> int | None:
+    """Provider-advertised input tokens-per-minute hint for one catalog model."""
+
+    row = await db.scalar(
+        select(AIModel).where(
+            AIModel.project_id == get_project_id(db),
+            AIModel.id == model_id,
+        )
+    )
+    return _positive_int(row.tpm_limit) if row is not None else None
+
+
 def minute_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:
     start = _as_utc(row.rpm_window_start)
     return start is None or (now - start) >= timedelta(seconds=MINUTE_SECONDS)
@@ -549,7 +561,8 @@ async def _track_hint_usage(
     from app.ai import catalog
 
     rpm_hint, rpd_hint = await model_rate_hint(db, model_id)
-    if rpm_hint is None and rpd_hint is None and estimated_tokens <= 0:
+    tpm_hint = await model_tpm_hint(db, model_id)
+    if rpm_hint is None and rpd_hint is None and tpm_hint is None and estimated_tokens <= 0:
         if row is not None and row.advisory:
             await db.delete(row)
             await db.commit()
@@ -565,6 +578,7 @@ async def _track_hint_usage(
             model_id=model_id,
             rpm_limit=rpm_hint,
             rpd_limit=rpd_hint,
+            tpm_limit=tpm_hint,
             enabled=True,
             advisory=True,
             created_at=now,
@@ -576,6 +590,8 @@ async def _track_hint_usage(
         row.enabled = True
         row.rpm_limit = rpm_hint
         row.rpd_limit = rpd_hint
+        if row.tpm_limit is None and tpm_hint is not None:
+            row.tpm_limit = tpm_hint
     rpm_reset = minute_window_expired(row, now)
     rpd_reset = day_window_expired(row, now)
     rpm_usage = 0 if rpm_reset else row.rpm_usage

@@ -240,6 +240,7 @@ async def _route_and_call(
     if rotation not in CREDENTIAL_ROTATIONS:
         rotation = CREDENTIAL_ROTATION
     profile_base_url = str(profile.get("base_url_override") or "").rstrip("/") if profile else ""
+    est_tokens = limits.estimate_tokens(payload)
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
@@ -280,7 +281,9 @@ async def _route_and_call(
                     )
                     break  # no more eligible keys for this provider
             tried.add(credential.id)
-            reserved, reason = await limits.reserve_quota(db, credential.id, model.id)
+            reserved, reason = await limits.reserve_quota(
+                db, credential.id, model.id, estimated_tokens=est_tokens
+            )
             if not reserved:
                 quota_blocked = True
                 continue  # this account is at its limit for THIS model; try another
@@ -368,12 +371,39 @@ async def _route_and_call(
                         break
                     if decision.rotate or decision.retryable:
                         break  # immediately try another key / candidate
+                    await limits.reconcile_quota(
+                        db, credential.id, model.id,
+                        reserved_tokens=est_tokens, actual_tokens=None,
+                        release_concurrency=True, succeeded=False,
+                        rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
+                    )
                     raise last_provider_error
             if next_model:
+                await limits.reconcile_quota(
+                    db, credential.id, model.id,
+                    reserved_tokens=est_tokens, actual_tokens=None,
+                    release_concurrency=True, succeeded=False,
+                    rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
+                )
                 break  # try the next model/provider after the bounded retries
             if response is None:
+                await limits.reconcile_quota(
+                    db, credential.id, model.id,
+                    reserved_tokens=est_tokens, actual_tokens=None,
+                    release_concurrency=True, succeeded=False,
+                    rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
+                )
                 continue
             await mark_success(db, credential)
+            await limits.reconcile_quota(
+                db, credential.id, model.id,
+                reserved_tokens=est_tokens,
+                actual_tokens=limits.usage_total_tokens(getattr(response, "usage", None)),
+                release_concurrency=True,
+                response_headers=getattr(response, "response_headers", None),
+                succeeded=True,
+                rate_limited=False,
+            )
             return response, model
     if quota_blocked:
         raise GatewayError(

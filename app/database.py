@@ -186,6 +186,7 @@ def _ai_schema_statements(datetime_type: str, dialect: str = "") -> list[str]:
         # advisory usage rows that never enforce a local rejection.
         "ALTER TABLE ai_models ADD COLUMN rpm_limit INTEGER",
         "ALTER TABLE ai_models ADD COLUMN rpd_limit INTEGER",
+        "ALTER TABLE ai_models ADD COLUMN tpm_limit INTEGER",
         "ALTER TABLE ai_credential_model_quotas ADD COLUMN advisory BOOLEAN NOT NULL DEFAULT FALSE",
         # Intelligent quota management: TPM, concurrency, quota modes/scopes,
         # adaptive ceilings, header metadata, and credential last_success_at.

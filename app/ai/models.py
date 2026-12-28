@@ -191,6 +191,9 @@ class AIModel(Base):
     # cause AgentMesh to reject a request on its own.
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Provider-advertised input tokens-per-minute hint (per project), used as
+    # the advisory TPM budget when no per-(credential, model) row sets one.
+    tpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Family grouping for catalog/routing variants: the model id without any
     # provider suffix (e.g. "google/gemini-helium" for "...:batch"). Suffixed
     # siblings are provider-listed catalog/routing/serving variants.

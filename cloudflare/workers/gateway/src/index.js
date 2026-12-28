@@ -352,13 +352,24 @@ function requireAiGatewayScope(principal) {
 
 // ── Catalog / provider resolution ────────────────────────────────────────────
 const modelsCache = { expires: 0, rows: null };
+const MODEL_SELECT_BASE = "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens,capabilities_json";
+// tpm_limit column lands via the Python backend's startup ALTERs; fall back
+// to the base select until it exists so this deploy is order-independent.
+async function sbSelectModels(env, filters, limit) {
+  try {
+    return await sbSelect(env, "ai_models", { select: `${MODEL_SELECT_BASE},tpm_limit`, filters, limit });
+  } catch {
+    return sbSelect(env, "ai_models", { select: MODEL_SELECT_BASE, filters, limit });
+  }
+}
+
 async function listAllModels(env) {
   if (modelsCache.rows && modelsCache.expires > Date.now()) return modelsCache.rows;
-  const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens,capabilities_json",
-    filters: { project_id: `eq.${DEFAULT_PROJECT}` },
-    limit: 1000,
-  });
+  const rows = await sbSelectModels(
+    env,
+    { project_id: `eq.${DEFAULT_PROJECT}` },
+    1000,
+  );
   modelsCache.rows = rows;
   modelsCache.expires = Date.now() + 60000;
   return rows;
@@ -369,11 +380,11 @@ async function getModelById(env, modelId) {
     const cached = modelsCache.rows.find((m) => m.id === modelId);
     if (cached) return cached;
   }
-  const rows = await sbSelect(env, "ai_models", {
-    select: "id,project_id,provider_key,provider_model_id,display_name,enabled,rpm_limit,rpd_limit,discovered_at,family,context_window,max_output_tokens,capabilities_json",
-    filters: { id: `eq.${encodeURIComponent(modelId)}` },
-    limit: 1,
-  });
+  const rows = await sbSelectModels(
+    env,
+    { id: `eq.${encodeURIComponent(modelId)}` },
+    1,
+  );
   return rows[0] || null;
 }
 
@@ -553,25 +564,99 @@ async function listCredentials(env, providerKey) {
 function windowUsage(row, now) {
   const rpmStart = row.rpm_window_start ? new Date(row.rpm_window_start).getTime() : null;
   const rpdStart = row.rpd_window_start ? new Date(row.rpd_window_start).getTime() : null;
+  const tpmStart = row.tpm_window_start ? new Date(row.tpm_window_start).getTime() : null;
   const rpmExpired = rpmStart == null || now - rpmStart >= 60000;
   const rpdExpired = rpdStart == null || now - rpdStart >= 86400000;
+  const tpmExpired = tpmStart == null || now - tpmStart >= 60000;
   return {
     rpmReset: rpmExpired,
     rpdReset: rpdExpired,
+    tpmReset: tpmExpired,
     rpmUsage: rpmExpired ? 0 : (row.rpm_usage || 0),
     rpdUsage: rpdExpired ? 0 : (row.rpd_usage || 0),
+    tpmUsage: tpmExpired ? 0 : (row.tpm_usage || 0),
+    tpmReserved: tpmExpired ? 0 : (row.tpm_reserved || 0),
   };
 }
 
 async function quotaRowsForModel(env, modelId) {
-  const rows = await sbSelect(env, "ai_credential_model_quotas", {
-    select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
-    filters: { model_id: `eq.${encodeURIComponent(modelId)}` },
-    limit: 500,
-  }).catch(() => []);
+  const filters = { model_id: `eq.${encodeURIComponent(modelId)}` };
+  let rows;
+  try {
+    rows = await sbSelect(env, "ai_credential_model_quotas", {
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start",
+      filters,
+      limit: 500,
+    });
+  } catch {
+    rows = await sbSelect(env, "ai_credential_model_quotas", {
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
+      filters,
+      limit: 500,
+    }).catch(() => []);
+  }
   const map = new Map();
   for (const row of rows) map.set(row.credential_id, row);
   return map;
+}
+
+// Fast, conservative pre-dispatch input-token estimate (~3.5 chars/token),
+// mirroring limits.estimate_tokens in the Python engine. No provider
+// token-counting calls (they would burn quota/latency themselves);
+// actuals reconcile reservations afterwards.
+function estimateTokens(payload) {
+  if (!payload || typeof payload !== "object") return 0;
+  let chars = 0;
+  if (typeof payload.prompt === "string") chars += payload.prompt.length;
+  if (typeof payload.system === "string") chars += payload.system.length;
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const content = msg.content;
+    if (typeof content === "string") chars += content.length;
+    else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (typeof part?.text === "string") chars += part.text.length;
+        else if (typeof part === "string") chars += part.length;
+      }
+    }
+    for (const tc of msg.tool_calls || []) {
+      const fn = tc?.function || tc;
+      chars += String(fn?.name || "").length + String(fn?.arguments || "").length;
+    }
+  }
+  if (payload.tools) {
+    try { chars += JSON.stringify(payload.tools).length; } catch { /* noop */ }
+  }
+  return Math.max(0, Math.ceil(chars / 3.5) + messages.length * 4);
+}
+
+// In-isolate in-flight token reservations: admission adds estimated tokens
+// for the request duration so concurrent turns in the same isolate don't
+// all pile onto one key's minute budget. Entries expire after 5 minutes.
+const inFlightTokens = new Map();
+function inFlightKey(credId, modelId) { return `${credId}:${modelId}`; }
+function addInFlight(credId, modelId, tokens) {
+  if (!(tokens > 0)) return;
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightTokens.get(k);
+  inFlightTokens.set(k, { tokens: (cur?.tokens || 0) + tokens, expiresAt: Date.now() + 300000 });
+}
+function releaseInFlight(credId, modelId, tokens) {
+  if (!(tokens > 0)) return;
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightTokens.get(k);
+  if (!cur) return;
+  const left = cur.tokens - tokens;
+  if (left <= 0) inFlightTokens.delete(k);
+  else inFlightTokens.set(k, { tokens: left, expiresAt: cur.expiresAt });
+}
+function inFlightFor(credId, modelId) {
+  const k = inFlightKey(credId, modelId);
+  const cur = inFlightTokens.get(k);
+  if (!cur) return 0;
+  if (cur.expiresAt < Date.now()) { inFlightTokens.delete(k); return 0; }
+  return cur.tokens;
 }
 
 function positiveInt(v) {
@@ -580,7 +665,8 @@ function positiveInt(v) {
 }
 
 // Returns true when the (credential, model) pair may serve one more request.
-async function reserveQuota(env, credential, model, quotaMap = null) {
+async function reserveQuota(env, credential, model, quotaMap = null, estimatedTokens = 0) {
+  const est = Math.max(0, Math.floor(estimatedTokens || 0));
   try {
     // quotaMap (credential_id -> row for this model, fetched once per
     // executeWithRotation call) avoids a REST round trip per rotation round;
@@ -602,6 +688,8 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
       const u = windowUsage(row, now);
       if (row.rpm_limit != null && u.rpmUsage >= row.rpm_limit) return false;
       if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) return false;
+      const effTpm = positiveInt(row.tpm_limit);
+      if (effTpm != null && u.tpmUsage + u.tpmReserved + est > effTpm) return false;
       const patch = { updated_at: nowIso };
       if (row.rpm_limit != null) {
         row.rpm_usage = u.rpmReset ? 1 : u.rpmUsage + 1;
@@ -615,15 +703,30 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
         patch.rpd_usage = row.rpd_usage;
         if (u.rpdReset) patch.rpd_window_start = nowIso;
       }
+      if (est > 0) {
+        if (u.tpmReset) {
+          row.tpm_window_start = nowIso;
+          row.tpm_usage = 0;
+          row.tpm_reserved = est;
+        } else {
+          row.tpm_reserved = (row.tpm_reserved || 0) + est;
+        }
+        patch.tpm_reserved = row.tpm_reserved;
+        patch.tpm_usage = row.tpm_usage || 0;
+        if (u.tpmReset) patch.tpm_window_start = nowIso;
+      }
       row.updated_at = nowIso;
       if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
+      addInFlight(credential.id, model.id, est);
       return true;
     }
 
-    // Advisory hint tracking: never reject.
+    // Advisory hint tracking: never reject (token budget only scores
+    // preference in pickCredentialFromRows for advisory rows).
     const rpmHint = positiveInt(model.rpm_limit);
     const rpdHint = positiveInt(model.rpd_limit);
-    if (rpmHint == null && rpdHint == null) return true;
+    const tpmHint = positiveInt(model.tpm_limit);
+    if (rpmHint == null && rpdHint == null && tpmHint == null && est <= 0) return true;
     if (!row) {
       const newId = crypto.randomUUID();
       if (quotaMap) {
@@ -632,14 +735,19 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
           credential_id: credential.id,
           rpm_limit: rpmHint,
           rpd_limit: rpdHint,
+          tpm_limit: tpmHint,
           rpm_usage: rpmHint != null ? 1 : 0,
           rpd_usage: rpdHint != null ? 1 : 0,
+          tpm_usage: 0,
+          tpm_reserved: est,
           rpm_window_start: rpmHint != null ? nowIso : null,
           rpd_window_start: rpdHint != null ? nowIso : null,
+          tpm_window_start: est > 0 ? nowIso : null,
           enabled: true,
           advisory: true,
         });
       }
+      addInFlight(credential.id, model.id, est);
       if (subrequestBudgetOk()) track(sbInsert(env, "ai_credential_model_quotas", {
         id: newId,
         project_id: DEFAULT_PROJECT,
@@ -648,6 +756,9 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
         model_id: model.id,
         rpm_limit: rpmHint,
         rpd_limit: rpdHint,
+        tpm_limit: tpmHint,
+        tpm_reserved: est,
+        tpm_window_start: est > 0 ? nowIso : null,
         rpm_usage: rpmHint != null ? 1 : 0,
         rpd_usage: rpdHint != null ? 1 : 0,
         rpm_window_start: rpmHint != null ? nowIso : null,
@@ -664,7 +775,9 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
     row.enabled = true;
     row.rpm_limit = rpmHint;
     row.rpd_limit = rpdHint;
+    if (row.tpm_limit == null && tpmHint != null) row.tpm_limit = tpmHint;
     const patch = { updated_at: nowIso, advisory: true, enabled: true, rpm_limit: rpmHint, rpd_limit: rpdHint };
+    if (tpmHint != null) patch.tpm_limit = tpmHint;
     if (rpmHint != null) {
       row.rpm_usage = u.rpmUsage + 1;
       if (u.rpmReset) row.rpm_window_start = nowIso;
@@ -677,8 +790,21 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
       patch.rpd_usage = row.rpd_usage;
       if (u.rpdReset) patch.rpd_window_start = nowIso;
     }
+    if (est > 0) {
+      if (u.tpmReset) {
+        row.tpm_window_start = nowIso;
+        row.tpm_usage = 0;
+        row.tpm_reserved = est;
+      } else {
+        row.tpm_reserved = (row.tpm_reserved || 0) + est;
+      }
+      patch.tpm_reserved = row.tpm_reserved;
+      patch.tpm_usage = row.tpm_usage || 0;
+      if (u.tpmReset) patch.tpm_window_start = nowIso;
+    }
     row.updated_at = nowIso;
     if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
+    addInFlight(credential.id, model.id, est);
     return true;
   } catch (err) {
     console.error("reserveQuota failed (allowing request)", err?.message || err);
@@ -686,7 +812,40 @@ async function reserveQuota(env, credential, model, quotaMap = null) {
   }
 }
 
-function pickCredentialFromRows(rows, rotation, exclude, model, usageMap) {
+// Settle a token reservation exactly once per attempted credential:
+// success converts reserved->actual usage (actual=null with succeeded
+// semantics handled by caller passing est for streams), failure releases
+// the reservation without counting usage. Local quotaMap row is mutated
+// synchronously; persistence is tracked fire-and-forget (budget-gated).
+function settleReservation(env, credential, model, quotaMap, est, actualTokens) {
+  releaseInFlight(credential.id, model.id, est);
+  if (!quotaMap || !(est > 0)) return;
+  const row = quotaMap.get(credential.id);
+  if (!row) return;
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const u = windowUsage(row, now);
+  if (u.tpmReset) {
+    row.tpm_window_start = nowIso;
+    row.tpm_usage = 0;
+    row.tpm_reserved = 0;
+  }
+  row.tpm_reserved = Math.max(0, (row.tpm_reserved || 0) - est);
+  if (actualTokens != null) {
+    row.tpm_usage = (row.tpm_usage || 0) + Math.max(0, Math.floor(actualTokens));
+  }
+  row.updated_at = nowIso;
+  if (row.id && subrequestBudgetOk()) {
+    track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, {
+      tpm_reserved: row.tpm_reserved,
+      tpm_usage: row.tpm_usage || 0,
+      tpm_window_start: row.tpm_window_start,
+      updated_at: nowIso,
+    }));
+  }
+}
+
+function pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estimatedTokens = 0) {
   const now = Date.now();
   const available = [];
   for (const row of rows || []) {
@@ -716,14 +875,23 @@ function pickCredentialFromRows(rows, rotation, exclude, model, usageMap) {
   let hasBudget = null;
   const rpmHint = model ? positiveInt(model.rpm_limit) : null;
   const rpdHint = model ? positiveInt(model.rpd_limit) : null;
-  if (model && usageMap && (rpmHint != null || rpdHint != null)) {
+  const tpmHint = model ? positiveInt(model.tpm_limit) : null;
+  const est = Math.max(0, Math.floor(estimatedTokens || 0));
+  if (model && usageMap && (rpmHint != null || rpdHint != null || tpmHint != null || est > 0)) {
     hasBudget = (row) => {
       const entry = usageMap.get(row.id);
       const configured = entry && !entry.advisory;
       const rpmLimit = configured ? entry.rpm_limit : rpmHint;
       const rpdLimit = configured ? entry.rpd_limit : rpdHint;
-      const u = entry ? windowUsage(entry, now) : { rpmUsage: 0, rpdUsage: 0 };
-      return (rpmLimit == null || u.rpmUsage < rpmLimit) && (rpdLimit == null || u.rpdUsage < rpdLimit);
+      const tpmLimit = configured && positiveInt(entry.tpm_limit) != null
+        ? positiveInt(entry.tpm_limit)
+        : (positiveInt(entry?.tpm_limit) ?? tpmHint);
+      const u = entry ? windowUsage(entry, now) : { rpmUsage: 0, rpdUsage: 0, tpmUsage: 0, tpmReserved: 0 };
+      const reqOk = (rpmLimit == null || u.rpmUsage < rpmLimit) && (rpdLimit == null || u.rpdUsage < rpdLimit);
+      if (!reqOk) return false;
+      if (tpmLimit == null) return true;
+      const used = u.tpmUsage + u.tpmReserved + inFlightFor(row.id, model.id);
+      return used + est <= tpmLimit;
     };
   }
 
@@ -749,16 +917,18 @@ function noteCredentialUsed(env, credential) {
   }
 }
 
-async function selectCredential(env, providerKey, rotation, exclude, model) {
+async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0) {
   const rpmHintEarly = model ? positiveInt(model.rpm_limit) : null;
   const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
+  const tpmHintEarly = model ? positiveInt(model.tpm_limit) : null;
+  const needUsage = model && (rpmHintEarly != null || rpdHintEarly != null || tpmHintEarly != null || estimatedTokens > 0);
   const rowsPromise = listCredentials(env, providerKey);
-  const usagePromise = model && (rpmHintEarly != null || rpdHintEarly != null)
+  const usagePromise = needUsage
     ? quotaRowsForModel(env, model.id)
     : Promise.resolve(null);
   const rows = await rowsPromise;
-  const usageMap = model && (rpmHintEarly != null || rpdHintEarly != null) ? (await usagePromise) : null;
-  const chosen = pickCredentialFromRows(rows, rotation, exclude, model, usageMap);
+  const usageMap = needUsage ? (await usagePromise) : null;
+  const chosen = pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estimatedTokens);
   if (chosen) noteCredentialUsed(env, chosen);
   return chosen;
 }
@@ -2693,7 +2863,8 @@ function generatorToResponse(gen, headers = {}) {
 }
 
 // ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
-async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false }) {
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0 }) {
+  const estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
   let lastError = null;
@@ -2730,13 +2901,13 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         }
       }
       if (!credential) {
-        credential = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap);
+        credential = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap, estTokens);
         if (!credential) break;
         noteCredentialUsed(env, credential);
       }
       tried.add(credential.id);
 
-      const reserved = await reserveQuota(env, credential, model, quotaMap);
+      const reserved = await reserveQuota(env, credential, model, quotaMap, estTokens);
       if (!reserved) { quotaBlocked = true; continue; }
 
       let apiKey;
@@ -2747,6 +2918,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
         const decision = classifyError(decErr);
         await applyFailure(env, credential, decision, decErr, model, false);
+        settleReservation(env, credential, model, quotaMap, estTokens, null);
         lastError = new HttpError(502, decErr.message, "upstream_error", decErr.code);
         continue;
       }
@@ -2762,15 +2934,17 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           if (overSubrequestBudget(36)) break;
           try {
             const value = await invoke(spec, key, model, baseUrl, cred);
+            const actual = value?.usage ? mapUsageOpenAI(value.usage).prompt_tokens : estTokens;
+            settleReservation(env, cred, model, quotaMap, estTokens, actual);
             return { value };
           } catch (err) {
-            if (!(err instanceof ProviderError)) throw err;
+            if (!(err instanceof ProviderError)) { settleReservation(env, cred, model, quotaMap, estTokens, null); throw err; }
             const decision = classifyError(err);
             lastCategory = decision.category;
             await applyFailure(env, cred, decision, err, model, verified);
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
-            if (decision.category === "account") return { value: null, nextModel: true };
+            if (decision.category === "account") { settleReservation(env, cred, model, quotaMap, estTokens, null); return { value: null, nextModel: true }; }
             if (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
               verified = true;
               continue;
@@ -2780,9 +2954,11 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               break; // try the next key in the pool
             }
             if (decision.rotate || decision.retryable) break; // next key / candidate
+            settleReservation(env, cred, model, quotaMap, estTokens, null);
             throw lastError; // permanent: surface immediately
           }
         }
+        settleReservation(env, cred, model, quotaMap, estTokens, null);
         return { value: null };
       };
 
@@ -2808,13 +2984,13 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           await sleep(HEDGE_DELAY_MS);
           if (primarySettled || overSubrequestBudget(38)) return { which: 2, skipped: true };
           if (Date.now() - lastQuota429At < 60000) return { which: 2, skipped: true };
-          const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap);
+          const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap, estTokens);
           if (!cred2) return { which: 2, skipped: true };
           hedgeState.launched = true;
           hedgeState.credential = cred2;
           tried.add(cred2.id);
           noteCredentialUsed(env, cred2);
-          const reserved2 = await reserveQuota(env, cred2, model, quotaMap);
+          const reserved2 = await reserveQuota(env, cred2, model, quotaMap, estTokens);
           if (!reserved2) { quotaBlocked = true; return { which: 2, skipped: true }; }
           let key2;
           try {
@@ -2822,6 +2998,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           } catch {
             const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
             await applyFailure(env, cred2, classifyError(decErr), decErr, model, false);
+            settleReservation(env, cred2, model, quotaMap, estTokens, null);
             return { which: 2, skipped: true };
           }
           return wrap(runAttempts(cred2, key2), 2);
@@ -2870,6 +3047,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       logTiming({
         model: model.provider_model_id,
         provider: model.provider_key,
+        estimated_tokens: estTokens,
         execute_ms: Date.now() - executeStartedAt,
         total_ms: requestStartedAt() ? Date.now() - requestStartedAt() : null,
         preflight_ms: requestStartedAt() ? executeStartedAt - requestStartedAt() : null,
@@ -3024,6 +3202,28 @@ async function handleDiagnostics(request, env, principal, profileRoute) {
       const creds = await listCredentials(env, model.provider_key).catch(() => []);
       const available = creds.filter((c) => credentialAvailable(c)).length;
       checks.push({ name: "credentials_available", status: available ? "pass" : "warn", detail: `${available}/${creds.length} available` });
+      try {
+        const qmap = await quotaRowsForModel(env, model.id);
+        const tpmModelHint = positiveInt(model.tpm_limit);
+        let minRemaining = null;
+        let effLimit = tpmModelHint;
+        for (const cred of creds.filter((c) => credentialAvailable(c))) {
+          const entry = qmap.get(cred.id);
+          const lim = positiveInt(entry?.tpm_limit) ?? tpmModelHint;
+          if (lim == null) continue;
+          effLimit = lim;
+          const u = entry ? windowUsage(entry, Date.now()) : { tpmUsage: 0, tpmReserved: 0 };
+          const remaining = lim - (u.tpmUsage + u.tpmReserved + inFlightFor(cred.id, model.id));
+          if (minRemaining == null || remaining < minRemaining) minRemaining = remaining;
+        }
+        if (minRemaining != null) {
+          checks.push({
+            name: "token_quota_headroom",
+            status: minRemaining > 0 ? "pass" : "warn",
+            detail: `min remaining TPM ${Math.max(0, minRemaining)} across available keys (limit ${effLimit}/min/key)`,
+          });
+        }
+      } catch { /* headroom is advisory */ }
       if (body.live && spec) {
         const liveStarted = Date.now();
         try {
@@ -3140,7 +3340,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
-    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke };
+    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload) };
     if (streaming) {
       const specs = [];
       for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
@@ -3211,14 +3411,14 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
     if (streaming && !rawUpstream) {
       return generatorToResponse(streamToAnthropicSSE(
         async () => (await executeWithRotation(env, {
-          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true,
+          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal),
         })).result,
         ctx.responseModel,
       ));
     }
 
     const { result } = await executeWithRotation(env, {
-      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true,
+      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal),
     });
 
     if (streaming) {
@@ -3269,11 +3469,11 @@ async function handleResponses(request, env, principal, profileRoute) {
     };
     if (streaming) {
       return generatorToResponse(streamToResponsesSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) })).result,
         ctx.responseModel,
       ));
     }
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) });
     return jsonResponse(responsesFromInternal(result, ctx.responseModel));
   } catch (err) {
     return openAIError(env, err);
@@ -3308,12 +3508,12 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
 
     if (streaming && !nativeUpstream) {
       return generatorToResponse(streamToGeminiSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) })).result,
         ctx.responseModel,
       ));
     }
 
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) });
     if (streaming) {
       if (nativeUpstream) {
         return new Response(result.resp.body, {

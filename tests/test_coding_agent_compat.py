@@ -467,6 +467,75 @@ def test_gemini_retry_delay_extracted_and_drives_tpm_cooldown() -> None:
     assert decision.pause.total_seconds() == 42.0
 
 
+def test_tpm_reservation_admission_and_reconciliation(client: TestClient) -> None:
+    """Token-aware admission: estimated tokens reserve TPM budget, a second
+    large request is rejected as 'tpm', and reconciliation converts the
+    reservation into actual usage."""
+    from app.ai import limits
+
+    def _estimate() -> int:
+        return limits.estimate_tokens({"messages": [{"role": "user", "content": "x" * 3500}]})
+
+    assert _estimate() == 1004  # ceil(3500/3.5) + 4/message overhead
+
+    async def _arrange() -> tuple[str, str]:
+        async with AsyncSessionLocal() as db:
+            cred = await catalog.add_credential(db, "gemini", "Key", "sk-tpm", 100)
+            model = await catalog.add_manual_model(
+                db, "gemini", "gw-tpm", "gw-tpm", ["text.chat"], context_window=8192
+            )
+            await limits.set_quota(
+                db,
+                provider_key="gemini",
+                credential_id=cred.id,
+                model_id=model.id,
+                rpm_limit=None,
+                rpd_limit=None,
+                enabled=True,
+            )
+            row = await limits.get_quota(db, cred.id, model.id)
+            assert row is not None
+            row.tpm_limit = 1000
+            await db.commit()
+            return cred.id, model.id
+
+    cred_id, model_id = client.portal.call(_arrange)
+
+    def _reserve(est: int):
+        async def _run() -> tuple[bool, str]:
+            async with AsyncSessionLocal() as db:
+                return await limits.reserve_quota(
+                    db, cred_id, model_id, estimated_tokens=est, track_concurrency=False
+                )
+
+        return _run
+
+    ok, reason = client.portal.call(_reserve(800))
+    assert ok and reason == ""
+    ok2, reason2 = client.portal.call(_reserve(300))
+    assert not ok2 and reason2 == "tpm"
+
+    async def _reconcile() -> None:
+        async with AsyncSessionLocal() as db:
+            await limits.reconcile_quota(
+                db, cred_id, model_id,
+                reserved_tokens=800, actual_tokens=800,
+                release_concurrency=False, succeeded=True,
+            )
+
+    client.portal.call(_reconcile)
+
+    async def _row_state() -> tuple[int, int]:
+        async with AsyncSessionLocal() as db:
+            row = await limits.get_quota(db, cred_id, model_id)
+            assert row is not None
+            return (row.tpm_usage or 0, row.tpm_reserved or 0)
+
+    assert client.portal.call(_row_state) == (800, 0)
+    ok3, reason3 = client.portal.call(_reserve(300))
+    assert not ok3 and reason3 == "tpm"
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")
