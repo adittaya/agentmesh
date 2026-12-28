@@ -189,7 +189,16 @@ async def model_tpm_hint(db: AsyncSession, model_id: str) -> int | None:
             AIModel.id == model_id,
         )
     )
-    return _positive_int(row.tpm_limit) if row is not None else None
+    if row is None:
+        return None
+    hint = _positive_int(row.tpm_limit)
+    if hint is not None:
+        return hint
+    # Observed free-tier limit from Google's own 429 quotaId for Hydrogen
+    # (generate_content_free_tier_input_token_count = 250000/min/project).
+    if "hydrogen" in str(row.provider_model_id or "").lower():
+        return 250000
+    return None
 
 
 def minute_window_expired(row: AICredentialModelQuota, now: datetime) -> bool:

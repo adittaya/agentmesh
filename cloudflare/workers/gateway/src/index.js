@@ -664,6 +664,16 @@ function positiveInt(v) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+// Observed free-tier TPM for Hydrogen from Google's own 429 quotaId
+// (generate_content_free_tier_input_token_count = 250000/min/project),
+// used only when the catalog row carries no explicit tpm_limit.
+function modelTpmHint(model) {
+  const configured = model ? positiveInt(model.tpm_limit) : null;
+  if (configured != null) return configured;
+  const id = cleanModelId(model?.provider_model_id || "").toLowerCase();
+  return id.includes("hydrogen") ? 250000 : null;
+}
+
 // Returns true when the (credential, model) pair may serve one more request.
 async function reserveQuota(env, credential, model, quotaMap = null, estimatedTokens = 0) {
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
@@ -725,7 +735,7 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
     // preference in pickCredentialFromRows for advisory rows).
     const rpmHint = positiveInt(model.rpm_limit);
     const rpdHint = positiveInt(model.rpd_limit);
-    const tpmHint = positiveInt(model.tpm_limit);
+    const tpmHint = modelTpmHint(model);
     if (rpmHint == null && rpdHint == null && tpmHint == null && est <= 0) return true;
     if (!row) {
       const newId = crypto.randomUUID();
@@ -875,7 +885,7 @@ function pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estima
   let hasBudget = null;
   const rpmHint = model ? positiveInt(model.rpm_limit) : null;
   const rpdHint = model ? positiveInt(model.rpd_limit) : null;
-  const tpmHint = model ? positiveInt(model.tpm_limit) : null;
+  const tpmHint = modelTpmHint(model);
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
   if (model && usageMap && (rpmHint != null || rpdHint != null || tpmHint != null || est > 0)) {
     hasBudget = (row) => {
@@ -920,7 +930,7 @@ function noteCredentialUsed(env, credential) {
 async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0) {
   const rpmHintEarly = model ? positiveInt(model.rpm_limit) : null;
   const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
-  const tpmHintEarly = model ? positiveInt(model.tpm_limit) : null;
+  const tpmHintEarly = modelTpmHint(model);
   const needUsage = model && (rpmHintEarly != null || rpdHintEarly != null || tpmHintEarly != null || estimatedTokens > 0);
   const rowsPromise = listCredentials(env, providerKey);
   const usagePromise = needUsage
@@ -3204,7 +3214,7 @@ async function handleDiagnostics(request, env, principal, profileRoute) {
       checks.push({ name: "credentials_available", status: available ? "pass" : "warn", detail: `${available}/${creds.length} available` });
       try {
         const qmap = await quotaRowsForModel(env, model.id);
-        const tpmModelHint = positiveInt(model.tpm_limit);
+        const tpmModelHint = modelTpmHint(model);
         let minRemaining = null;
         let effLimit = tpmModelHint;
         for (const cred of creds.filter((c) => credentialAvailable(c))) {
