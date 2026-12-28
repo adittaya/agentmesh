@@ -786,7 +786,20 @@ function compactMessages(messages, tools, targetTokens) {
   const head = [...headIdx].sort((a, b) => a - b).map((i) => msgs[i]);
   const headTokens = estimateTokens({ messages: head, tools });
   const units = compactUnits(msgs).filter((u) => !u.every((i) => headIdx.has(i)));
-  if (!units.length) return null;
+
+  // If there are no non-head units (single-message conversation), try
+  // truncating head message content as last resort before giving up.
+  if (units.length === 0) {
+    for (const msg of [...head].sort((a, b) => -((a?.content || "").length - (b?.content || "").length))) {
+      if (typeof msg.content === "string" && msg.content.length > 1200) {
+        msg.content = `${msg.content.slice(0, 800)}\n…[truncated by gateway context lifecycle to fit provider limits]…\n${msg.content.slice(-400)}`;
+        const _estAfter = estimateTokens({ messages: msgs, tools });
+        if (_estAfter <= targetTokens) return { messages: msgs, after: _estAfter, before: estBefore, dropped: 0, digest: "" };
+      }
+    }
+    return null;
+  }
+
   const tailBudget = Math.max(0, Math.floor(targetTokens * 0.8) - headTokens);
   const tailUnits = [];
   let tailTokens = 0;
