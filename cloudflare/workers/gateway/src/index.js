@@ -86,11 +86,15 @@ const PROVIDERS = {
 };
 
 const DEFAULT_TIMEOUT_MS = 90000;
-const MAX_KEYS_PER_MODEL = 10;
+const MAX_KEYS_PER_MODEL = 20;
 // Delay before launching the single hedged duplicate attempt (see
 // runHedged in executeWithRotation). Sized near the observed p90
-// time-to-first-result for thinking models; one duplicate max.
-const HEDGE_DELAY_MS = 20000;
+// time-to-first-result for thinking models; one duplicate max. Suppressed
+// for a minute after any TPM/RPM 429 (see lastQuota429At): a duplicate
+// resends the full input and doubles token burn exactly when the
+// per-minute token quota is the scarce resource.
+const HEDGE_DELAY_MS = 30000;
+let lastQuota429At = 0;
 const DEFAULT_PROJECT = "default";
 const ALL_SCOPES = "*";
 const KNOWN_SCOPES = new Set(["sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "github_mcp", "google_drive", "packages", "ai_gateway", "admin"]);
@@ -817,8 +821,8 @@ function classifyError(error) {
       const resetMs = error.retryAfter != null && error.retryAfter > 0 ? now + error.retryAfter * 1000 : now + 86400000;
       resetAt = new Date(resetMs).toISOString();
       pauseMs = Math.max(1000, resetMs - now);
-    } else if (RE_TPM.test(message)) { category = "tpm"; pauseMs = pauseFromRetryAfter(60000 / 1000, 86400); }
-    else { category = "rpm"; pauseMs = pauseFromRetryAfter(60000 / 1000, 86400); }
+    } else if (RE_TPM.test(message)) { category = "tpm"; pauseMs = pauseFromRetryAfter(15, 86400); }
+    else { category = "rpm"; pauseMs = pauseFromRetryAfter(15, 86400); }
     if (RE_ACCOUNT.test(message)) {
       return { category: "account", scope: "account", retryable: true, rotate: false, status: "rate_limited", pauseMs: 60000, resetAt: null };
     }
@@ -845,6 +849,9 @@ function classifyError(error) {
 }
 
 async function applyFailure(env, credential, decision, error, model, parkHinted) {
+  if (["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
+    lastQuota429At = Date.now();
+  }
   const failures = (credential.consecutive_failures || 0) + 1;
   const patch = {
     failure_count: (credential.failure_count || 0) + 1,
@@ -2679,6 +2686,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
   let lastError = null;
+  let lastCategory = null;
   const pinnedCredentialId = String(profile?.credential_id || "");
   let rotation = String(profile?.credential_rotation || "round_robin");
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
@@ -2747,6 +2755,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           } catch (err) {
             if (!(err instanceof ProviderError)) throw err;
             const decision = classifyError(err);
+            lastCategory = decision.category;
             await applyFailure(env, cred, decision, err, model, verified);
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
@@ -2787,6 +2796,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         const hedgeWrapped = (async () => {
           await sleep(HEDGE_DELAY_MS);
           if (primarySettled || overSubrequestBudget(38)) return { which: 2, skipped: true };
+          if (Date.now() - lastQuota429At < 60000) return { which: 2, skipped: true };
           const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap);
           if (!cred2) return { which: 2, skipped: true };
           hedgeState.launched = true;
@@ -2860,6 +2870,11 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
 
   if (quotaBlocked) {
     throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted");
+  }
+  if (lastError && ["rpm", "tpm", "daily", "monthly", "credits"].includes(lastCategory)) {
+    // Every tried key was quota-limited (e.g. Gemini free-tier TPM): say so
+    // plainly with a retryable 429 instead of an opaque no-capacity 503.
+    throw new HttpError(429, `All available accounts have reached their ${lastCategory} limit for this model. Please retry shortly.`, "rate_limit_error", "quota_exhausted");
   }
   if (lastError) throw lastError;
   throw new HttpError(503, "No upstream account is available for this model.", "server_error", "no_capacity");

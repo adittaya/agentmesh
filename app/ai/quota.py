@@ -182,10 +182,10 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             pause = timedelta(seconds=max(1.0, (reset - now).total_seconds()))
         elif _TPM_RE.search(message):
             category, reset = TPM, None
-            pause = _pause_from_retry_after(error, floor=60.0, ceiling=86400.0)
+            pause = _pause_from_retry_after(error, floor=15.0, ceiling=86400.0)
         else:
             category, reset = RPM, None
-            pause = _pause_from_retry_after(error, floor=60.0, ceiling=86400.0)
+            pause = _pause_from_retry_after(error, floor=15.0, ceiling=86400.0)
         if account_wide:
             # Rotating keys cannot get around a provider account/org limit.
             return QuotaDecision(

@@ -232,6 +232,7 @@ async def _route_and_call(
 
     quota_blocked = False
     last_provider_error: GatewayError | None = None
+    last_category: str | None = None
     overload_retries = 2
     fallback_loaded = False
     pinned_credential_id = str(profile.get("credential_id") or "") if profile else ""
@@ -315,6 +316,7 @@ async def _route_and_call(
                     )
                     status = exc.status_code if preserve_upstream_status and exc.status_code else 502
                     last_provider_error = GatewayError(status, exc.message, "upstream_error", exc.code)
+                    last_category = decision.category
                     if decision.category == quota.ACCOUNT:
                         next_model = True
                         break
@@ -376,6 +378,13 @@ async def _route_and_call(
         raise GatewayError(
             429,
             "All available accounts have reached their configured RPM/RPD limit for this model.",
+            "rate_limit_error",
+            "quota_exhausted",
+        )
+    if last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY, quota.CREDITS):
+        raise GatewayError(
+            429,
+            f"All available accounts have reached their {last_category} limit for this model. Please retry shortly.",
             "rate_limit_error",
             "quota_exhausted",
         )
