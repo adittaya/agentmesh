@@ -5109,6 +5109,13 @@ details.ai-duplicate > summary::marker {
   padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
 }
 
+@media (max-width: 759px) {
+  /* Sit above the fixed mobile bottom nav instead of behind it. */
+  .ai-wz-actions {
+    bottom: 84px;
+  }
+}
+
 .ai-wz-model-radio {
   flex: 0 0 auto;
   width: 18px;

@@ -123,6 +123,59 @@ def test_owner_signup_login_logout_and_password_change(client: TestClient) -> No
     assert logged_in.headers["location"] == "/account"
 
 
+def test_browser_requests_redirect_to_login_page_instead_of_basic_popup(
+    client: TestClient,
+) -> None:
+    """Unified login: unauthenticated browser hits go to the proper login
+    page with return-to — never a WWW-Authenticate Basic popup challenge.
+    After login they land back on the originally requested page."""
+    client.cookies.clear()
+    token = _csrf(client, "/signup")
+    created = client.post(
+        "/signup",
+        data={
+            "csrf_token": token,
+            "email": "owner@example.com",
+            "password": "correct-horse-battery",
+            "confirm_password": "correct-horse-battery",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    client.post("/logout", data={"csrf_token": _csrf(client, "/account")}, follow_redirects=False)
+
+    # Browser request: redirect to /login?next=... and NO Basic challenge.
+    browser = client.get(
+        "/ai/gateway", headers={"Accept": "text/html"}, follow_redirects=False
+    )
+    assert browser.status_code == 303
+    assert browser.headers["location"].startswith("/login?next=")
+    assert "next=%2Fai%2Fgateway" in browser.headers["location"]
+    assert "WWW-Authenticate" not in browser.headers
+
+    # Non-browser request: plain 401 without a Basic challenge header.
+    api = client.get("/ai/gateway", headers={"Accept": "application/json"}, follow_redirects=False)
+    assert api.status_code == 401
+    assert "WWW-Authenticate" not in api.headers
+
+    # Login page carries next through; POST returns there after sign-in.
+    login_page = client.get("/login?next=%2Fai%2Fgateway")
+    assert login_page.status_code == 200
+    assert 'name="next" value="/ai/gateway"' in login_page.text
+    signed_in = client.post(
+        "/login",
+        data={
+            "csrf_token": _csrf(client, "/login"),
+            "email": "owner@example.com",
+            "password": "correct-horse-battery",
+            "next": "/ai/gateway",
+        },
+        follow_redirects=False,
+    )
+    assert signed_in.status_code == 303
+    assert signed_in.headers["location"] == "/ai/gateway"
+
+
 def test_google_oauth_config_callback_stores_encrypted_tokens(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

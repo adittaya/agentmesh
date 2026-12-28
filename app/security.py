@@ -352,15 +352,28 @@ async def require_site_auth(
     # sign-up (and in legacy no-login deployments) keep the old behaviour so
     # existing fixtures and installs can bootstrap.
     if await db.scalar(select(User).limit(1)) is not None:
-        headers = (
-            {"WWW-Authenticate": 'Basic realm="AgentMesh"'}
-            if settings.dashboard_auth_enabled
-            else None
-        )
+        # One unified login experience: browsers go to the proper login page
+        # (with return-to), never a native Basic-auth popup. Non-browser
+        # clients still get a plain 401 (no WWW-Authenticate challenge, so no
+        # popup); proactive Basic credentials above remain accepted.
+        if "text/html" in request.headers.get("accept", ""):
+            from urllib.parse import quote
+
+            next_path = request.url.path
+            if request.url.query:
+                next_path = f"{next_path}?{request.url.query}"
+            if not next_path.startswith("/") or next_path.startswith("//"):
+                next_path = "/account"
+            # 303 via HTTPException: returning a Response from a dependency
+            # does not reliably short-circuit in this FastAPI version.
+            raise HTTPException(
+                status_code=status.HTTP_303_SEE_OTHER,
+                detail="Redirecting to login.",
+                headers={"Location": f"/login?next={quote(next_path, safe='')}"},
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Website authentication required.",
-            headers=headers,
         )
     return "anonymous"
 

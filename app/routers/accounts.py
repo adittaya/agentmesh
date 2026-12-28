@@ -69,15 +69,25 @@ async def signup(
     return RedirectResponse("/connections", status_code=303)
 
 
+def _safe_next(value: str) -> str:
+    """Accept only local redirect targets for post-login return-to."""
+
+    value = str(value or "")
+    if value.startswith("/") and not value.startswith("//") and "\\" not in value:
+        return value
+    return "/account"
+
+
 @public_router.get("/login")
 async def login_page(request: Request, db: DbDep) -> Any:
+    next_path = _safe_next(str(request.query_params.get("next") or ""))
     user_id = request.session.get("site_user_id")
     if user_id and await get_user_by_id(db, str(user_id)) is not None:
-        return RedirectResponse("/account", status_code=303)
+        return RedirectResponse(next_path, status_code=303)
     if await get_owner(db) is None:
         flash(request, "Create the owner account first.", "info")
         return RedirectResponse("/signup", status_code=303)
-    return render(request, "auth.html", mode="login", current_page="account")
+    return render(request, "auth.html", mode="login", current_page="account", next=next_path)
 
 
 # ── Auth verification endpoint for edge callers ─────────────────────────────
@@ -141,17 +151,21 @@ async def login(
     csrf_token: Annotated[str, Form()],
     email: Annotated[str, Form()],
     password: Annotated[str, Form()],
+    next: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
+    next_path = _safe_next(next)
     user = await authenticate_owner(db, email, password)
     if user is None:
         flash(request, "Invalid email or password.", "error")
-        return RedirectResponse("/login", status_code=303)
+        from urllib.parse import quote
+
+        return RedirectResponse(f"/login?next={quote(next_path, safe='')}", status_code=303)
     request.session["site_user_id"] = user.id
     request.session.pop(CSRF_SESSION_KEY, None)
     get_csrf_token(request)
     flash(request, f"Signed in as {user.email}.")
-    return RedirectResponse("/account", status_code=303)
+    return RedirectResponse(next_path, status_code=303)
 
 
 @dashboard_router.post("/logout")
