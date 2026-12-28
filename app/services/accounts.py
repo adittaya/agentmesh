@@ -566,7 +566,15 @@ async def delete_connection(db: AsyncSession, connection_id: str) -> bool:
 
 
 async def refresh_google_token(db: AsyncSession, connection: ProviderConnection) -> str:
-    stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    try:
+        stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    except Exception as exc:
+        raise AppError(
+            "Stored Google credential could not be read (the server secret may have changed). "
+            "Reconnect the account in Connected accounts.",
+            status_code=409,
+            code="google_reconnect_required",
+        ) from exc
     refresh_token = str(stored.get("refresh_token") or "")
     if not refresh_token:
         raise AppError(
@@ -588,7 +596,30 @@ async def refresh_google_token(db: AsyncSession, connection: ProviderConnection)
             headers={"Accept": "application/json"},
         )
     if response.status_code >= 400:
-        raise AppError("Google token refresh failed.", status_code=502, code="google_refresh_failed")
+        error = ""
+        try:
+            failure = response.json()
+            if isinstance(failure, dict):
+                error = str(failure.get("error") or "")
+        except ValueError:
+            pass
+        if error == "invalid_grant":
+            # Refresh token expired/revoked — the classic Testing-mode
+            # 7-day expiry. Mark the connection so the dashboard prompts a
+            # reconnect instead of silently failing every tool call.
+            connection.status = "expired"
+            await db.commit()
+            raise AppError(
+                "Google refresh token expired or was revoked (apps in Testing mode "
+                "expire after 7 days). Reconnect the account in Connected accounts.",
+                status_code=409,
+                code="google_reconnect_required",
+            )
+        raise AppError(
+            f"Google token refresh failed ({response.status_code}" + (f", {error}" if error else "") + ").",
+            status_code=502,
+            code="google_refresh_failed",
+        )
     data = response.json()
     access_token = str(data.get("access_token") or "")
     if not access_token:
@@ -712,7 +743,15 @@ async def resolve_active_token(db: AsyncSession, provider: str) -> tuple[str, Pr
     connection = await active_connection(db, provider)
     if connection is None:
         return "", None
-    stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    try:
+        stored = json.loads(decrypt_secret(connection.credential_encrypted))
+    except Exception as exc:
+        raise AppError(
+            "Stored credential could not be read (the server secret may have changed). "
+            "Reconnect the account in Connected accounts.",
+            status_code=409,
+            code="google_reconnect_required",
+        ) from exc
     access_token = str(stored.get("access_token") or "")
     if provider == "colab":
         expires_raw = stored.get("expires_at") or ""

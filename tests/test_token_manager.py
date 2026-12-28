@@ -515,3 +515,56 @@ def test_access_token_failure_redirects_without_showing_a_secret(
     assert response.headers["location"] == "/token-manager"
     assert NEW_ACCESS not in response.text
     assert OLD_REFRESH not in response.text
+
+
+def test_refresh_invalid_grant_marks_connection_expired(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Testing-mode refresh tokens expire ~7 days: refresh must mark the
+    connection expired and demand reconnect, not fail as a generic 502."""
+    from app.exceptions import AppError
+
+    _seed_owner(client)
+    _connect_google(client, monkeypatch)
+    client.portal.call(_expire_stored_access_token)
+
+    class _ErrResponse:
+        status_code = 400
+
+        def json(self) -> dict[str, Any]:
+            return {"error": "invalid_grant"}
+
+    class _ErrClient:
+        async def __aenter__(self) -> _ErrClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, *, data: dict[str, Any], headers: dict[str, str]) -> _ErrResponse:
+            return _ErrResponse()
+
+    monkeypatch.setattr("app.services.accounts.httpx.AsyncClient", lambda *a, **k: _ErrClient())
+
+    async def _resolve() -> str:
+        async with AsyncSessionLocal() as db:
+            token, _ = await resolve_active_token(db, "colab")
+            return token
+
+    with pytest.raises(AppError) as excinfo:
+        client.portal.call(_resolve)
+    assert excinfo.value.code == "google_reconnect_required"
+    assert excinfo.value.status_code == 409
+
+    async def _stored_status() -> str | None:
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    select(ProviderConnection)
+                    .where(ProviderConnection.provider == "colab")
+                    .order_by(ProviderConnection.created_at.desc())
+                )
+            ).scalars().first()
+            return row.status if row else None
+
+    assert client.portal.call(_stored_status) == "expired"

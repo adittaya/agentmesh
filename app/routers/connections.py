@@ -123,12 +123,22 @@ async def connections_page(request: Request, db: DbDep) -> Any:
             "A saved Google account reported a problem. Review it below and reconnect if needed.",
         )
     elif active_google:
-        google_status = _status(
-            "Connected",
-            "status-ok",
-            "This Google account is active. Colab and Drive tools can use it.",
-            str(active_google["account"] or active_google["label"] or "Google account"),
-        )
+        token_status = await google_token_status(db)
+        if token_status.get("connected") and not token_status.get("drive_scope_ok"):
+            google_status = _status(
+                "Connected (Colab only)",
+                "status-warn",
+                "This Google account is active for Colab, but Drive permissions were not granted. "
+                "Reconnect it and tick the Drive access boxes to enable the Drive MCP.",
+                str(active_google["account"] or active_google["label"] or "Google account"),
+            )
+        else:
+            google_status = _status(
+                "Connected",
+                "status-ok",
+                "This Google account is active. Colab and Drive tools can use it.",
+                str(active_google["account"] or active_google["label"] or "Google account"),
+            )
     elif google:
         google_status = _status(
             "Saved",
