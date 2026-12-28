@@ -103,7 +103,7 @@ const MAX_KEYS_PER_MODEL = 20;
 // for a minute after any TPM/RPM 429 (see lastQuota429At): a duplicate
 // resends the full input and doubles token burn exactly when the
 // per-minute token quota is the scarce resource.
-const HEDGE_DELAY_MS = 30000;
+const HEDGE_DELAY_MS = 120000;
 let lastQuota429At = 0;
 const DEFAULT_PROJECT = "default";
 const ALL_SCOPES = "*";
@@ -3363,6 +3363,7 @@ function generatorToResponse(gen, headers = {}) {
   const store = requestContext.getStore();
   const withStore = (fn) => (store ? requestContext.run(store, fn) : fn());
   let pending = null;
+
   const stream = new ReadableStream({
     async pull(controller) {
       return withStore(async () => {
@@ -3371,7 +3372,7 @@ function generatorToResponse(gen, headers = {}) {
         const TIMEOUT = Symbol("keepalive-timeout");
         const raced = await Promise.race([
           pending,
-          new Promise((resolve) => setTimeout(() => resolve(TIMEOUT), 10000)),
+          new Promise((resolve2) => setTimeout(() => resolve2(TIMEOUT), 10000)),
         ]);
         if (raced === TIMEOUT) {
           // SSE comment keepalive: ignored by all client parsers, but keeps
@@ -3397,10 +3398,71 @@ function generatorToResponse(gen, headers = {}) {
       });
     },
   });
+
+  // Cloudflare HTTP Workers remain active for streaming responses without
+  // waitUntil. waitUntil does not extend the CPU-time budget and is
+  // unnecessary here; the stream keeps the Worker alive while chunks flow.
   return new Response(stream, {
     status: 200,
     headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...headers },
   });
+}
+
+// ── Quota headroom recovery ────────────────────────────────────────────────
+// When no key currently has TPM headroom but the request fits within a
+// fresh project's TPM ceiling, wait for rolling-window recovery instead of
+// compacting history. Waiting preserves history; compaction loses it.
+// Returns the wait time in ms, or 0 if no wait is needed.
+async function waitForQuotaHeadroom(env, model, estTokens) {
+  const hint = modelTpmHint(model);
+  const ctxRaw = positiveInt(model.context_window);
+  const maxOut = positiveInt(model.max_output_tokens) || 0;
+  const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
+  const budgetVals = [hint, ctxHeadroom].filter((v) => v != null);
+  const budget = budgetVals.length ? Math.min(...budgetVals) : null;
+
+  // Request doesn't fit fresh-project ceiling — no amount of waiting helps.
+  if (budget == null || estTokens > budget) return 0;
+
+  const now = Date.now();
+  let earliestRecovery = null;
+
+  try {
+    const rows = await quotaRowsForModel(env, model.id).catch(() => new Map());
+    for (const row of rows.values()) {
+      if (!row.tpm_limit) continue;
+
+      const tpmExpired = row.tpm_window_start
+        ? now - new Date(row.tpm_window_start).getTime() >= 60000
+        : true;
+      if (tpmExpired) {
+        earliestRecovery = now;
+        break;
+      }
+
+      const tpmUsage = row.tpm_usage || 0;
+      const tpmReserved = row.tpm_reserved || 0;
+      const remaining = row.tpm_limit - tpmUsage - tpmReserved;
+
+      if (remaining >= estTokens) return 0; // headroom available now
+
+      if (row.tpm_window_start) {
+        const timeUntilReset =
+          new Date(row.tpm_window_start).getTime() + 60000 - now;
+        if (timeUntilReset > 0) {
+          if (earliestRecovery === null || timeUntilReset < earliestRecovery) {
+            earliestRecovery = timeUntilReset;
+          }
+        }
+      }
+    }
+  } catch { /* best effort */ }
+
+  if (earliestRecovery === null) {
+    earliestRecovery = 30000; // conservative fallback
+  }
+
+  return Math.min(Math.max(earliestRecovery, 1000), 60000);
 }
 
 // ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
@@ -3486,7 +3548,10 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   let rotation = String(profile?.credential_rotation || "round_robin");
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
 
-  for (const model of candidates) {
+  let retried = false;
+  retryLoop:
+  for (;;) {
+    for (const model of candidates) {
     const spec = await resolveProvider(env, model.provider_key);
     if (!spec) continue;
     const baseUrl = await effectiveBaseUrl(env, spec, profile);
@@ -3501,18 +3566,19 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
     const affinityRow = affinity?.sessionKey ? await fetchAffinity(env, affinity.sessionKey) : null;
     const boundCredentialId = affinityRow?.credential_id || "";
-    // Pre-flight oversize check: if the estimated input alone exceeds every
-    // available key's per-minute TPM budget (with margin for estimation
-    // error), no rotation can ever fit this request — fail fast with a
-    // clear message instead of burning upstream attempts on doomed keys.
+    // Pre-flight budget check: if the estimated input exceeds the tightest
+    // hard budget (fresh-project TPM ceiling, or context window minus max
+    // output headroom), no key rotation can make it fit without shrinking
+    // history. Skip to next model; compaction is handled as error recovery
+    // by maybeCompactPayload() in handleOpenAIChat.
     if (estTokens > 0) {
       const hint = modelTpmHint(model);
-      let maxEff = hint;
-      for (const row of quotaMap.values()) {
-        const lim = positiveInt(row.tpm_limit);
-        if (lim != null) maxEff = maxEff == null ? lim : Math.max(maxEff, lim);
-      }
-      if (maxEff != null && estTokens > maxEff * 1.25) {
+      const ctxRaw = positiveInt(model.context_window);
+      const maxOut = positiveInt(model.max_output_tokens) || 0;
+      const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
+      const budgetVals = [hint, ctxHeadroom].filter((v) => v != null);
+      const budget = budgetVals.length ? Math.min(...budgetVals) : null;
+      if (budget != null && estTokens > budget) {
         continue;
       }
       sawNonOversized = true;
@@ -3521,6 +3587,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     }
     const tried = new Set();
     const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
+    const thinkingModel = supportsGeminiThinking(model.capabilities_json);
 
     for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
       let credential = null;
@@ -3587,7 +3654,11 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       // account-wide limits; permanent failures throw.
       const runAttempts = async (cred, key, via = "primary") => {
         let verified = false;
-        const attemptsHere = 2 + (modelHasHints ? 1 : 0);
+        // Allow more attempts on the same credential for thinking models.
+        // Gemini Hydrogen thinking can take 60-120s; Cloudflare Workers
+        // timeout outbound requests at ~125s, so we need multiple retries
+        // on the same key before rotating.
+        const attemptsHere = 2 + (modelHasHints ? 1 : 0) + (thinkingModel ? 2 : 0);
         for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
           if (overSubrequestBudget(36)) break;
           const attemptStartedAt = Date.now();
@@ -3623,8 +3694,14 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
             await applyFailure(env, cred, decision, err, model, verified);
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
+            // For thinking models, retry on the same key more aggressively.
+            // Server errors (524/503) during thinking are transient and
+            // resolve when the model finishes thinking.
+            const thinkingRetry = thinkingModel &&
+              (decision.category === "overload" || decision.category === "server") &&
+              attempt + 1 < attemptsHere;
             const retrySameKey = (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category))
-              || ((decision.category === "overload" || decision.category === "server") && attempt + 1 < 2);
+              || thinkingRetry;
             logEvent("gateway_attempt", {
               model: model.provider_model_id, provider: model.provider_key,
               credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
@@ -3639,6 +3716,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               continue;
             }
             if (decision.category === "overload" || decision.category === "server") {
+              if (thinkingRetry) { await sleep(500 * (attempt + 1)); continue; }
               if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
               break; // try the next key in the pool
             }
@@ -3784,6 +3862,24 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       });
       return { result: hedged.value, model, credential: hedged.credential };
     }
+  }
+
+  // All models exhausted. If we haven't retried yet and the request fits
+  // within the fresh-project TPM ceiling, wait for rolling-window recovery
+  // instead of compacting — waiting preserves history; compaction loses it.
+  if (!retried && quotaBlocked) {
+    const firstModel = candidates[0];
+    if (firstModel) {
+      const waitMs = await waitForQuotaHeadroom(env, firstModel, estTokens);
+      if (waitMs > 0) {
+        retried = true;
+        await sleep(waitMs);
+        continue retryLoop;
+      }
+    }
+  }
+
+  break retryLoop;
   }
 
   if (!sawNonOversized && candidates.length > 0) {
@@ -4077,44 +4173,75 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
     // control for every streaming OpenCode/Codex session.
     let payload = buildOpenAIPayload(body);
     payload.stream = streaming;
-    let contextPrepared = false;
-    {
-      const comp = await maybeCompactPayload(env, payload, ctx.candidates?.[0]);
-      if (comp.compacted) {
-        payload = comp.payload;
-        contextPrepared = true;
-      }
-    }
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], payload.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
     const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
-    if (streaming) {
-      const specs = [];
-      for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
-      const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
-      if (!rawPossible) {
-        // Translated streaming (e.g. Gemini/Anthropic upstream): open lazily
-        // after the initial role chunk so slow-thinking upstreams don't stall
-        // response headers and trip client stream watchdogs.
-        return generatorToResponse(streamToOpenAISSE(
-          async () => (await executeWithRotation(env, execOpts)).result,
-          ctx.responseModel,
-          { contextPrepared, estimatedTokens: execOpts.estimatedTokens },
-        ));
+    let result;
+    try {
+      if (streaming) {
+        const specs = [];
+        for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+        const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
+        if (!rawPossible) {
+          // Translated streaming (e.g. Gemini/Anthropic upstream): open lazily
+          // after the initial role chunk so slow-thinking upstreams don't stall
+          // response headers and trip client stream watchdogs.
+          return generatorToResponse(streamToOpenAISSE(
+            async () => (await executeWithRotation(env, execOpts)).result,
+            ctx.responseModel,
+          ));
+        }
+        const { result: r } = await executeWithRotation(env, execOpts);
+        if (r.adapter === "openai_compatible") {
+          return new Response(r.resp.body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+          });
+        }
+        return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
       }
-      const { result } = await executeWithRotation(env, execOpts);
-      if (result.adapter === "openai_compatible") {
-        return new Response(result.resp.body, {
-          status: 200,
-          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
-        });
+      const { result: r, model: served } = await executeWithRotation(env, execOpts);
+      result = r;
+    } catch (err) {
+      // Only compact on quota/oversize errors; try all keys first before
+      // shrinking history. If compaction produces a smaller payload, retry
+      // once with the compacted history.
+      if (err.code === "quota_exhausted" || err.code === "context_too_large_for_quota") {
+        const comp = await maybeCompactPayload(env, payload, ctx.candidates?.[0]);
+        if (comp.compacted) {
+          payload = comp.payload;
+          execOpts.estimatedTokens = estimateTokens(payload);
+          if (streaming) {
+            const specs = [];
+            for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
+            const rawPossible = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "openai_compatible");
+            if (!rawPossible) {
+              return generatorToResponse(streamToOpenAISSE(
+                async () => (await executeWithRotation(env, execOpts)).result,
+                ctx.responseModel,
+              ));
+            }
+            const { result: r } = await executeWithRotation(env, execOpts);
+            if (r.adapter === "openai_compatible") {
+              return new Response(r.resp.body, {
+                status: 200,
+                headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+              });
+            }
+            return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
+          }
+          const { result: r, model: served } = await executeWithRotation(env, execOpts);
+          result = r;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
       }
-      return generatorToResponse(streamToOpenAISSE(result, ctx.responseModel, { contextPrepared, estimatedTokens: execOpts.estimatedTokens }));
     }
-    const { result, model: served } = await executeWithRotation(env, execOpts);
     return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
   } catch (err) {
     return openAIError(env, err);
@@ -4143,10 +4270,6 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const rawUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "anthropic");
     const internal = anthropicPayload(body);
-    {
-      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
-      if (comp.compacted) internal.messages = comp.payload.messages;
-    }
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
 
     const invoke = async (spec, apiKey, model, baseUrl) => {
@@ -4164,18 +4287,48 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
 
-    if (streaming && !rawUpstream) {
-      return generatorToResponse(streamToAnthropicSSE(
-        async () => (await executeWithRotation(env, {
-          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
-        })).result,
-        ctx.responseModel,
-      ));
-    }
+    let result;
+    try {
+      if (streaming && !rawUpstream) {
+        return generatorToResponse(streamToAnthropicSSE(
+          async () => (await executeWithRotation(env, {
+            candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
+          })).result,
+          ctx.responseModel,
+        ));
+      }
 
-    const { result } = await executeWithRotation(env, {
-      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
-    });
+      const { result: r, model: served } = await executeWithRotation(env, {
+        candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
+      });
+      result = r;
+
+    } catch (err) {
+      // Only compact on quota/oversize errors; try all keys first
+      if (err.code === "quota_exhausted" || err.code === "context_too_large_for_quota") {
+        const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
+        if (comp.compacted) {
+          internal.messages = comp.payload.messages;
+          execOpts.estimatedTokens = estimateTokens(internal);
+          if (streaming && !rawUpstream) {
+            return generatorToResponse(streamToAnthropicSSE(
+              async () => (await executeWithRotation(env, {
+                candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: execOpts.estimatedTokens, affinity,
+              })).result,
+              ctx.responseModel,
+            ));
+          }
+          const { result: r2 } = await executeWithRotation(env, {
+            candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: execOpts.estimatedTokens, affinity,
+          });
+          result = r2;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
 
     if (streaming) {
       if (rawUpstream) {
@@ -4219,22 +4372,51 @@ async function handleResponses(request, env, principal, profileRoute) {
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
     const internal = responsesToInternal(body);
-    {
-      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
-      if (comp.compacted) internal.messages = comp.payload.messages;
-    }
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
-    if (streaming) {
-      return generatorToResponse(streamToResponsesSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity })).result,
-        ctx.responseModel,
-      ));
+
+    let result;
+    try {
+      if (streaming) {
+        return generatorToResponse(streamToResponsesSSE(
+          async () => (await executeWithRotation(env, {
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+          })).result,
+          ctx.responseModel,
+        ));
+      }
+      const { result: r } = await executeWithRotation(env, {
+        candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+      });
+      result = r;
+    } catch (err) {
+      if (err.code === "quota_exhausted" || err.code === "context_too_large_for_quota") {
+        const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
+        if (comp.compacted) {
+          internal.messages = comp.payload.messages;
+          if (streaming) {
+            return generatorToResponse(streamToResponsesSSE(
+              async () => (await executeWithRotation(env, {
+                candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+              })).result,
+              ctx.responseModel,
+            ));
+          }
+          const { result: r2 } = await executeWithRotation(env, {
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+          });
+          result = r2;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
     }
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity });
+
     return jsonResponse(responsesFromInternal(result, ctx.responseModel));
   } catch (err) {
     return openAIError(env, err);
@@ -4251,10 +4433,6 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const nativeUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "gemini");
     const internal = geminiNativeToInternal(body);
-    {
-      const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
-      if (comp.compacted) internal.messages = comp.payload.messages;
-    }
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
     internal.stream = streaming;
 

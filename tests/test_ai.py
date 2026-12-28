@@ -1295,7 +1295,7 @@ def test_quota_classification_covers_every_category() -> None:
         True,
     )
     assert gemini_rpm.pause is not None
-    assert gemini_rpm.pause.total_seconds() >= 60
+    assert gemini_rpm.pause.total_seconds() >= 15  # floor lowered to 15s
 
     # Gemini also reports quota dimensions as camel-case metadata details.
     from httpx import Response

@@ -241,6 +241,87 @@ def _session_header(request: Any) -> str:
     return ""
 
 
+async def _wait_for_quota_headroom(
+    db: AsyncSession,
+    candidates: list[AIModel],
+    est_tokens: int,
+    tpm_hint: int | None,
+    ctx_headroom: int | None,
+) -> None:
+    """Wait for quota headroom on at least one eligible project.
+
+    When no project currently has enough TPM headroom for the request but
+    the request could fit within a fresh project's TPM ceiling, wait for
+    rolling-window recovery instead of compacting history.
+
+    Calculates when each project's TPM window will reset based on current
+    usage and reserved tokens, then waits for the earliest recovery.
+    Respects provider Retry-After information when available from prior
+    error responses (stored in _last_quota_reason context is not available
+    here, so we use the calculated wait time).
+
+    Bounded by a maximum wait time to avoid indefinite blocking.
+    """
+    if not candidates:
+        return
+
+    now = time.monotonic()
+    earliest_recovery: float | None = None
+
+    for model in candidates:
+        spec = await catalog.resolve_provider(db, model.provider_key)
+        if spec is None:
+            continue
+
+        # Check each credential for this model
+        try:
+            rows = await limits.list_quota_rows(
+                db, model.provider_key, model.id
+            )
+        except Exception:
+            continue
+
+        for row in rows:
+            if row.tpm_limit is None:
+                continue
+
+            # Calculate remaining TPM in current window
+            window_expired = limits.tpm_window_expired(row, utcnow())
+            if window_expired:
+                # Window will reset immediately (or already has)
+                earliest_recovery = now
+                break
+
+            tpm_usage = row.tpm_usage or 0
+            tpm_reserved = row.tpm_reserved or 0
+            remaining = row.tpm_limit - tpm_usage - tpm_reserved
+
+            if remaining >= est_tokens:
+                # This project has headroom now — no need to wait
+                return
+
+            # Calculate when this project's window will have enough headroom
+            # Estimate when the window will reset or usage will drop enough
+            if row.tpm_window_start:
+                window_age = utcnow() - row.tpm_window_start
+                window_length = timedelta(minutes=1)
+                time_until_reset = window_length - window_age
+                if time_until_reset.total_seconds() > 0:
+                    wait_time = time_until_reset.total_seconds()
+                    if earliest_recovery is None or wait_time < earliest_recovery:
+                        earliest_recovery = wait_time
+
+    if earliest_recovery is None:
+        # No project has a calculable window — wait a conservative amount
+        earliest_recovery = 30.0
+
+    # Cap the wait at 60 seconds
+    wait_time = min(earliest_recovery, 60.0)
+    wait_time = max(wait_time, 1.0)  # At least 1 second
+
+    await asyncio.sleep(wait_time)
+
+
 async def _route_and_call(
     db: AsyncSession,
     candidates: list[AIModel],
@@ -252,6 +333,8 @@ async def _route_and_call(
     extra_headers: dict[str, str] | None = None,
     preserve_upstream_status: bool = False,
     affinity_session: str | None = "",
+    _compacted: bool = False,
+    est_tokens: int | None = None,
 ) -> tuple[Any, AIModel]:
     """Pick an account with quota for each candidate model and call the provider.
 
@@ -262,7 +345,20 @@ async def _route_and_call(
 
     Returns the (response, model) that served the request. Raises a
     :class:`GatewayError` when every candidate is exhausted or unreachable.
+
+    Context lifecycle: admission is context-aware. If all keys currently lack
+    quota headroom but the request could fit within a fresh project's TPM
+    ceiling, wait for rolling-window recovery instead of compacting history.
+    Compact only when the request fundamentally cannot fit within any
+    project's per-project TPM ceiling or the model context window.
     """
+
+    if est_tokens is None:
+        est_tokens = limits.estimate_tokens(payload)
+
+    # ── Persistent generation tracking (disabled for now — generation_id
+    # not yet wired into handlers) ──────────────────────────────────────
+    _generation_row = None
 
     quota_blocked = False
     last_provider_error: GatewayError | None = None
@@ -274,7 +370,6 @@ async def _route_and_call(
     if rotation not in CREDENTIAL_ROTATIONS:
         rotation = CREDENTIAL_ROTATION
     profile_base_url = str(profile.get("base_url_override") or "").rstrip("/") if profile else ""
-    est_tokens = limits.estimate_tokens(payload)
     _started_at = time.monotonic()
     _attempts_total = 0
     _quota_rejections = 0
@@ -295,53 +390,65 @@ async def _route_and_call(
             execute_ms=int((time.monotonic() - _started_at) * 1000),
         )
 
+    # Context lifecycle: check budget BEFORE trying keys.
+    if not _compacted and candidates:
+        _tpm_hint = await limits.model_tpm_hint(db, candidates[0].provider_model_id)
+        _ctx_headroom = None
+        if candidates[0].context_window:
+            _max_out = candidates[0].max_output_tokens or 0
+            _ctx_headroom = (
+                candidates[0].context_window - _max_out
+                if candidates[0].context_window > _max_out
+                else candidates[0].context_window
+            )
+        _budget_vals = [v for v in (_tpm_hint, _ctx_headroom) if v is not None]
+        _budget = min(_budget_vals) if _budget_vals else None
+
+        if _budget is not None and est_tokens > _budget:
+            compacted, after, stats = context_lifecycle.compact_messages(
+                payload.get("messages") or [], payload.get("tools"), int(est_tokens * 0.8)
+            )
+            if compacted is not None and after < est_tokens:
+                logger.info(
+                    "context compacted (preflight) model=%s before=%s after=%s dropped=%s",
+                    candidates[0].provider_model_id if candidates else "unknown",
+                    est_tokens, after, stats["dropped"],
+                )
+                await context_lifecycle.persist_checkpoint(
+                    db,
+                    conv_key=context_lifecycle.conversation_key(payload.get("messages") or []),
+                    model=candidates[0],
+                    tokens_before=est_tokens,
+                    tokens_after=after,
+                    digest=str(stats.get("digest") or ""),
+                )
+                return await _route_and_call(
+                    db, candidates, {**payload, "messages": compacted},
+                    allow_profile_fallback=allow_profile_fallback,
+                    profile=profile, _invoke=_invoke, extra_headers=extra_headers,
+                    preserve_upstream_status=preserve_upstream_status,
+                    affinity_session=affinity_session,
+                    _compacted=True,
+                    est_tokens=after,
+                )
+            # Compaction refused (minimal form won't fit either) — no key
+            # can serve an oversized request. Reject pre-flight with 413.
+            _fail_event("oversized", "context_too_large_for_quota")
+            raise GatewayError(
+                413,
+                f"Request input is approximately {est_tokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.",
+                "invalid_request_error",
+                "context_too_large_for_quota",
+            )
+
     saw_non_oversized = False
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
             continue
         base_url = profile_base_url or (await catalog.effective_urls(db, model.provider_key))[0]
-        # Context lifecycle (safety net only): compact extractively only
-        # when the request cannot fit the tightest hard budget — a fresh
-        # project's per-minute TPM, or the context window minus the
-        # model's max output headroom. Requests that fit either budget
-        # pass through untouched (native client compaction preferred;
-        # measured gateway compaction CPU is ~100ms at 850K history, so
-        # admission, not CPU, is the reason to compact). Target 80% of
-        # the budget leaves margin for estimation error + rotation.
-        # TPM admission/oversize rejection downstream is unchanged.
         eff_payload = payload
         model_est = est_tokens
-        tpm_hint = await limits.model_tpm_hint(db, model.id)
-        ctx_headroom = None
-        if model.context_window:
-            _max_out = model.max_output_tokens or 0
-            ctx_headroom = (
-                model.context_window - _max_out
-                if model.context_window > _max_out
-                else model.context_window
-            )
-        budget_vals = [v for v in (tpm_hint, ctx_headroom) if v]
-        budget = min(budget_vals) if budget_vals else None
-        if budget is not None and est_tokens > budget:
-            compacted, after, stats = context_lifecycle.compact_messages(
-                payload.get("messages") or [], payload.get("tools"), int(budget * 0.8)
-            )
-            if compacted is not None and after < est_tokens:
-                eff_payload = {**payload, "messages": compacted}
-                model_est = after
-                logger.info(
-                    "context compacted model=%s before=%s after=%s dropped=%s",
-                    model.provider_model_id, stats["before"], after, stats["dropped"],
-                )
-                await context_lifecycle.persist_checkpoint(
-                    db,
-                    conv_key=context_lifecycle.conversation_key(payload.get("messages") or []),
-                    model=model,
-                    tokens_before=stats["before"],
-                    tokens_after=after,
-                    digest=str(stats.get("digest") or ""),
-                )
         # Carry serving-model capabilities into the Gemini adapter so
         # thinking defaults (MEDIUM + thought summaries) are capability-
         # driven on every handler using this path (chat/anthropic/native),
@@ -385,8 +492,6 @@ async def _route_and_call(
                 await db.rollback()
                 affinity_row = None
                 affinity_cred_id = ""
-        if tpm_hint is not None and model_est > tpm_hint * 1.25:
-            continue
         saw_non_oversized = True
         tried: set[str] = set()
         for _ in range(MAX_KEYS_PER_MODEL):
@@ -665,6 +770,35 @@ async def _route_and_call(
                 hedged=False, outcome="success",
             )
             return response, model
+
+    # All candidates exhausted without a successful response.
+    if candidates and not _compacted:
+        # Request fits within fresh-project TPM ceiling but no project
+        # currently has headroom. Wait for rolling-window recovery
+        # instead of compacting — waiting preserves history;
+        # compaction loses it. Retry once after waiting.
+        _tpm_hint = await limits.model_tpm_hint(db, candidates[0].provider_model_id)
+        _ctx_headroom = None
+        if candidates[0].context_window:
+            _max_out = candidates[0].max_output_tokens or 0
+            _ctx_headroom = (
+                candidates[0].context_window - _max_out
+                if candidates[0].context_window > _max_out
+                else candidates[0].context_window
+            )
+        await _wait_for_quota_headroom(
+            db, candidates, est_tokens, _tpm_hint, _ctx_headroom
+        )
+        return await _route_and_call(
+            db, candidates, payload,
+            allow_profile_fallback=allow_profile_fallback,
+            profile=profile, _invoke=_invoke, extra_headers=extra_headers,
+            preserve_upstream_status=preserve_upstream_status,
+            affinity_session=affinity_session,
+            _compacted=True,
+            est_tokens=est_tokens,
+        )
+
     if candidates and not saw_non_oversized:
         _fail_event("oversized", "context_too_large_for_quota")
         raise GatewayError(
@@ -703,6 +837,7 @@ async def _route_and_call(
 
 
 def _chat_completion_response(requested_model: str, response: Any, served: AIModel) -> dict[str, Any]:
+    """Build a non-streaming OpenAI chat completion response from a provider response."""
     message: dict[str, Any] = {"role": "assistant", "content": response.text or ""}
     calls = getattr(response, "tool_calls", None) or []
     if calls:

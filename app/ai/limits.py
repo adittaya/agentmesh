@@ -218,7 +218,7 @@ async def model_tpm_hint(db: AsyncSession, model_id: str) -> int | None:
     row = await db.scalar(
         select(AIModel).where(
             AIModel.project_id == get_project_id(db),
-            AIModel.id == model_id,
+            AIModel.provider_model_id == model_id,
         )
     )
     if row is None:
