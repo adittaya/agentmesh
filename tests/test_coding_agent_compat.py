@@ -752,6 +752,52 @@ def test_supports_thinking_tolerates_stored_capability_shapes() -> None:
     assert not _supports_thinking(None)
 
 
+def test_python_streaming_applies_thinking_defaults_from_capabilities(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python translated streaming must carry the serving model's
+    capabilities into the Gemini body builder (MEDIUM + includeThoughts
+    defaults), exactly like non-streaming. Regression: the streaming
+    body builder dropped _gemini_capabilities, so summaries never
+    appeared on the Python fallback path."""
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret"))
+
+    async def _add_reasoning_model() -> None:
+        async with AsyncSessionLocal() as db:
+            await catalog.add_manual_model(
+                db, "gemini", "gw-compat", "gw-compat",
+                ["text.chat", "text.reasoning"], context_window=8192,
+            )
+
+    client.portal.call(_add_reasoning_model)
+
+    calls = _mock_provider(
+        monkeypatch,
+        lambda req: httpx.Response(
+            200,
+            content=(
+                b'data: {"candidates": [{"content": {"parts": [{"text": "Planning.", "thought": true}]}}]}\n\n'
+                b'data: {"candidates": [{"content": {"parts": [{"text": "Done."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3}}\n\n'
+            ),
+            headers={"content-type": "text/event-stream"},
+        ),
+    )
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "hello"}],
+        "stream": True,
+    })
+    assert resp.status_code == 200, resp.text
+    assert "reasoning_content" in resp.text
+    sent = json.loads(calls[-1].content)
+    gen_cfg = sent["generationConfig"]
+    assert "_gemini_capabilities" not in gen_cfg
+    thinking = gen_cfg["thinkingConfig"]
+    assert thinking["thinkingLevel"] == "MEDIUM"
+    assert thinking["includeThoughts"] is True
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

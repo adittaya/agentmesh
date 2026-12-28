@@ -275,6 +275,15 @@ async def _route_and_call(
                     tokens_after=after,
                     digest=str(stats.get("digest") or ""),
                 )
+        # Carry serving-model capabilities into the Gemini adapter so
+        # thinking defaults (MEDIUM + thought summaries) are capability-
+        # driven on every handler using this path (chat/anthropic/native),
+        # matching routing.py. Internal key only; stripped before any
+        # upstream body is built.
+        if model.provider_key == "gemini":
+            _caps = catalog.loads(getattr(model, "capabilities_json", "[]") or "[]", [])
+            if _caps:
+                eff_payload = {**eff_payload, "_gemini_capabilities": _caps}
         if tpm_hint is not None and model_est > tpm_hint * 1.25:
             continue
         saw_non_oversized = True

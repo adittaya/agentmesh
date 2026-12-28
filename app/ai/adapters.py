@@ -1500,7 +1500,7 @@ class ChatStream:
             await self.client.aclose()
 
 
-_INTERNAL_KEYS: frozenset[str] = frozenset({"_protocol"})
+_INTERNAL_KEYS: frozenset[str] = frozenset({"_protocol", "_gemini_capabilities"})
 
 
 def _merge_stream_body(body: dict[str, Any], model: str) -> dict[str, Any]:
@@ -1553,6 +1553,11 @@ def _native_stream_body(
         "stream": True,
         "tools": merged.get("tools") or [],
     }
+    # Carry capability metadata explicitly (stripped from merged options
+    # via _INTERNAL_KEYS): _gemini_chat_body keys thinking defaults off
+    # it, and dropping it here silently disabled summaries on streaming.
+    if body.get("_gemini_capabilities") is not None:
+        payload["_gemini_capabilities"] = body["_gemini_capabilities"]
     if spec.adapter == "gemini":
         return (
             f"{base}/models/{_model_id(model)}:streamGenerateContent?alt=sse",
