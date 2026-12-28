@@ -952,6 +952,125 @@ def test_compaction_pins_recent_image_and_marks_omitted_ones() -> None:
     assert new_msgs[-1]["content"] == "Continue."
 
 
+def test_parse_rate_limit_headers_provider_quirks() -> None:
+    """Official header semantics differ per provider (Groq requests header
+    is RPD; Mistral req-minute; Fireworks prompt-TPM; Anthropic input-TPM
+    fallback) — hints fill only unknown limits, never override."""
+    from app.ai.limits import parse_rate_limit_headers
+
+    groq = parse_rate_limit_headers(
+        {"x-ratelimit-limit-requests": "14400", "x-ratelimit-limit-tokens": "18000"},
+        provider_key="groq",
+    )
+    assert groq == {"rpd_limit": 14400, "tpm_limit": 18000}
+    standard = parse_rate_limit_headers({"x-ratelimit-limit-requests": "60"})
+    assert standard == {"rpm_limit": 60}
+    mistral = parse_rate_limit_headers({"x-ratelimit-limit-req-minute": "120"})
+    assert mistral == {"rpm_limit": 120}
+    fireworks = parse_rate_limit_headers({"x-ratelimit-limit-tokens-prompt": "216000000"})
+    assert fireworks == {"tpm_limit": 216000000}
+    anthropic_input_only = parse_rate_limit_headers(
+        {"anthropic-ratelimit-input-tokens-limit": "2000000"}
+    )
+    assert anthropic_input_only == {"tpm_limit": 2000000}
+    anthropic_combined_wins = parse_rate_limit_headers({
+        "anthropic-ratelimit-tokens-limit": "3000000",
+        "anthropic-ratelimit-input-tokens-limit": "2000000",
+    })
+    assert anthropic_combined_wins == {"tpm_limit": 3000000}
+
+
+def test_retry_after_ms_header_parsed() -> None:
+    """OpenAI/Azure send the wait as retry-after-ms (documented precedence
+    over Retry-After); ignoring it mis-paces rotation cooldowns."""
+    from app.ai.adapters import _response_error
+
+    resp = httpx.Response(
+        429,
+        json={"error": {"message": "slow down", "code": "slow_down"}},
+        headers={"retry-after-ms": "56000", "retry-after": "99"},
+    )
+    err = _response_error(resp)
+    assert err.retry_after == 56.0
+
+
+def test_classify_402_is_credits_rotatable() -> None:
+    """402 billing blocks (Mistral family) rotate to another key/org like
+    credits instead of failing permanently on the first key."""
+    from app.ai import quota
+
+    err = ProviderCallError("Payment required: out of credits", code="invalid_request", status_code=402)
+    decision = quota.classify_error(err)
+    assert decision.category == quota.CREDITS
+    assert decision.rotate is True
+
+
+def test_capability_text_scope_guard() -> None:
+    """Embedding-only / image-output models must not inherit text.chat from
+    provider defaults (text-out gateway scope)."""
+    from app.ai.capabilities import build_capability_states, effective_capabilities
+
+    embed_states = build_capability_states(
+        "gemini", {"supportedGenerationMethods": ["embedContent", "countTokens"]}
+    )
+    embed_caps = effective_capabilities(embed_states)
+    assert "embedding.text" in embed_caps
+    assert "text.chat" not in embed_caps
+
+    image_states = build_capability_states(
+        "openrouter",
+        {"architecture": {"input_modalities": ["text"], "output_modalities": ["image"]}},
+    )
+    image_caps = effective_capabilities(image_states)
+    assert "image.generation" in image_caps
+    assert "text.chat" not in image_caps
+
+    chat_states = build_capability_states(
+        "gemini", {"supportedGenerationMethods": ["generateContent", "streamGenerateContent"]}
+    )
+    assert "text.chat" in effective_capabilities(chat_states)
+
+
+def test_max_tokens_normalized_per_provider(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Client max_tokens/max_completion_tokens spelling is renamed to the
+    field each provider expects (OpenAI: max_completion_tokens;
+    DeepSeek: max_tokens) on the non-streaming path."""
+    _signin(client)
+    client.portal.call(lambda: _add_key("openai", "sk-test-openai"))
+    client.portal.call(lambda: _add_key("deepseek", "sk-test-deepseek"))
+    client.portal.call(lambda: _add_model("openai", "gw-openai"))
+    client.portal.call(lambda: _add_model("deepseek", "gw-deepseek"))
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        })
+
+    calls = _mock_provider(monkeypatch, handler)
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-openai",
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 50,
+    })
+    assert resp.status_code == 200, resp.text
+    sent_openai = json.loads(calls[-1].content)
+    assert sent_openai["max_completion_tokens"] == 50
+    assert "max_tokens" not in sent_openai
+
+    resp2 = client.post("/v1/chat/completions", json={
+        "model": "gw-deepseek",
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_completion_tokens": 60,
+    })
+    assert resp2.status_code == 200, resp2.text
+    sent_deepseek = json.loads(calls[-1].content)
+    assert sent_deepseek["max_tokens"] == 60
+    assert "max_completion_tokens" not in sent_deepseek
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

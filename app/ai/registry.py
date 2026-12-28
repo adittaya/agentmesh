@@ -26,6 +26,10 @@ class ProviderSpec:
     extra_headers: dict[str, str] = field(default_factory=dict)
     streaming: bool = True
     notes: str = ""
+    # Body field this provider's chat endpoint expects for the output-token
+    # cap ("max_tokens" vs "max_completion_tokens"); "" = adapter translates
+    # natively (gemini/anthropic) or unknown/custom (pass client field as-is).
+    max_tokens_field: str = ""
 
 
 PROVIDERS: dict[str, ProviderSpec] = {
@@ -37,6 +41,8 @@ PROVIDERS: dict[str, ProviderSpec] = {
         models_path="/models",
         operations=("chat", "complete", "embed", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
+        # No max_tokens normalization: OpenRouter accepts both spellings,
+        # so client fields pass through verbatim.
         notes="Model capabilities are read from OpenRouter's rich /models metadata.",
     ),
     "openai": ProviderSpec(
@@ -48,6 +54,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "embed", "image", "speech", "transcribe", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
         notes="Images, speech and transcription use the native OpenAI endpoints.",
+        max_tokens_field="max_completion_tokens",
     ),
     "gemini": ProviderSpec(
         key="gemini",
@@ -70,6 +77,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "transcribe", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
         notes="Fast OpenAI-compatible inference with a native transcription endpoint.",
+        max_tokens_field="max_completion_tokens",
     ),
     "anthropic": ProviderSpec(
         key="anthropic",
@@ -90,6 +98,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         models_path="/models",
         operations=("chat", "complete", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
+        max_tokens_field="max_tokens",
     ),
     "xai": ProviderSpec(
         key="xai",
@@ -99,6 +108,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         models_path="/models",
         operations=("chat", "complete", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
+        max_tokens_field="max_tokens",
     ),
     "mistral": ProviderSpec(
         key="mistral",
@@ -109,6 +119,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "embed", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
         notes="OpenAI-compatible; model entries carry capabilities and type fields.",
+        max_tokens_field="max_tokens",
     ),
     "together": ProviderSpec(
         key="together",
@@ -119,6 +130,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "embed", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
         notes="OpenAI-compatible inference and embedding endpoints.",
+        max_tokens_field="max_tokens",
     ),
     "fireworks": ProviderSpec(
         key="fireworks",
@@ -129,6 +141,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         operations=("chat", "complete", "embed", "tool_call"),
         default_capabilities=("text.chat", "text.completion", "text.generation"),
         notes="OpenAI-compatible; serverless and on-demand deployments.",
+        max_tokens_field="max_tokens",
     ),
 }
 

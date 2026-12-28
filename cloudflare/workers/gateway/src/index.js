@@ -84,15 +84,15 @@ function credentialRef(id) {
 // ── Registry (mirrors app/ai/registry.py) ────────────────────────────────────
 const PROVIDERS = {
   openrouter: { key: "openrouter", adapter: "openai_compatible", base_url: "https://openrouter.ai/api/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
-  openai: { key: "openai", adapter: "openai_compatible", base_url: "https://api.openai.com/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  openai: { key: "openai", adapter: "openai_compatible", base_url: "https://api.openai.com/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_completion_tokens" },
   gemini: { key: "gemini", adapter: "gemini", base_url: "https://generativelanguage.googleapis.com/v1beta", auth_header: "x-goog-api-key", auth_scheme: "", extra_headers: {} },
-  groq: { key: "groq", adapter: "openai_compatible", base_url: "https://api.groq.com/openai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  groq: { key: "groq", adapter: "openai_compatible", base_url: "https://api.groq.com/openai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_completion_tokens" },
   anthropic: { key: "anthropic", adapter: "anthropic", base_url: "https://api.anthropic.com/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: { "anthropic-version": "2023-06-01" } },
-  deepseek: { key: "deepseek", adapter: "openai_compatible", base_url: "https://api.deepseek.com", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
-  xai: { key: "xai", adapter: "openai_compatible", base_url: "https://api.x.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
-  mistral: { key: "mistral", adapter: "openai_compatible", base_url: "https://api.mistral.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
-  together: { key: "together", adapter: "openai_compatible", base_url: "https://api.together.xyz/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
-  fireworks: { key: "fireworks", adapter: "openai_compatible", base_url: "https://api.fireworks.ai/inference/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} },
+  deepseek: { key: "deepseek", adapter: "openai_compatible", base_url: "https://api.deepseek.com", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_tokens" },
+  xai: { key: "xai", adapter: "openai_compatible", base_url: "https://api.x.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_tokens" },
+  mistral: { key: "mistral", adapter: "openai_compatible", base_url: "https://api.mistral.ai/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_tokens" },
+  together: { key: "together", adapter: "openai_compatible", base_url: "https://api.together.xyz/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_tokens" },
+  fireworks: { key: "fireworks", adapter: "openai_compatible", base_url: "https://api.fireworks.ai/inference/v1", auth_header: "Authorization", auth_scheme: "Bearer", extra_headers: {} , max_tokens_field: "max_tokens" },
 };
 
 const DEFAULT_TIMEOUT_MS = 90000;
@@ -594,7 +594,7 @@ async function quotaRowsForModel(env, modelId) {
   let rows;
   try {
     rows = await sbSelect(env, "ai_credential_model_quotas", {
-      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start",
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start,quota_mode,header_limits_json",
       filters,
       limit: 500,
     });
@@ -1082,7 +1082,7 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
 // semantics handled by caller passing est for streams), failure releases
 // the reservation without counting usage. Local quotaMap row is mutated
 // synchronously; persistence is tracked fire-and-forget (budget-gated).
-function settleReservation(env, credential, model, quotaMap, est, actualTokens) {
+function settleReservation(env, credential, model, quotaMap, est, actualTokens, headersObj = null) {
   releaseInFlight(credential.id, model.id, est);
   if (!quotaMap || !(est > 0)) return;
   const row = quotaMap.get(credential.id);
@@ -1099,14 +1099,31 @@ function settleReservation(env, credential, model, quotaMap, est, actualTokens) 
   if (actualTokens != null) {
     row.tpm_usage = (row.tpm_usage || 0) + Math.max(0, Math.floor(actualTokens));
   }
+  // Provider-advertised limits from response headers (mirrors Python
+  // reconcile_quota): stored for visibility, and in automatic mode they
+  // fill still-unknown limits only — operator-configured values win.
+  const parsedHeaders = parseRateLimitHeaders(headersObj, model?.provider_key);
+  const patch = {
+    tpm_reserved: row.tpm_reserved,
+    tpm_usage: row.tpm_usage || 0,
+    tpm_window_start: row.tpm_window_start,
+    updated_at: nowIso,
+  };
+  if (Object.keys(parsedHeaders).length) {
+    row.header_limits_json = JSON.stringify(parsedHeaders);
+    patch.header_limits_json = row.header_limits_json;
+    if (row.quota_mode === "automatic") {
+      for (const field of ["rpm_limit", "rpd_limit", "tpm_limit"]) {
+        if (parsedHeaders[field] != null && row[field] == null) {
+          row[field] = parsedHeaders[field];
+          patch[field] = parsedHeaders[field];
+        }
+      }
+    }
+  }
   row.updated_at = nowIso;
   if (row.id && subrequestBudgetOk()) {
-    track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, {
-      tpm_reserved: row.tpm_reserved,
-      tpm_usage: row.tpm_usage || 0,
-      tpm_window_start: row.tpm_window_start,
-      updated_at: nowIso,
-    }));
+    track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
   }
 }
 
@@ -1239,6 +1256,9 @@ function classifyError(error) {
   if (status === 401 || status === 403 || error.code === "invalid_credential") {
     return { category: "invalid", scope: "key", retryable: false, rotate: true, status: "invalid", pauseMs: null, resetAt: null };
   }
+  if (status === 402) {
+    return { category: "credits", scope: "key", retryable: true, rotate: true, status: "quota_exhausted", pauseMs: 6 * 3600000, resetAt: null };
+  }
   if ([400, 404, 413, 422].includes(status) || ["invalid_request", "capability_unsupported"].includes(error.code)) {
     return { category: "permanent", scope: "key", retryable: false, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
   }
@@ -1354,6 +1374,58 @@ function retryAfterSeconds(value) {
   return null;
 }
 
+function retryAfterMsSeconds(value) {
+  if (value == null || value === "") return null;
+  const ms = parseFloat(String(value).trim());
+  return Number.isFinite(ms) ? Math.max(0, ms / 1000) : null;
+}
+
+function headerRetryAfter(headers) {
+  // OpenAI/Azure documented precedence: retry-after-ms, then Retry-After.
+  return retryAfterMsSeconds(headers.get("retry-after-ms")) ?? retryAfterSeconds(headers.get("retry-after"));
+}
+
+function pickRateLimitHeaders(headers) {
+  const out = {};
+  try {
+    headers?.forEach?.((v, k) => {
+      const key = String(k).toLowerCase();
+      if (key.includes("ratelimit") || key === "retry-after" || key === "retry-after-ms") out[key] = String(v);
+    });
+  } catch { /* noop */ }
+  return out;
+}
+
+function parseRateLimitHeaders(headers, providerKey = "") {
+  // Mirrors app/ai/limits.py parse_rate_limit_headers (incl. Groq's
+  // requests-header meaning RPD, Mistral req-minute, Fireworks
+  // prompt-TPM and Anthropic input-token fallbacks).
+  if (!headers || typeof headers !== "object") return {};
+  const lower = {};
+  for (const [k, v] of Object.entries(headers)) lower[String(k).toLowerCase()] = String(v).trim();
+  const positive = (key) => {
+    const n = parseInt(lower[key] || "", 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const out = {};
+  const requestsTarget = String(providerKey || "").toLowerCase() === "groq" ? "rpd_limit" : "rpm_limit";
+  for (const key of ["x-ratelimit-limit-requests", "anthropic-ratelimit-requests-limit", "x-ratelimit-limit-requests-per-minute", "x-ratelimit-limit-req-minute"]) {
+    const val = positive(key);
+    if (val != null) { out[requestsTarget] = val; break; }
+  }
+  for (const key of ["x-ratelimit-limit-tokens", "anthropic-ratelimit-tokens-limit", "x-ratelimit-limit-tokens-per-minute", "anthropic-ratelimit-input-tokens-limit", "x-ratelimit-limit-tokens-prompt"]) {
+    const val = positive(key);
+    if (val != null) { out.tpm_limit = val; break; }
+  }
+  if (out.rpd_limit == null) {
+    for (const key of ["x-ratelimit-limit-requests-day", "x-ratelimit-limit-rpd"]) {
+      const val = positive(key);
+      if (val != null) { out.rpd_limit = val; break; }
+    }
+  }
+  return out;
+}
+
 async function responseError(resp) {
   let detail = "";
   let retryHint = null;
@@ -1385,11 +1457,11 @@ async function responseError(resp) {
     return new ProviderError(`Invalid or unauthorized API key: ${message}`, { code: "invalid_credential", statusCode: status });
   }
   if (status === 429) {
-    const headerRetry = retryAfterSeconds(resp.headers.get("retry-after"));
+    const headerRetry = headerRetryAfter(resp.headers);
     return new ProviderError(`Rate limited: ${message}`, { code: "rate_limited", statusCode: status, retryable: true, retryAfter: headerRetry != null ? headerRetry : retryHint });
   }
   if (status === 408 || status >= 500) {
-    return new ProviderError(`Provider unavailable: ${message}`, { code: "provider_unavailable", statusCode: status, retryable: true, retryAfter: retryAfterSeconds(resp.headers.get("retry-after")) });
+    return new ProviderError(`Provider unavailable: ${message}`, { code: "provider_unavailable", statusCode: status, retryable: true, retryAfter: headerRetryAfter(resp.headers) });
   }
   return new ProviderError(`Provider rejected the request: ${message}`, { code: "invalid_request", statusCode: status });
 }
@@ -1512,12 +1584,24 @@ function openaiMessages(messages, prompt, system) {
   return result;
 }
 
+function normalizeMaxTokens(body, spec) {
+  const field = spec?.max_tokens_field || "";
+  if (!field || !body || typeof body !== "object") return body;
+  const other = field === "max_completion_tokens" ? "max_tokens" : "max_completion_tokens";
+  // Rename only a lone wrong spelling; both present = forward verbatim.
+  if (other in body && !(field in body)) {
+    body[field] = body[other];
+    delete body[other];
+  }
+  return body;
+}
+
 function openaiChatUpstreamBody(spec, modelRow, payload) {
   const body = { model: cleanModelId(modelRow.provider_model_id), messages: openaiMessages(payload.messages, payload.prompt || "", payload.system) };
   for (const [k, v] of Object.entries(payload.options || {})) if (v !== undefined && v !== null) body[k] = v;
   if (Array.isArray(payload.tools) && payload.tools.length) body.tools = payload.tools;
   body.stream = false;
-  return body;
+  return normalizeMaxTokens(body, spec);
 }
 
 // ── Gemini translation (ports _gemini_* in adapters.py) ─────────────────────
@@ -2389,6 +2473,7 @@ async function callOpenAICompatible(spec, apiKey, modelRow, payload, baseUrl) {
     tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls.filter((c) => c && typeof c === "object") : [],
     usage: data.usage && typeof data.usage === "object" ? data.usage : {},
     model_id: modelRow.provider_model_id,
+    response_headers: pickRateLimitHeaders(resp.headers),
   };
 }
 
@@ -2427,6 +2512,7 @@ async function callGemini(spec, apiKey, modelRow, payload, baseUrl) {
     tool_calls: toolCalls,
     usage: data.usageMetadata && typeof data.usageMetadata === "object" ? data.usageMetadata : {},
     model_id: modelRow.provider_model_id,
+    response_headers: pickRateLimitHeaders(resp.headers),
   };
 }
 
@@ -2451,6 +2537,7 @@ async function callAnthropic(spec, apiKey, modelRow, payload, baseUrl) {
     tool_calls: toolCalls,
     usage: data.usage && typeof data.usage === "object" ? data.usage : {},
     model_id: modelRow.provider_model_id,
+    response_headers: pickRateLimitHeaders(resp.headers),
   };
 }
 
@@ -2480,7 +2567,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
   let url; let body;
   if (spec.adapter === "openai_compatible") {
     url = `${baseUrl}/chat/completions`;
-    body = buildMergedStreamBody(rawClientBody, modelRow.provider_model_id);
+    body = buildMergedStreamBody(rawClientBody, modelRow.provider_model_id, spec);
   } else if (spec.adapter === "gemini") {
     url = `${baseUrl}/models/${cleanModelId(modelRow.provider_model_id)}:streamGenerateContent?alt=sse`;
     await primeSignatureVault(payload).catch(() => {});
@@ -2497,7 +2584,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
   return { resp, adapter: spec.adapter, toolNameMap: payload?._geminiToolNameMap || null };
 }
 
-function buildMergedStreamBody(clientBody, providerModelId) {
+function buildMergedStreamBody(clientBody, providerModelId, spec = null) {
   const merged = {};
   for (const [k, v] of Object.entries(clientBody || {})) {
     if (k === "extra_body" || k === "_protocol" || v == null) continue;
@@ -2511,7 +2598,7 @@ function buildMergedStreamBody(clientBody, providerModelId) {
   delete merged.options;
   merged.model = cleanModelId(providerModelId);
   merged.stream = true;
-  return merged;
+  return normalizeMaxTokens(merged, spec);
 }
 
 async function* sseDataPayloads(bodyStream) {
@@ -3370,7 +3457,10 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               tokens_source: mapped ? "provider" : "estimate",
             });
             const actual = mapped ? mapped.prompt_tokens : estTokens;
-            settleReservation(env, cred, model, quotaMap, estTokens, actual);
+            const respHeaders = value?.resp?.headers
+              ? pickRateLimitHeaders(value.resp.headers)
+              : (value?.response_headers || null);
+            settleReservation(env, cred, model, quotaMap, estTokens, actual, respHeaders);
             return { value };
           } catch (err) {
             if (!(err instanceof ProviderError)) {

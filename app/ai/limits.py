@@ -135,35 +135,50 @@ def usage_total_tokens(usage: dict[str, Any] | None) -> int | None:
     return int(in_tok or 0) + int(out_tok or 0)
 
 
-def parse_rate_limit_headers(headers: dict[str, str] | None) -> dict[str, int]:
-    """Extract trustworthy RPM/RPD/TPM limits from standard provider headers."""
+def parse_rate_limit_headers(
+    headers: dict[str, str] | None, provider_key: str | None = None
+) -> dict[str, int]:
+    """Extract trustworthy RPM/RPD/TPM limits from standard provider headers.
+
+    Provider quirks (official docs): Groq's ``x-ratelimit-limit-requests``
+    always refers to requests-per-DAY; Mistral advertises
+    ``x-ratelimit-limit-req-minute``; Fireworks advertises prompt-TPM via
+    ``x-ratelimit-limit-tokens-prompt``; Anthropic additionally sends a
+    separate input-token limit. Operator-configured limits always win —
+    callers only fill NULL fields from these hints.
+    """
     if not headers:
         return {}
     lower = {str(k).lower(): str(v).strip() for k, v in headers.items() if v is not None}
     out: dict[str, int] = {}
+    requests_target = "rpd_limit" if str(provider_key or "").lower() == "groq" else "rpm_limit"
     for key in (
         "x-ratelimit-limit-requests",
         "anthropic-ratelimit-requests-limit",
         "x-ratelimit-limit-requests-per-minute",
+        "x-ratelimit-limit-req-minute",
     ):
         val = _positive_int(lower.get(key))
         if val is not None:
-            out["rpm_limit"] = val
+            out[requests_target] = val
             break
     for key in (
         "x-ratelimit-limit-tokens",
         "anthropic-ratelimit-tokens-limit",
         "x-ratelimit-limit-tokens-per-minute",
+        "anthropic-ratelimit-input-tokens-limit",
+        "x-ratelimit-limit-tokens-prompt",
     ):
         val = _positive_int(lower.get(key))
         if val is not None:
             out["tpm_limit"] = val
             break
-    for key in ("x-ratelimit-limit-requests-day", "x-ratelimit-limit-rpd"):
-        val = _positive_int(lower.get(key))
-        if val is not None:
-            out["rpd_limit"] = val
-            break
+    if "rpd_limit" not in out:
+        for key in ("x-ratelimit-limit-requests-day", "x-ratelimit-limit-rpd"):
+            val = _positive_int(lower.get(key))
+            if val is not None:
+                out["rpd_limit"] = val
+                break
     return out
 
 
@@ -514,6 +529,7 @@ async def reconcile_quota(
     response_headers: dict[str, str] | None = None,
     succeeded: bool = True,
     rate_limited: bool = False,
+    provider_key: str | None = None,
 ) -> None:
     """Release reservation/concurrency and reconcile actual token usage & headers."""
 
@@ -537,7 +553,7 @@ async def reconcile_quota(
         if release_concurrency:
             row.active_concurrency = max(0, (row.active_concurrency or 0) - 1)
 
-        parsed_headers = parse_rate_limit_headers(response_headers)
+        parsed_headers = parse_rate_limit_headers(response_headers, provider_key)
         if parsed_headers:
             row.header_limits_json = json.dumps(parsed_headers, separators=(",", ":"))
             if row.quota_mode == "automatic":

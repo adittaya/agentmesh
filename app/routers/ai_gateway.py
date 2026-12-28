@@ -507,14 +507,21 @@ async def _route_and_call(
                 continue
             await mark_success(db, credential)
             _actual_tokens = limits.usage_total_tokens(getattr(response, "usage", None))
+            _resp_headers = getattr(response, "response_headers", None)
+            if not _resp_headers and getattr(response, "response", None) is not None:
+                try:
+                    _resp_headers = dict(response.response.headers)
+                except Exception:
+                    _resp_headers = None
             await limits.reconcile_quota(
                 db, credential.id, model.id,
                 reserved_tokens=model_est,
                 actual_tokens=_actual_tokens,
                 release_concurrency=True,
-                response_headers=getattr(response, "response_headers", None),
+                response_headers=_resp_headers or None,
                 succeeded=True,
                 rate_limited=False,
+                provider_key=model.provider_key,
             )
             _log_event(
                 "gateway_timing",

@@ -150,6 +150,21 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             detail=message or "The provider rejected this API key.",
         )
 
+    # Billing/payment required (Mistral 402 family, spend-cap style blocks):
+    # this key/account cannot pay right now, but another key (different
+    # org/project) may — rotate like credits instead of failing permanently.
+    if status == 402:
+        return QuotaDecision(
+            category=CREDITS,
+            scope="key",
+            retryable=True,
+            rotate=True,
+            status="quota_exhausted",
+            pause=timedelta(hours=6),
+            reset_at=None,
+            detail=message or "The provider reports a billing or spend limit for this key.",
+        )
+
     # Deterministic client/config errors: never worth repeating.
     if status in (400, 404, 413, 422) or error.code in ("invalid_request", "capability_unsupported"):
         return QuotaDecision(

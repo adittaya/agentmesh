@@ -529,6 +529,30 @@ def build_capability_states(
         for key in ("text.chat", "text.generation", "text.completion"):
             mark(key, "supported", "provider_api", "modality_mapping", "medium", "text in/out modalities", specificity=1)
 
+    # 3b. Text-out scope guard: AgentMesh serves text generation (vision
+    # input allowed). Provider defaults mark every model text-capable,
+    # which leaks embedding/image/audio-only models into chat routing.
+    # When the provider itself declares only non-generation endpoints, or
+    # declares output modalities with no text, the defaults lose.
+    # Administrator overrides still win (applied last, section 9).
+    _declared = {str(item).lower() for item in normalized_endpoints}
+    _has_generation_ep = any(
+        any(tok in item for tok in ("chat", "generate", "completion", "messages", "responses"))
+        for item in _declared
+    )
+    _has_non_text_ep = any(
+        any(tok in item for tok in ("embed", "/images", "/videos", "speech", "tts", "transcri", "rerank", "audio"))
+        for item in _declared
+    )
+    if _declared and _has_non_text_ep and not _has_generation_ep:
+        for key in ("text.chat", "text.generation", "text.completion"):
+            mark(key, "unsupported", "provider_api", "endpoint_mapping", "high",
+                 "provider declares only non-generation endpoints", specificity=2)
+    if output_modalities and "text" not in output_modalities:
+        for key in ("text.chat", "text.generation", "text.completion"):
+            mark(key, "unsupported", "provider_api", "modality_mapping", "high",
+                 "declared output modalities contain no text", specificity=2)
+
     # 4. Supported parameters / features (OpenRouter's supported_parameters is
     # the richest verified source; custom providers may use either key).
     params = (

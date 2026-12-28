@@ -39,6 +39,7 @@ def _from_registry(provider_key: str) -> dict[str, Any] | None:
         "models_path": spec.models_path,
         "operations": list(spec.operations),
         "streaming": spec.streaming,
+        "max_tokens_field": spec.max_tokens_field,
         "known": True,
         "source": f"registry:{spec.key}",
         "message": "",
@@ -55,6 +56,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "",
     },
     "api.openai.com": {
         "adapter": "openai_compatible",
@@ -63,6 +65,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "image", "speech", "transcribe", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_completion_tokens",
     },
     "generativelanguage.googleapis.com": {
         "adapter": "gemini",
@@ -71,6 +74,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "",
     },
     "api.anthropic.com": {
         "adapter": "anthropic",
@@ -80,6 +84,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "vision", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "",
     },
     "api.groq.com": {
         "adapter": "openai_compatible",
@@ -88,6 +93,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "transcribe", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_completion_tokens",
     },
     "api.deepseek.com": {
         "adapter": "openai_compatible",
@@ -96,6 +102,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.mistral.ai": {
         "adapter": "openai_compatible",
@@ -104,6 +111,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.x.ai": {
         "adapter": "openai_compatible",
@@ -112,6 +120,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.grok.com": {
         "adapter": "openai_compatible",
@@ -120,6 +129,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.together.ai": {
         "adapter": "openai_compatible",
@@ -128,6 +138,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.together.xyz": {
         "adapter": "openai_compatible",
@@ -136,6 +147,7 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "embed", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
     },
     "api.fireworks.ai": {
         "adapter": "openai_compatible",
@@ -144,6 +156,16 @@ _HOST_DEFAULTS: dict[str, dict[str, Any]] = {
         "models_path": "/models",
         "operations": ["chat", "complete", "tool_call"],
         "streaming": True,
+        "max_tokens_field": "max_tokens",
+    },
+    "ollama.com": {
+        "adapter": "openai_compatible",
+        "auth_header": "Authorization",
+        "auth_scheme": "Bearer",
+        "models_path": "/models",
+        "operations": ["chat", "complete", "tool_call"],
+        "streaming": True,
+        "max_tokens_field": "",
     },
 }
 
@@ -154,6 +176,7 @@ _GENERIC_DEFAULTS: dict[str, Any] = {
     "models_path": "/models",
     "operations": ["chat", "complete", "tool_call"],
     "streaming": True,
+    "max_tokens_field": "",
 }
 
 

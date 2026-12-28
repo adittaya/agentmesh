@@ -1090,6 +1090,7 @@ async def execute(
                     response_headers=response_headers,
                     succeeded=True,
                     rate_limited=False,
+                    provider_key=candidate.provider_key,
                 )
                 await _record(candidate, credential.id, latency, "success")
                 # Stateful conversation: record the completed generation and

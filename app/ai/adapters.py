@@ -42,6 +42,32 @@ HTTPX_LIMITS = httpx.Limits(
 )
 
 
+def retry_after_ms_seconds(value: Any) -> float | None:
+    """Parse a Retry-After-Ms style header (OpenAI/Azure send waits in ms)."""
+    try:
+        return max(0.0, float(value) / 1000.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_max_tokens(body: dict[str, Any], spec: Any) -> dict[str, Any]:
+    """Rename the output-cap field to the one this provider expects.
+
+    Only acts when the registry declares a field for the provider and the
+    client used the other spelling; unknown/custom providers pass through.
+    """
+    field = str(getattr(spec, "max_tokens_field", "") or "")
+    if not field:
+        return body
+    other = "max_tokens" if field == "max_completion_tokens" else "max_completion_tokens"
+    # Rename only when the client used exactly one spelling; when both are
+    # present, forward verbatim and let the provider decide (passthrough
+    # contract covered by test_ai_gateway_passthrough).
+    if other in body and field not in body:
+        body[field] = body.pop(other)
+    return body
+
+
 def retry_after_seconds(value: str | None) -> float | None:
     """Parse an HTTP Retry-After value in either supported wire format."""
 
@@ -149,7 +175,10 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
             status_code=status,
         )
     if status == 429:
-        retry_after = retry_after_seconds(response.headers.get("retry-after"))
+        # OpenAI's documented precedence: retry-after-ms, then Retry-After.
+        retry_after = retry_after_ms_seconds(response.headers.get("retry-after-ms"))
+        if retry_after is None:
+            retry_after = retry_after_seconds(response.headers.get("retry-after"))
         if retry_after is None:
             retry_after = retry_hint
         return ProviderCallError(
@@ -165,7 +194,10 @@ def _response_error(response: httpx.Response) -> ProviderCallError:
             code="provider_unavailable",
             status_code=status,
             retryable=True,
-            retry_after=retry_after_seconds(response.headers.get("retry-after")),
+            retry_after=(
+                retry_after_ms_seconds(response.headers.get("retry-after-ms"))
+                or retry_after_seconds(response.headers.get("retry-after"))
+            ),
         )
     return ProviderCallError(
         f"Provider rejected the request: {message}",
@@ -366,6 +398,7 @@ async def _openai_chat(
         messages.insert(0, {"role": "system", "content": str(system)})
     body: dict[str, Any] = {"model": _model_id(model), "messages": messages}
     body.update(_openai_options(payload.get("options") or {}))
+    _normalize_max_tokens(body, spec)
     tools = payload.get("tools")
     if isinstance(tools, list) and tools:
         body["tools"] = tools
@@ -1540,7 +1573,7 @@ def _native_stream_body(
     base = _base(spec, base_url)
     merged = _merge_stream_body(body, model)
     if spec.adapter == "openai_compatible":
-        return f"{base}/chat/completions", merged, None
+        return f"{base}/chat/completions", _normalize_max_tokens(merged, spec), None
     payload = {
         "messages": merged.get("messages") or [],
         "prompt": "",
