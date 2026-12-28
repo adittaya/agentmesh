@@ -13,7 +13,7 @@
   <div>
     <p class="eyebrow">Compute</p>
     <h1>Colab workspace</h1>
-    <p class="page-subtitle">Start or reuse a Colab runtime, then run Python code in a session. GPU access and usage limits follow your connected Google account.</p>
+    <p class="page-subtitle">Run Python on Colab with your connected Google account.</p>
     {% if integration and integration.enabled and integration.configured %}<p class="status-summary"><span class="status-label status-ok">Bridge ready</span></p>{% endif %}
   </div>
   <div class="action-row">
@@ -40,7 +40,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="field"><label for="colab-tool">Tool</label><select class="input" id="colab-tool" name="tool" required>{% for tool in tools %}<option value="{{ tool.name }}">{{ tool.name }}{% if not tool.enabled %} (disabled){% endif %}</option>{% endfor %}</select></div>
     <div class="field"><label for="colab-args">Arguments (JSON object)</label><textarea class="input mono" id="colab-args" name="raw-json:arguments" rows="5" placeholder='{"runtime_name":"gpu-runtime"}'></textarea></div>
-    <p class="hint">File tools use a runtime plus a path: upload <code>{"runtime":"runtimes/...","path":"data.txt","content":"hello"}</code>, download <code>{"runtime":"runtimes/...","path":"data.txt","encoding":"base64"}</code>. Use <code>content_base64</code> with <code>"format":"base64"</code> for binary uploads. Native names such as <code>execute_code</code> work too.</p>
+    <p class="hint">File tools take a runtime + path. Use <code>content_base64</code> for binary uploads.</p>
     <button type="submit" class="btn btn-primary">{{ icon('play') }} Run tool</button>
   </form>
   <div id="colab-result" data-action-result aria-live="polite"></div>

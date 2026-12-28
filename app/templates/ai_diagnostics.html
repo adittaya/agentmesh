@@ -1,12 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Gateway diagnostics · AgentMesh{% endblock %}
 
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><a href="/ai">AI</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Diagnostics</span>
+</nav>
+{% endblock %}
+
 {% block content %}
 <header class="page-head">
   <div>
     <p class="eyebrow">AI gateway</p>
     <h1>Gateway diagnostics</h1>
-    <p class="page-subtitle">Compatibility checks for coding agents (Codex, OpenCode, Claude Code): authentication, model resolution, provider adapter, credential pool, and an optional live completion probe. Results never include API keys or credential material.</p>
+    <p class="page-subtitle">Check auth, model and provider health before your agents hit problems.</p>
   </div>
 </header>
 

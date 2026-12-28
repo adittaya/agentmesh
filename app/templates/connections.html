@@ -9,7 +9,7 @@
     <div>
       <p class="eyebrow">Workspace</p>
       <h1>Connected accounts</h1>
-      <p class="page-subtitle">Add your Google and GitHub accounts, then choose which one AgentMesh uses. Credentials are encrypted at rest and are never shown again.</p>
+      <p class="page-subtitle">Google and GitHub accounts for your tools. Encrypted, never shown again.</p>
     </div>
   </header>
 
@@ -34,7 +34,7 @@
         <div class="details-body stack">
           <p class="hint">Create a Web application in Google Cloud, turn on the Colab API and Google Drive API, and add this address to your app:</p>
           <div class="copy-field"><code>{{ oauth_config.redirect_uri }}</code><button type="button" class="btn btn-sm" data-copy="{{ oauth_config.redirect_uri }}" data-copy-label="Redirect address copied.">Copy</button></div>
-          <p class="hint">Drive tools use the regular Drive API v3. Add the scopes <code>https://www.googleapis.com/auth/drive.readonly</code> and <code>https://www.googleapis.com/auth/drive.file</code> to the OAuth consent screen, then reconnect the account. The Drive MCP API and agent-enabled OAuth clients are not required.</p>
+          <p class="hint">Add the Drive scopes (<code>drive.readonly</code>, <code>drive.file</code>) to the consent screen, then reconnect.</p>
         </div>
       </details>
 

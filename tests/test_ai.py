@@ -2137,7 +2137,7 @@ def test_wizard_five_step_flow_creates_profile_with_existing_account(
     assert model_page.status_code == 200
     assert "Veo 3 Video" in model_page.text
     assert "Fast Chat" in model_page.text
-    assert "already in your catalog" in model_page.text
+    assert "no rescan needed" in model_page.text
 
     async def _model_row_id() -> str:
         async with AsyncSessionLocal() as db:

@@ -14,7 +14,7 @@
   <div>
     <p class="eyebrow">AI infrastructure</p>
     <h1>Models, keys and MCP routes</h1>
-    <p class="page-subtitle">Configure AI providers and expose selected models to your agents through MCP endpoints.</p>
+    <p class="page-subtitle">Providers, models and profiles for your agents.</p>
     <p class="status-summary">
       <span class="status-label status-ok">{{ instances|length }} MCP instance{{ '' if instances|length == 1 else 's' }}</span>
       <span class="status-label">{{ providers|length }} providers</span>
@@ -155,7 +155,7 @@
 {% if section in ['integrations', 'endpoint-detail'] %}
 {% if section == 'integrations' %}
 <section class="card" aria-labelledby="ai-instance-create-title">
-  <div class="card-head"><div><h2 id="ai-instance-create-title">Create an MCP endpoint</h2><p class="hint">A provider-based MCP is locked to one provider and serves that provider's model profiles; a universal MCP routes across the providers you select. Choose the type in the form.</p></div><span class="tier-label">New</span></div>
+  <div class="card-head"><div><h2 id="ai-instance-create-title">Create an MCP endpoint</h2><p class="hint">Provider MCP = one provider. Universal MCP = routes across selected providers.</p></div><span class="tier-label">New</span></div>
   <div class="card-body">
     <form method="post" action="/ai/instances" class="stack ai-instance-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -803,7 +803,7 @@
   <div class="card-body ai-profile-cta-body">
     <div>
       <h2 id="ai-profile-create-title">Create a profile</h2>
-      <p class="hint">Name the profile, choose any built-in or custom provider, scan its models with a key, then select a model. Provider model metadata is detected automatically; add RPM/RPD hints when a provider does not expose them.</p>
+      <p class="hint">Name the profile, pick a provider, connect a key, then choose a model.</p>
     </div>
     <a class="btn btn-primary btn-lg" href="/ai/profiles/new">{{ icon('sparkles') }} Create profile</a>
   </div>
@@ -1237,7 +1237,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
   <div class="card-head"><div><h2 id="ai-routing-title">Routing policies</h2><p class="hint">Set the policy on each MCP instance. Universal MCPs may fail over across providers; provider instances are permanently isolated.</p></div></div>
   <div class="card-body">
     <div class="grid-2">
-      <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><ul class="ai-steps"><li><strong>Fallback order</strong> — tries higher numbered implementations first.</li><li><strong>Round-robin</strong> — rotates through enabled implementations.</li><li><strong>Lowest cost</strong> — uses catalog price metadata.</li><li><strong>Lowest latency</strong> — uses logged per-model latency.</li><li><strong>Health first</strong> — prefers providers with healthy keys.</li><li><strong>Automatic failover</strong> — follows fallback order and retries another implementation.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><p class="hint">Fallback order · Round-robin · Lowest cost · Lowest latency · Health first · Auto-failover</p></div>
       <div class="item-card"><div class="item-card-head"><h3>Key rotation and recovery</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>Round-robin</strong> — least recently used available key; keys with remaining RPM/RPD budget go first.</li><li><strong>Health first</strong> — healthy keys before degraded ones.</li><li>When a model carries RPM/RPD hints, a key refused by the provider gets one more call on the same key to confirm the limit. If it still fails, rotation parks that key until the next UTC daily reset (~24 hours) and it returns automatically.</li><li>Temporary provider overloads are retried in the backend, then fail over to the next model/provider when recovery attempts are exhausted.</li></ul></div>
     </div>
   </div>

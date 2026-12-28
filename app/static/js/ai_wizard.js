@@ -103,8 +103,17 @@
   }
   var hasSelected = false;
   document.querySelectorAll('[data-ai-wz-model]').forEach(function (label) {
-    label.addEventListener('click', function () { syncModel(label); });
     var radio = label.querySelector('input[type="radio"]');
+    label.addEventListener('click', function (event) {
+      // Take over the click: native label activation focuses the radio and
+      // the browser scroll-jumps to it. Select in place instead — no jump.
+      event.preventDefault();
+      if (radio) {
+        radio.checked = true;
+        try { radio.focus({ preventScroll: true }); } catch (e) { /* older browsers */ }
+      }
+      syncModel(label);
+    });
     if (radio) radio.addEventListener('change', function () { syncModel(label); });
     if (radio && radio.checked) { hasSelected = true; syncModel(label); }
   });

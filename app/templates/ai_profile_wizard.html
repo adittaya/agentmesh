@@ -162,7 +162,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <input type="hidden" name="model_id" id="ai-wz-model-id" value="{{ wizard.get('model_id', '') }}">
   <section class="card" aria-labelledby="ai-wz-models-title">
-    <div class="card-head"><div><h2 id="ai-wz-models-title">Choose a model</h2><p class="hint">{{ provider_name }} · {{ models|length }} model{{ '' if models|length == 1 else 's' }} already in your catalog — reusing them, no rescan needed. The badge is the use case the system detected.</p></div></div>
+    <div class="card-head"><div><h2 id="ai-wz-models-title">Choose a model</h2><p class="hint">{{ provider_name }} · {{ models|length }} model{{ '' if models|length == 1 else 's' }} — no rescan needed.</p></div></div>
     <div class="list ai-wz-models">
       {% for model in models %}
       <label class="ai-wz-model" data-ai-wz-model data-model-id="{{ model.id }}">
@@ -178,7 +178,7 @@
     </div>
   </section>
 </form>
-<div class="action-row">
+<div class="action-row ai-wz-actions">
   <a class="btn" href="/ai/profiles/new/account">{{ icon('arrow-left') }} Back</a>
   <form method="post" action="/ai/profiles/new/scan" class="ai-inline-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn" title="Pull the provider's current model list again with the connected account">{{ icon('refresh') }} Rescan models</button></form>
   <button type="submit" class="btn btn-primary" form="ai-wz-model-form" id="ai-wz-next">Next {{ icon('arrow-right') }}</button>
@@ -186,7 +186,7 @@
 </div>
 {% else %}
 <section class="card" aria-labelledby="ai-wz-scan-title">
-  <div class="card-head"><div><h2 id="ai-wz-scan-title">Scan {{ provider_name }}'s models</h2><p class="hint">This provider has no models in the catalog yet. Scanning pulls its live model list using the account you connected{% if account_label %} ({{ account_label }}){% endif %}.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-wz-scan-title">Scan {{ provider_name }}'s models</h2><p class="hint">No models yet — scan with the connected account{% if account_label %} ({{ account_label }}){% endif %}.</p></div></div>
   <div class="card-body stack">
     <div class="empty">{{ icon('database', 'icon') }}<strong>No models discovered yet</strong><p>Run a scan to populate the catalog, then pick the model this profile should serve.</p></div>
     <div class="action-row">
