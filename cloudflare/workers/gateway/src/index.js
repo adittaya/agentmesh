@@ -2611,14 +2611,32 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
   const chunkId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`;
   const created = Math.floor(Date.now() / 1000);
   let streamHandle = streamHandleOrFn;
+  let gapStatusEmitted = false;
+  const idleReasoningFrame = () => {
+    if (!gapStatusEmitted) {
+      gapStatusEmitted = true;
+      return openAIChunkFrame(requestedModel, chunkId, created, {
+        reasoning_content: "\nAgentMesh status: request accepted — waiting for provider output…\n",
+      });
+    }
+    return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
+  };
   if (typeof streamHandleOrFn === "function") {
     // Lazy open: emit the initial role chunk immediately so the client sees
     // headers/first byte while the upstream (possibly slow to first chunk,
     // e.g. Gemini thinking models) is still being opened/rotated.
     yield openAIChunkFrame(requestedModel, chunkId, created, { role: "assistant", content: "" });
+    // Live-waiting status for silent upstreams: the role chunk above is
+    // the immediate "accepted" signal (OpenCode shows its spinner/timer
+    // from it). If no real output arrives within 5s, open the client's
+    // live reasoning part with ONE labelled gateway-status line, then
+    // whitespace keepalives (" ") that reset event-based watchdogs
+    // (OpenCode/Codex) without claiming anything about the model.
+    // AI-SDK/OpenCode parsers require non-empty reasoning text to open
+    // a part (verified upstream). Status text is gateway narration,
+    // never fabricated thought content/signatures; history replay
+    // ignores reasoning_content upstream. Real chunks reset the flag.
     try {
-      // Periodic empty chunks while a slow upstream opens: event-based
-      // client watchdogs (OpenCode/Codex) reset on events, not comments.
       let opened = null;
       let openError = null;
       const openWrapped = streamHandleOrFn().then(
@@ -2628,10 +2646,15 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
       while (!opened && !openError) {
         await Promise.race([openWrapped, sleep(5000)]);
         if (opened || openError) break;
-        yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
+        yield idleReasoningFrame();
       }
       if (openError) throw openError;
       streamHandle = opened;
+      if (gapStatusEmitted) {
+        yield openAIChunkFrame(requestedModel, chunkId, created, {
+          reasoning_content: "AgentMesh status: provider stream open — processing…\n",
+        });
+      }
     } catch (err) {
       console.error("chat stream open error", err?.message || err);
       yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
@@ -2660,18 +2683,11 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
     for (;;) {
       const raced = await Promise.race([pendingChunk, sleep(5000).then(() => "__idle__")]);
       if (raced === "__idle__") {
-        // Periodic single-space reasoning chunk during long upstream
-        // thinking pauses: resets event-based client watchdogs
-        // (OpenCode/Codex) and opens a live reasoning part in
-        // AI-SDK/OpenCode parsers (both require non-empty reasoning text;
-        // verified in ai-sdk openai-compatible source), so the TUI shows
-        // thinking in progress instead of a blank gap until Google's
-        // summary burst. Whitespace only — never fabricated thought
-        // text or signatures; history replay ignores reasoning_content.
-        yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
+        yield idleReasoningFrame();
         continue;
       }
       if (raced.done) break;
+      gapStatusEmitted = false;
       pendingChunk = chunkIter.next();
       const chunk = raced.value;
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
