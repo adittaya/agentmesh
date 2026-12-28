@@ -3525,7 +3525,7 @@ function upsertAffinity(env, sessionKey, model, credentialId, existingId) {
 }
 
 async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null }) {
-  const estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
+  let estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
   let lastError = null;
@@ -3549,8 +3549,40 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
 
   let retried = false;
+  let compactedOnce = false;
   retryLoop:
   for (;;) {
+    // Pre-flight budget check: if the estimated input exceeds the tightest
+    // hard budget (fresh-project TPM ceiling, or context window minus max
+    // output headroom), no key rotation can make it fit without shrinking
+    // history. Try compaction first; if it refuses, the request is truly
+    // oversized and we reject with 413.
+    if (estTokens > 0 && candidates.length > 0) {
+      const firstModel = candidates[0];
+      const hint = modelTpmHint(firstModel);
+      const ctxRaw = positiveInt(firstModel.context_window);
+      const maxOut = positiveInt(firstModel.max_output_tokens) || 0;
+      const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
+      const budgetVals = [hint, ctxHeadroom].filter((v) => v != null);
+      const budget = budgetVals.length ? Math.min(...budgetVals) : null;
+      if (budget != null && estTokens > budget) {
+        if (!compactedOnce) {
+          compactedOnce = true;
+          const comp = await maybeCompactPayload(env, payload, firstModel);
+          if (comp.compacted) {
+            payload = comp.payload;
+            estTokens = comp.estTokens;
+            continue retryLoop;
+          }
+          // Compaction refused — minimal form won't fit either. Truly oversized.
+          sawNonOversized = false;
+          break retryLoop;
+        }
+        // Already tried compaction once and it didn't help (or wasn't applicable).
+        sawNonOversized = false;
+        break retryLoop;
+      }
+    }
     for (const model of candidates) {
     const spec = await resolveProvider(env, model.provider_key);
     if (!spec) continue;
@@ -3566,11 +3598,6 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
     const affinityRow = affinity?.sessionKey ? await fetchAffinity(env, affinity.sessionKey) : null;
     const boundCredentialId = affinityRow?.credential_id || "";
-    // Pre-flight budget check: if the estimated input exceeds the tightest
-    // hard budget (fresh-project TPM ceiling, or context window minus max
-    // output headroom), no key rotation can make it fit without shrinking
-    // history. Skip to next model; compaction is handled as error recovery
-    // by maybeCompactPayload() in handleOpenAIChat.
     if (estTokens > 0) {
       const hint = modelTpmHint(model);
       const ctxRaw = positiveInt(model.context_window);
@@ -4180,6 +4207,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
     };
     const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
     let result;
+    let served;
     try {
       if (streaming) {
         const specs = [];
@@ -4203,8 +4231,9 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         }
         return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
       }
-      const { result: r, model: served } = await executeWithRotation(env, execOpts);
-      result = r;
+      const rotationResult = await executeWithRotation(env, execOpts);
+      result = rotationResult.result;
+      served = rotationResult.model;
     } catch (err) {
       // Only compact on quota/oversize errors; try all keys first before
       // shrinking history. If compaction produces a smaller payload, retry
@@ -4233,8 +4262,9 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
             }
             return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
           }
-          const { result: r, model: served } = await executeWithRotation(env, execOpts);
-          result = r;
+          const rotationResult2 = await executeWithRotation(env, execOpts);
+          result = rotationResult2.result;
+          served = rotationResult2.model;
         } else {
           throw err;
         }
