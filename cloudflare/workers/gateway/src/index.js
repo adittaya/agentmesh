@@ -2626,9 +2626,9 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
         (e) => { openError = e; },
       );
       while (!opened && !openError) {
-        await Promise.race([openWrapped, sleep(15000)]);
+        await Promise.race([openWrapped, sleep(5000)]);
         if (opened || openError) break;
-        yield openAIChunkFrame(requestedModel, chunkId, created, { content: "" });
+        yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
       }
       if (openError) throw openError;
       streamHandle = opened;
@@ -2658,11 +2658,17 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel) {
     const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
     let pendingChunk = chunkIter.next();
     for (;;) {
-      const raced = await Promise.race([pendingChunk, sleep(15000).then(() => "__idle__")]);
+      const raced = await Promise.race([pendingChunk, sleep(5000).then(() => "__idle__")]);
       if (raced === "__idle__") {
-        // Periodic empty chunk: resets event-based client watchdogs
-        // (OpenCode/Codex) during long upstream thinking pauses.
-        yield openAIChunkFrame(requestedModel, chunkId, created, { content: "" });
+        // Periodic single-space reasoning chunk during long upstream
+        // thinking pauses: resets event-based client watchdogs
+        // (OpenCode/Codex) and opens a live reasoning part in
+        // AI-SDK/OpenCode parsers (both require non-empty reasoning text;
+        // verified in ai-sdk openai-compatible source), so the TUI shows
+        // thinking in progress instead of a blank gap until Google's
+        // summary burst. Whitespace only — never fabricated thought
+        // text or signatures; history replay ignores reasoning_content.
+        yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
         continue;
       }
       if (raced.done) break;
