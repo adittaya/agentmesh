@@ -2879,6 +2879,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   let quotaBlocked = false;
   let lastError = null;
   let lastCategory = null;
+  let sawNonOversized = false;
   const pinnedCredentialId = String(profile?.credential_id || "");
   let rotation = String(profile?.credential_rotation || "round_robin");
   if (!CREDENTIAL_ROTATIONS.has(rotation)) rotation = "round_robin";
@@ -2896,6 +2897,24 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       quotaRowsForModel(env, model.id).catch(() => new Map()),
     ]);
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
+    // Pre-flight oversize check: if the estimated input alone exceeds every
+    // available key's per-minute TPM budget (with margin for estimation
+    // error), no rotation can ever fit this request — fail fast with a
+    // clear message instead of burning upstream attempts on doomed keys.
+    if (estTokens > 0) {
+      const hint = modelTpmHint(model);
+      let maxEff = hint;
+      for (const row of quotaMap.values()) {
+        const lim = positiveInt(row.tpm_limit);
+        if (lim != null) maxEff = maxEff == null ? lim : Math.max(maxEff, lim);
+      }
+      if (maxEff != null && estTokens > maxEff * 1.25) {
+        continue;
+      }
+      sawNonOversized = true;
+    } else {
+      sawNonOversized = true;
+    }
     const tried = new Set();
     const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
 
@@ -3067,6 +3086,9 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     }
   }
 
+  if (!sawNonOversized && candidates.length > 0) {
+    throw new HttpError(413, `Request input is approximately ${estTokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.`, "invalid_request_error", "context_too_large_for_quota");
+  }
   if (quotaBlocked) {
     throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted");
   }

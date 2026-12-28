@@ -536,6 +536,40 @@ def test_tpm_reservation_admission_and_reconciliation(client: TestClient) -> Non
     assert not ok3 and reason3 == "tpm"
 
 
+def test_oversized_request_rejected_preflight_without_upstream_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A single request bigger than one project's whole TPM minute budget
+    can never succeed — reject pre-flight with zero upstream calls."""
+    from sqlalchemy import select as _select
+
+    from app.ai.models import AIModel as _AIModel
+
+    _setup_gemini(client)
+
+    async def _set_tpm() -> None:
+        async with AsyncSessionLocal() as db:
+            row = (
+                await db.execute(
+                    _select(_AIModel).where(_AIModel.provider_model_id == "gw-compat")
+                )
+            ).scalars().first()
+            assert row is not None
+            row.tpm_limit = 1000
+            await db.commit()
+
+    client.portal.call(_set_tpm)
+    calls = _mock_provider(monkeypatch, lambda req: _gemini_json([{"text": "ok"}]))
+
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "x" * 6000}],
+    })
+    assert resp.status_code == 413, resp.text
+    assert resp.json()["error"]["code"] == "context_too_large_for_quota"
+    assert calls == []
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

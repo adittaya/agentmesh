@@ -241,11 +241,19 @@ async def _route_and_call(
         rotation = CREDENTIAL_ROTATION
     profile_base_url = str(profile.get("base_url_override") or "").rstrip("/") if profile else ""
     est_tokens = limits.estimate_tokens(payload)
+    saw_non_oversized = False
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
             continue
         base_url = profile_base_url or (await catalog.effective_urls(db, model.provider_key))[0]
+        # Pre-flight oversize check: a single request larger than every
+        # key's per-minute TPM budget (with margin) can never succeed —
+        # fail fast instead of burning attempts across the pool.
+        tpm_hint = await limits.model_tpm_hint(db, model.id)
+        if tpm_hint is not None and est_tokens > tpm_hint * 1.25:
+            continue
+        saw_non_oversized = True
         tried: set[str] = set()
         for _ in range(MAX_KEYS_PER_MODEL):
             credential = None
@@ -405,6 +413,13 @@ async def _route_and_call(
                 rate_limited=False,
             )
             return response, model
+    if candidates and not saw_non_oversized:
+        raise GatewayError(
+            413,
+            f"Request input is approximately {est_tokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.",
+            "invalid_request_error",
+            "context_too_large_for_quota",
+        )
     if quota_blocked:
         raise GatewayError(
             429,
