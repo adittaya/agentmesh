@@ -565,6 +565,8 @@ def gemini_native_to_internal(body: dict[str, Any]) -> dict[str, Any]:
     """Translate a Gemini native request body into the internal payload."""
     messages = gemini_contents_to_messages(body.get("contents"))
     options: dict[str, Any] = {}
+    if isinstance(body.get("safetySettings"), list):
+        options["safetySettings"] = body["safetySettings"]
     generation_config = body.get("generationConfig")
     if isinstance(generation_config, dict):
         options.update(generation_config)

@@ -678,6 +678,35 @@ def test_gateway_compacts_oversized_history_instead_of_rejecting(
     assert len(sent_contents) < len(history)
 
 
+def test_gemini_safety_threshold_defaults_block_only_high_explicit_wins(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Translated Gemini calls carry BLOCK_ONLY_HIGH safety settings by
+    default (coding agents false-positive at Google's MEDIUM default);
+    explicit client safetySettings pass through verbatim."""
+    _setup_gemini(client)
+    calls = _mock_provider(monkeypatch, lambda req: _gemini_json([{"text": "ok"}]))
+
+    resp = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "hello"}],
+    })
+    assert resp.status_code == 200, resp.text
+    sent = json.loads(calls[-1].content)
+    safety = sent["safetySettings"]
+    assert safety and all(s["threshold"] == "BLOCK_ONLY_HIGH" for s in safety)
+
+    explicit = [{"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"}]
+    resp2 = client.post("/v1/chat/completions", json={
+        "model": "gw-compat",
+        "messages": [{"role": "user", "content": "hello"}],
+        "extra_body": {"safetySettings": explicit},
+    })
+    assert resp2.status_code == 200, resp2.text
+    sent2 = json.loads(calls[-1].content)
+    assert sent2["safetySettings"] == explicit
+
+
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:
     _signin(client)
     page = client.get("/ai/diagnostics")

@@ -1841,6 +1841,18 @@ function geminiToolConfig(options, maps) {
   return { functionCallingConfig: cfg };
 }
 
+// Coding agents read the operator's own repos; Google's default MEDIUM
+// safety threshold false-positives on ordinary code. BLOCK_ONLY_HIGH keeps
+// the severe blocks while letting normal development through. Explicit
+// client safetySettings always win.
+const GEMINI_SAFETY_DEFAULT = [
+  "HARM_CATEGORY_HARASSMENT",
+  "HARM_CATEGORY_HATE_SPEECH",
+  "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+  "HARM_CATEGORY_DANGEROUS_CONTENT",
+  "HARM_CATEGORY_CIVIC_INTEGRITY",
+].map((category) => ({ category, threshold: "BLOCK_ONLY_HIGH" }));
+
 function geminiChatBody(payload, modelId = "") {
   const maps = geminiToolNameMaps(payload.tools);
   // Internal only (never sent upstream): lets response parsing restore the
@@ -1858,6 +1870,10 @@ function geminiChatBody(payload, modelId = "") {
   if (tools.length) body.tools = tools;
   const toolConfig = geminiToolConfig(payload.options || {}, maps);
   if (toolConfig) body.toolConfig = toolConfig;
+  const clientSafety = (payload.options || {}).safetySettings;
+  body.safetySettings = Array.isArray(clientSafety) && clientSafety.length
+    ? clientSafety
+    : GEMINI_SAFETY_DEFAULT;
   return body;
 }
 
@@ -2249,6 +2265,7 @@ function geminiNativeToInternal(body) {
     messages.unshift({ role: "system", content: sys });
   }
   const tools = Array.isArray(body.tools) ? body.tools : [];
+  if (Array.isArray(body.safetySettings)) options.safetySettings = body.safetySettings;
   return {
     messages: messages.length ? messages : [{ role: "user", content: String(body.contents ?? "") }],
     prompt: "",

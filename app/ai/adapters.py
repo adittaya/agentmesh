@@ -1144,6 +1144,25 @@ def _gemini_chat_body(payload: dict[str, Any], model: str = "") -> dict[str, Any
     tools = _gemini_tools(payload.get("tools"), maps)
     if tools:
         body["tools"] = tools
+    # Coding agents read the operator's own repos; Google's default MEDIUM
+    # safety threshold false-positives on ordinary code. BLOCK_ONLY_HIGH
+    # keeps severe blocks while letting development through. Explicit
+    # client safetySettings always win.
+    client_safety = options.get("safetySettings")
+    body["safetySettings"] = (
+        client_safety
+        if isinstance(client_safety, list) and client_safety
+        else [
+            {"category": cat, "threshold": "BLOCK_ONLY_HIGH"}
+            for cat in (
+                "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "HARM_CATEGORY_CIVIC_INTEGRITY",
+            )
+        ]
+    )
     tool_config = _gemini_tool_config(options, maps[0])
     if tool_config:
         body["toolConfig"] = tool_config
