@@ -872,7 +872,7 @@ async def test_iter_chat_sse_logs_stream_completion_event(
         async def aiter_lines(self):  # type: ignore[no-untyped-def]
             yield 'data: {"candidates": [{"content": {"parts": [{"text": "Planning.", "thought": true}]}}]}'
             yield ""
-            yield 'data: {"candidates": [{"content": {"parts": [{"text": "Done."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 8}}'
+            yield 'data: {"candidates": [{"content": {"parts": [{"text": "Done."}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 8, "cachedContentTokenCount": 5}}'
             yield ""
 
     class _StubStream:
@@ -893,6 +893,7 @@ async def test_iter_chat_sse_logs_stream_completion_event(
     streams = [e for e in events if e.get("event") == "gateway_stream"]
     assert streams and streams[0].get("outcome") == "completed"
     assert streams[0].get("actual_tokens") == 8
+    assert streams[0].get("cached_tokens") == 5
     assert streams[0].get("tokens_source") == "provider"
 
 
@@ -1120,6 +1121,101 @@ def test_gateway_skips_compaction_when_request_fits_tpm_budget(
     assert "compacted by AgentMesh" not in sent_text
     # Full history reached the provider (modulo Gemini role pairing).
     assert "output 9" in sent_text
+
+
+def test_affinity_same_session_sticks_other_session_differs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One OpenCode session stays on one project while quota permits
+    (prompt-cache reuse); a different session binds independently."""
+    _signin(client)
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret-one"))
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret-two"))
+    client.portal.call(lambda: _add_model("gemini", "gw-compat"))
+    seen_keys: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_keys.append(str(req.headers.get("x-goog-api-key") or ""))
+        return _gemini_json([{"text": "ok"}])
+
+    _mock_provider(monkeypatch, handler)
+    body = {"model": "gw-compat", "messages": [{"role": "user", "content": "hello"}]}
+    with caplog.at_level(logging.INFO, logger="app.routers.ai_gateway"):
+        r1 = client.post("/v1/chat/completions", json=body, headers={"x-opencode-session": "sess-A"})
+        r2 = client.post("/v1/chat/completions", json=body, headers={"x-opencode-session": "sess-A"})
+        r3 = client.post("/v1/chat/completions", json=body, headers={"x-opencode-session": "sess-B"})
+    assert r1.status_code == r2.status_code == r3.status_code == 200
+    assert seen_keys[0] and seen_keys[0] == seen_keys[1]
+    events = _events_from_caplog(caplog)
+    aff = [e for e in events if e.get("event") == "gateway_affinity"]
+    # Two independent bindings (one per session key), regardless of whether
+    # the pool happened to pick the same key for the new session.
+    assert len({e.get("session_key_ref") for e in aff}) == 2
+    assert aff and aff[0].get("outcome") == "bound" and aff[0].get("reason") == "initial_binding"
+    timings = [e for e in events if e.get("event") == "gateway_timing"]
+    assert timings[1].get("affinity_hit") is True
+
+
+def test_affinity_rpd_exhaustion_fallback_rebinds(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bound project exhausts RPD -> quota-gated fallback serves the same
+    conversation, rebinds, and sticks to the new project afterwards."""
+    from sqlalchemy import select as _select
+
+    from app.ai import limits as _limits
+    from app.ai.models import AICredentialModelQuota as _Quota
+    from app.ai.models import AIModel as _AIModel
+
+    _signin(client)
+    key1 = client.portal.call(lambda: _add_key("gemini", "gemini-secret-one"))
+    client.portal.call(lambda: _add_key("gemini", "gemini-secret-two"))
+    model_uuid = client.portal.call(lambda: _add_model("gemini", "gw-compat"))
+    seen_keys: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_keys.append(str(req.headers.get("x-goog-api-key") or ""))
+        return _gemini_json([{"text": "ok"}])
+
+    _mock_provider(monkeypatch, handler)
+    body = {"model": "gw-compat", "messages": [{"role": "user", "content": "hello"}]}
+    headers = {"x-opencode-session": "sess-A"}
+    assert client.post("/v1/chat/completions", json=body, headers=headers).status_code == 200
+    first_key = seen_keys[-1]
+
+    async def _exhaust_rpd() -> None:
+        async with AsyncSessionLocal() as db:
+            model_row = (await db.execute(
+                _select(_AIModel).where(_AIModel.id == model_uuid)
+            )).scalars().first()
+            assert model_row is not None
+            await _limits.set_quota(
+                db, provider_key="gemini", credential_id=key1,
+                model_id=model_uuid, rpd_limit=1,
+            )
+            row = (await db.execute(
+                _select(_Quota).where(
+                    _Quota.credential_id == key1, _Quota.model_id == model_uuid
+                )
+            )).scalars().first()
+            assert row is not None
+            from datetime import datetime, timezone
+
+            row.rpd_usage = 1
+            row.rpd_window_start = datetime.now(timezone.utc)
+            await db.commit()
+
+    client.portal.call(_exhaust_rpd)
+    with caplog.at_level(logging.INFO, logger="app.routers.ai_gateway"):
+        r2 = client.post("/v1/chat/completions", json=body, headers=headers)
+        r3 = client.post("/v1/chat/completions", json=body, headers=headers)
+    assert r2.status_code == r3.status_code == 200
+    assert first_key == "gemini-secret-one"
+    assert seen_keys[1] == "gemini-secret-two"
+    assert seen_keys[2] == "gemini-secret-two"
+    events = _events_from_caplog(caplog)
+    rebounds = [e for e in events if e.get("event") == "gateway_affinity" and e.get("outcome") == "rebound"]
+    assert rebounds and rebounds[0].get("reason") == "quota_fallback"
 
 
 def test_diagnostics_dashboard_page_renders(client: TestClient) -> None:

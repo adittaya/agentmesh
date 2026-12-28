@@ -29,16 +29,19 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi import Path as FastPath
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import anthropic_compat, catalog, context_lifecycle, limits, quota
@@ -51,7 +54,7 @@ from app.ai.adapters import (
     open_chat_stream,
     open_raw_messages_stream,
 )
-from app.ai.models import AIModel
+from app.ai.models import AIGatewayAffinity, AIModel
 from app.ai.protocols import (
     gemini_native_from_internal,
     gemini_native_to_internal,
@@ -68,7 +71,7 @@ from app.ai.routing import (
     select_credential,
 )
 from app.database import get_db
-from app.models import utcnow
+from app.models import as_utc, utcnow
 from app.project_context import get_project_id
 from app.security import decrypt_secret, require_api_scope
 
@@ -224,6 +227,20 @@ def _cred_ref(credential: Any) -> str:
     return str(getattr(credential, "id", "") or "")[:8]
 
 
+def _session_header(request: Any) -> str:
+    """Stable per-conversation session identity sent by coding clients
+    (OpenCode sends x-opencode-session on inference requests)."""
+    try:
+        headers = request.headers
+    except Exception:
+        return ""
+    for name in ("x-opencode-session", "x-session-id", "x-session-affinity"):
+        value = str(headers.get(name) or "").strip()
+        if value:
+            return value[:256]
+    return ""
+
+
 async def _route_and_call(
     db: AsyncSession,
     candidates: list[AIModel],
@@ -234,6 +251,7 @@ async def _route_and_call(
     _invoke: _Invoke | None = None,
     extra_headers: dict[str, str] | None = None,
     preserve_upstream_status: bool = False,
+    affinity_session: str | None = "",
 ) -> tuple[Any, AIModel]:
     """Pick an account with quota for each candidate model and call the provider.
 
@@ -333,12 +351,47 @@ async def _route_and_call(
             _caps = catalog.loads(getattr(model, "capabilities_json", "[]") or "[]", [])
             if _caps:
                 eff_payload = {**eff_payload, "_gemini_capabilities": _caps}
+        # Conversation affinity (preference, never a hard pin): resolve the
+        # Postgres binding for this session+model. Presence of a row only
+        # orders selection ahead of the pool; quota reservation still gates
+        # it below, and any failure falls back + rebinds on success.
+        affinity_key = ""
+        affinity_row = None
+        affinity_cred_id = ""
+        if affinity_session:
+            # Explicit session identity only: header-less clients keep the
+            # legacy rotation semantics exactly (no fingerprint binding).
+            _raw_session = affinity_session
+            _scope = "|".join([
+                catalog.get_project_id(db),
+                str((profile or {}).get("id") or "shared"),
+                str(model.provider_key or ""),
+                str(model.id),
+                _raw_session,
+            ])
+            affinity_key = hashlib.sha256(_scope.encode()).hexdigest()
+            try:
+                affinity_row = await db.scalar(
+                    select(AIGatewayAffinity).where(
+                        AIGatewayAffinity.project_id == catalog.get_project_id(db),
+                        AIGatewayAffinity.session_key == affinity_key,
+                    )
+                )
+                if affinity_row is not None and as_utc(affinity_row.expires_at) <= utcnow():
+                    affinity_row = None
+                elif affinity_row is not None:
+                    affinity_cred_id = affinity_row.credential_id
+            except Exception:
+                await db.rollback()
+                affinity_row = None
+                affinity_cred_id = ""
         if tpm_hint is not None and model_est > tpm_hint * 1.25:
             continue
         saw_non_oversized = True
         tried: set[str] = set()
         for _ in range(MAX_KEYS_PER_MODEL):
             credential = None
+            affinity_hit = False
             if pinned_credential_id and pinned_credential_id not in tried:
                 pinned = await catalog.get_credential(db, pinned_credential_id)
                 if pinned is not None and pinned.provider_key == model.provider_key and is_credential_available(pinned):
@@ -350,6 +403,18 @@ async def _route_and_call(
                     # A pinned key that cannot serve this provider is skipped
                     # once; do not re-check it on every rotation round.
                     tried.add(pinned_credential_id)
+            if credential is None and affinity_cred_id and affinity_cred_id not in tried:
+                _aff_cred = await catalog.get_credential(db, affinity_cred_id)
+                if (
+                    _aff_cred is not None
+                    and _aff_cred.provider_key == model.provider_key
+                    and is_credential_available(_aff_cred)
+                ):
+                    credential = _aff_cred
+                    affinity_hit = True
+                    credential.last_used_at = utcnow()
+                    credential.request_count += 1
+                    await db.commit()
             if credential is None:
                 try:
                     credential = await select_credential(
@@ -536,6 +601,52 @@ async def _route_and_call(
                 rate_limited=False,
                 provider_key=model.provider_key,
             )
+            if affinity_key:
+                try:
+                    _now = utcnow()
+                    _expires = _now + timedelta(minutes=30)
+                    if affinity_row is None:
+                        db.add(AIGatewayAffinity(
+                            project_id=catalog.get_project_id(db),
+                            session_key=affinity_key,
+                            provider_key=model.provider_key,
+                            model_id=str(model.id),
+                            credential_id=credential.id,
+                            expires_at=_expires,
+                            created_at=_now,
+                            updated_at=_now,
+                        ))
+                        _aff_outcome = "bound"
+                    elif affinity_row.credential_id != credential.id:
+                        _aff_prev_ref = str(affinity_row.credential_id or "")[:8]
+                        affinity_row.credential_id = credential.id
+                        affinity_row.expires_at = _expires
+                        affinity_row.updated_at = _now
+                        _aff_outcome = "rebound"
+                    else:
+                        affinity_row.expires_at = _expires
+                        affinity_row.updated_at = _now
+                        _aff_outcome = "hit"
+                    await db.commit()
+                    if _aff_outcome != "hit":
+                        _log_event(
+                            "gateway_affinity",
+                            outcome=_aff_outcome,
+                            reason=(
+                                "quota_fallback"
+                                if _aff_outcome == "rebound" and (
+                                    _quota_rejections > 0
+                                    or last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY, quota.CREDITS)
+                                )
+                                else "health_fallback" if _aff_outcome == "rebound" else "initial_binding"
+                            ),
+                            model=model.provider_model_id, provider=model.provider_key,
+                            credential_ref=_cred_ref(credential),
+                            previous_ref=_aff_prev_ref if _aff_outcome == "rebound" else None,
+                            session_key_ref=affinity_key[:12],
+                        )
+                except Exception:
+                    await db.rollback()
             _log_event(
                 "gateway_timing",
                 model=model.provider_model_id, provider=model.provider_key,
@@ -547,6 +658,7 @@ async def _route_and_call(
                 quota_rejections=_quota_rejections,
                 quota_rejection_reason=_last_quota_reason or None,
                 attempts_total=_attempts_total,
+                affinity_hit=affinity_hit,
                 hedged=False, outcome="success",
             )
             return response, model
@@ -808,6 +920,7 @@ async def gateway_chat_completions(
                             payload,
                             allow_profile_fallback=scoped_model is None,
                             profile=profile,
+                            affinity_session=_session_header(request),
                             _invoke=_open_stream_invoke(response_model),
                         )
                     except GatewayError as exc:
@@ -831,6 +944,7 @@ async def gateway_chat_completions(
             payload,
             allow_profile_fallback=scoped_model is None,
             profile=profile,
+            affinity_session=_session_header(request),
             _invoke=_open_stream_invoke(response_model) if streaming else None,
         )
     except GatewayError as exc:
@@ -959,6 +1073,7 @@ async def gateway_anthropic_messages(
                         payload,
                         allow_profile_fallback=scoped_model is None,
                         profile=profile,
+                        affinity_session=_session_header(request),
                         _invoke=invoke,
                         extra_headers=forward_headers,
                         preserve_upstream_status=True,
@@ -990,6 +1105,7 @@ async def gateway_anthropic_messages(
             payload,
             allow_profile_fallback=scoped_model is None,
             profile=profile,
+            affinity_session=_session_header(request),
             _invoke=invoke,
             extra_headers=forward_headers,
             preserve_upstream_status=True,
@@ -1235,6 +1351,7 @@ async def _responses_handler(
                         payload,
                         allow_profile_fallback=scoped_model is None,
                         profile=profile,
+                        affinity_session=_session_header(request),
                         _invoke=_open_stream_invoke(response_model),
                     )
                 except GatewayError as exc:
@@ -1264,6 +1381,7 @@ async def _responses_handler(
             payload,
             allow_profile_fallback=scoped_model is None,
             profile=profile,
+            affinity_session=_session_header(request),
             _invoke=_open_stream_invoke(response_model) if streaming else None,
         )
     except GatewayError as exc:
@@ -1358,6 +1476,7 @@ async def _gemini_native_handler(
                         payload,
                         allow_profile_fallback=scoped_model is None,
                         profile=profile,
+                        affinity_session=_session_header(request),
                         _invoke=_open_stream_invoke(response_model),
                     )
                 except GatewayError as exc:
@@ -1381,6 +1500,7 @@ async def _gemini_native_handler(
             payload,
             allow_profile_fallback=scoped_model is None,
             profile=profile,
+            affinity_session=_session_header(request),
             _invoke=_open_stream_invoke(response_model) if streaming else None,
         )
     except GatewayError as exc:
@@ -1632,7 +1752,7 @@ async def _diagnostics_handler(
                         "tools": [],
                     }
                     probe_response, _served = await _route_and_call(
-                        db, candidates, payload, profile=profile
+                        db, candidates, payload, profile=profile, affinity_session=None
                     )
                     finish = "tool_calls" if getattr(probe_response, "tool_calls", None) else "stop"
                     checks.append({

@@ -1523,11 +1523,16 @@ function mapUsageOpenAI(usage) {
   const prompt = usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0;
   const completion = usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0;
   const total = usage.total_tokens ?? usage.totalTokenCount ?? (parseInt(prompt, 10) || 0) + (parseInt(completion, 10) || 0);
-  return {
+  const mapped = {
     prompt_tokens: parseInt(prompt, 10) || 0,
     completion_tokens: parseInt(completion, 10) || 0,
     total_tokens: parseInt(total, 10) || 0,
   };
+  // Only present when the provider actually reported it (null = unknown,
+  // 0 = reported zero) so cache telemetry can distinguish the two.
+  const cached = usage.cachedContentTokenCount ?? usage.cached_tokens ?? usage.cache_read_input_tokens;
+  if (cached != null) mapped.cached_tokens = parseInt(cached, 10) || 0;
+  return mapped;
 }
 
 function textOf(value) {
@@ -2786,6 +2791,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   const streamStartedAt = Date.now();
   let firstChunkAt = null;
   let streamActualTokens = null;
+  let streamCachedTokens = null;
   let streamEventEmitted = false;
   const finishStream = (outcome) => {
     if (streamEventEmitted) return;
@@ -2796,6 +2802,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       first_chunk_ms: firstChunkAt != null ? firstChunkAt - streamStartedAt : null,
       estimated_tokens: options.estimatedTokens ?? null,
       actual_tokens: streamActualTokens,
+      cached_tokens: streamCachedTokens,
       tokens_source: streamActualTokens != null ? "provider" : "estimate",
     });
   };
@@ -2882,6 +2889,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       if (chunk?.usage) {
         const tot = chunk.usage.total_tokens ?? chunk.usage.totalTokens;
         if (typeof tot === "number") streamActualTokens = tot;
+        if (typeof chunk.usage.cached_tokens === "number") streamCachedTokens = chunk.usage.cached_tokens;
       }
       const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
       const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
@@ -3340,7 +3348,65 @@ function generatorToResponse(gen, headers = {}) {
 }
 
 // ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
-async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0 }) {
+const AFFINITY_TTL_MS = 30 * 60 * 1000;
+const affinityCache = new Map();
+
+function affinitySessionHeader(request) {
+  try {
+    return (request.headers.get("x-opencode-session") || request.headers.get("x-session-id") || request.headers.get("x-session-affinity") || "").trim().slice(0, 256);
+  } catch { return ""; }
+}
+
+async function affinityForRequest(request, principal, profile, model, messages) {
+  if (!model?.id) return null;
+  // Explicit session identity only: header-less clients keep legacy
+  // rotation semantics exactly (no fingerprint binding).
+  const raw = affinitySessionHeader(request);
+  if (!raw) return null;
+  const scope = [DEFAULT_PROJECT, profile?.id || principal?.profile_id || "shared", model.provider_key || "", model.id, raw].join("|");
+  return { sessionKey: await sha256Hex(scope) };
+}
+
+async function fetchAffinity(env, sessionKey) {
+  const hit = affinityCache.get(sessionKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return { id: hit.id || null, credential_id: hit.credentialId, expires_at: new Date(hit.expiresAt).toISOString() };
+  }
+  if (!env?.SUPABASE_URL) return null;
+  try {
+    const rows = await sbSelect(env, "ai_gateway_affinities", {
+      select: "id,credential_id,expires_at",
+      filters: { project_id: `eq.${DEFAULT_PROJECT}`, session_key: `eq.${sessionKey}` },
+      limit: 1,
+    });
+    const row = rows[0];
+    if (!row) return null;
+    if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) return null;
+    affinityCache.set(sessionKey, {
+      credentialId: row.credential_id, id: row.id || null,
+      expiresAt: row.expires_at ? Date.parse(row.expires_at) : Date.now() + AFFINITY_TTL_MS,
+    });
+    return row;
+  } catch { return null; }
+}
+
+function upsertAffinity(env, sessionKey, model, credentialId, existingId) {
+  const nowIso = new Date().toISOString();
+  const expIso = new Date(Date.now() + AFFINITY_TTL_MS).toISOString();
+  affinityCache.set(sessionKey, { credentialId, id: existingId || null, expiresAt: Date.now() + AFFINITY_TTL_MS });
+  if (existingId) {
+    return sbPatchQuiet(env, "ai_gateway_affinities", existingId, {
+      credential_id: credentialId, expires_at: expIso, updated_at: nowIso,
+    });
+  }
+  return sbInsert(env, "ai_gateway_affinities", {
+    id: crypto.randomUUID(), project_id: DEFAULT_PROJECT, session_key: sessionKey,
+    provider_key: model.provider_key || "", model_id: String(model.id),
+    credential_id: credentialId, expires_at: expIso, created_at: nowIso, updated_at: nowIso,
+  }).catch(() => {});
+}
+
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null }) {
   const estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
@@ -3377,6 +3443,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       quotaRowsForModel(env, model.id).catch(() => new Map()),
     ]);
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
+    const affinityRow = affinity?.sessionKey ? await fetchAffinity(env, affinity.sessionKey) : null;
+    const boundCredentialId = affinityRow?.credential_id || "";
     // Pre-flight oversize check: if the estimated input alone exceeds every
     // available key's per-minute TPM budget (with margin for estimation
     // error), no rotation can ever fit this request — fail fast with a
@@ -3400,6 +3468,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
 
     for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
       let credential = null;
+      let affinityHit = false;
       if (pinnedCredentialId && !tried.has(pinnedCredentialId)) {
         const pinned = pinnedRow;
         if (pinned && normalizeProviderKey(pinned.provider_key) === normalizeProviderKey(model.provider_key) && credentialAvailable(pinned)) {
@@ -3407,6 +3476,14 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           noteCredentialUsed(env, credential);
         } else {
           tried.add(pinnedCredentialId);
+        }
+      }
+      if (!credential && boundCredentialId && !tried.has(boundCredentialId)) {
+        const affCred = credRows.find((c) => c.id === boundCredentialId);
+        if (affCred && normalizeProviderKey(affCred.provider_key) === normalizeProviderKey(model.provider_key) && credentialAvailable(affCred)) {
+          credential = affCred;
+          affinityHit = true;
+          noteCredentialUsed(env, credential);
         }
       }
       if (!credential) {
@@ -3543,6 +3620,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         const hedgeWrapped = (async () => {
           await sleep(HEDGE_DELAY_MS);
           if (primarySettled) return { which: 2, skipped: true };
+          if (affinityHit) { hedgeLog("suppressed", "conversation_affinity"); return { which: 2, skipped: true }; }
           if (overSubrequestBudget(38)) { hedgeLog("suppressed", "subrequest_budget"); return { which: 2, skipped: true }; }
           if (Date.now() - lastQuota429At < 60000) { hedgeLog("suppressed", "recent_quota_429"); return { which: 2, skipped: true }; }
           const cred2 = pickCredentialFromRows(credRows, rotation, tried, model, quotaMap, estTokens);
@@ -3612,6 +3690,23 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       if (hedged.nextModel) break;
       if (hedged.value == null) continue;
       markSuccess(env, hedged.credential);
+      if (affinity?.sessionKey && hedged.credential?.id) {
+        const servedId = hedged.credential.id;
+        const affOutcome = !boundCredentialId ? "bound" : servedId === boundCredentialId ? "hit" : "rebound";
+        if (affOutcome !== "hit") {
+          logEvent("gateway_affinity", {
+            outcome: affOutcome,
+            reason: affOutcome === "rebound"
+              ? (quotaRejections > 0 || ["rpm", "tpm", "daily", "monthly", "credits"].includes(lastCategory) ? "quota_fallback" : "health_fallback")
+              : "initial_binding",
+            model: model.provider_model_id, provider: model.provider_key,
+            credential_ref: credentialRef(servedId),
+            previous_ref: boundCredentialId ? credentialRef(boundCredentialId) : null,
+            session_key_ref: affinity.sessionKey.slice(0, 12),
+          });
+        }
+        track(upsertAffinity(env, affinity.sessionKey, model, servedId, affinityRow?.id || null));
+      }
       logTiming({
         model: model.provider_model_id,
         provider: model.provider_key,
@@ -3625,6 +3720,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         quota_wait_ms: quotaWaitMs,
         quota_rejections: quotaRejections,
         attempts_total: attemptsTotal,
+        affinity_hit: affinityHit,
         hedged: !!hedged.hedged,
       });
       return { result: hedged.value, model, credential: hedged.credential };
@@ -3930,11 +4026,12 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         contextPrepared = true;
       }
     }
+    const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], payload.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
-    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload) };
+    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
     if (streaming) {
       const specs = [];
       for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
@@ -3991,6 +4088,7 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
       if (comp.compacted) internal.messages = comp.payload.messages;
     }
+    const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
 
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (rawUpstream) {
@@ -4010,14 +4108,14 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
     if (streaming && !rawUpstream) {
       return generatorToResponse(streamToAnthropicSSE(
         async () => (await executeWithRotation(env, {
-          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal),
+          candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
         })).result,
         ctx.responseModel,
       ));
     }
 
     const { result } = await executeWithRotation(env, {
-      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal),
+      candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
     });
 
     if (streaming) {
@@ -4066,17 +4164,18 @@ async function handleResponses(request, env, principal, profileRoute) {
       const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
       if (comp.compacted) internal.messages = comp.payload.messages;
     }
+    const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, internal, baseUrl, body);
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
     if (streaming) {
       return generatorToResponse(streamToResponsesSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity })).result,
         ctx.responseModel,
       ));
     }
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity });
     return jsonResponse(responsesFromInternal(result, ctx.responseModel));
   } catch (err) {
     return openAIError(env, err);
@@ -4097,6 +4196,7 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
       const comp = await maybeCompactPayload(env, internal, ctx.candidates?.[0]);
       if (comp.compacted) internal.messages = comp.payload.messages;
     }
+    const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
     internal.stream = streaming;
 
     const invoke = async (spec, apiKey, model, baseUrl) => {
@@ -4115,12 +4215,12 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
 
     if (streaming && !nativeUpstream) {
       return generatorToResponse(streamToGeminiSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity })).result,
         ctx.responseModel,
       ));
     }
 
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal) });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity });
     if (streaming) {
       if (nativeUpstream) {
         return new Response(result.resp.body, {

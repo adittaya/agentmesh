@@ -901,6 +901,36 @@ class AIThoughtSignature(Base):
     )
 
 
+class AIGatewayAffinity(Base):
+    """Conversation-to-credential affinity binding (shared Worker/Python).
+
+    One row per namespaced session key. The binding is a *preference*:
+    selection tries it first only when quota reservation succeeds, and
+    falls back (rebinding) on quota/health failure. Session keys are
+    SHA-256 hashes of the namespace + client session identity, never raw
+    session IDs. Rolling 30-minute expiry renewed on each successful use.
+    """
+
+    __tablename__ = "ai_gateway_affinities"
+    __table_args__ = (
+        UniqueConstraint("project_id", "session_key", name="uq_gateway_affinity_project_session"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    session_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    model_id: Mapped[str] = mapped_column(String(36), nullable=False, default="", index=True)
+    credential_id: Mapped[str] = mapped_column(String(36), nullable=False, default="", index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class AIContextCheckpoint(Base):
     """Latest gateway-side context compaction checkpoint per conversation.
 

@@ -2015,12 +2015,19 @@ def _map_usage(usage: Any) -> dict[str, int]:
     )
     reasoning = usage.get("thoughtsTokenCount") or usage.get("reasoning_tokens") or 0
     total = usage.get("total_tokens") or usage.get("totalTokenCount") or (int(prompt) + int(completion))
-    return {
+    mapped = {
         "prompt_tokens": int(prompt or 0),
         "completion_tokens": int(completion or 0),
         "total_tokens": int(total or 0),
         "reasoning_tokens": int(reasoning or 0),
     }
+    # Only when the provider actually reported cache usage (absent = unknown,
+    # distinct from a reported zero) — also keeps client-facing usage clean.
+    for _key in ("cachedContentTokenCount", "cached_tokens", "cache_read_input_tokens"):
+        if usage.get(_key) is not None:
+            mapped["cached_tokens"] = int(usage[_key] or 0)
+            break
+    return mapped
 
 
 async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -> AsyncIterator[bytes]:
@@ -2032,6 +2039,9 @@ async def _iter_gemini_chunks(stream: ChatStream, chunk_id: str, created: int) -
             usage = _map_usage(event["usageMetadata"])
             try:
                 stream.actual_total_tokens = usage.get("total_tokens")  # noqa: SLOTS000 - telemetry only
+                # Present-vs-absent matters: absent = provider didn't say.
+                if event["usageMetadata"].get("cachedContentTokenCount") is not None:
+                    stream.cached_tokens = int(event["usageMetadata"]["cachedContentTokenCount"])  # noqa: SLOTS000
             except Exception:
                 pass
         candidates = event.get("candidates")
@@ -2200,6 +2210,7 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
                 "duration_ms": int((time.monotonic() - _started) * 1000),
                 "first_chunk_ms": int((_first_at - _started) * 1000) if _first_at else None,
                 "actual_tokens": _actual,
+                "cached_tokens": getattr(stream, "cached_tokens", None),
                 "tokens_source": "provider" if _actual is not None else "estimate",
             }, default=str))
         except Exception:
