@@ -412,19 +412,41 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
         "account_id": account_id,
         "expires_at": expires_at.isoformat() if expires_at else "",
     }
-    connection = ProviderConnection(
-        project_id=get_project_id(db),
-        provider="colab",
-        label=email or account_id or "Google account",
-        account=email or account_id,
-        credential_encrypted=encrypt_secret(json.dumps(stored)),
-        is_active=True,
-        is_enabled=True,
-        status="connected",
-        expires_at=expires_at,
-    )
-    await _deactivate_others(db, "colab")
-    db.add(connection)
+    # Re-authentication of an already-saved account updates its row in
+    # place instead of piling up a duplicate saved account every cycle
+    # (Testing-mode refresh tokens expire weekly, so reconnects are routine).
+    account_value = email or account_id
+    existing = None
+    if account_value:
+        existing = await db.scalar(
+            select(ProviderConnection).where(
+                ProviderConnection.project_id == get_project_id(db),
+                ProviderConnection.provider == "colab",
+                ProviderConnection.account == account_value,
+            )
+        )
+    if existing is not None:
+        existing.label = email or account_id or existing.label
+        existing.credential_encrypted = encrypt_secret(json.dumps(stored))
+        existing.is_active = True
+        existing.is_enabled = True
+        existing.status = "connected"
+        existing.expires_at = expires_at
+        connection = existing
+    else:
+        connection = ProviderConnection(
+            project_id=get_project_id(db),
+            provider="colab",
+            label=email or account_id or "Google account",
+            account=email or account_id,
+            credential_encrypted=encrypt_secret(json.dumps(stored)),
+            is_active=True,
+            is_enabled=True,
+            status="connected",
+            expires_at=expires_at,
+        )
+        db.add(connection)
+    await _deactivate_others(db, "colab", except_id=connection.id)
     await db.commit()
     await db.refresh(connection)
     # A website Google connection is the credential for this project's Colab

@@ -568,3 +568,33 @@ def test_refresh_invalid_grant_marks_connection_expired(
             return row.status if row else None
 
     assert client.portal.call(_stored_status) == "expired"
+
+
+def test_reconnect_same_google_account_updates_row_in_place(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-authentication (e.g. weekly Testing-mode expiry) must update the
+    existing saved account, not pile up duplicates."""
+    _seed_owner(client)
+    _connect_google(client, monkeypatch, refresh_token="refresh-one")
+    _connect_google(client, monkeypatch, refresh_token="refresh-two")
+
+    async def _rows() -> list[tuple[int, str, str]]:
+        async with AsyncSessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(ProviderConnection).where(ProviderConnection.provider == "colab")
+                )
+            ).scalars().all()
+            return [
+                (
+                    1 if r.is_active else 0,
+                    r.status,
+                    str(json.loads(decrypt_secret(r.credential_encrypted)).get("refresh_token") or ""),
+                )
+                for r in rows
+            ]
+
+    rows = client.portal.call(_rows)
+    assert len(rows) == 1
+    assert rows[0] == (1, "connected", "refresh-two")

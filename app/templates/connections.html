@@ -124,6 +124,7 @@
           </div>
         </div>
         <div class="list-actions">
+          <a class="btn btn-sm" href="/auth/google/start">Reconnect</a>
           {% if not item.is_active %}
           <form method="post" action="/dashboard/connections/{{ item.id }}/activate">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
