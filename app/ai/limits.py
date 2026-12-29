@@ -730,11 +730,11 @@ def project_day_window_expired(row, now: datetime) -> bool:
 
 
 async def get_project_quota(
-    db: AsyncSession, google_project_id: str, model_id: str, *, for_update: bool = False
+    db: AsyncSession, provider_project_id: str, model_id: str, *, for_update: bool = False
 ) -> AIProjectModelQuota | None:
-    """Read the project-level quota row for (google_project_id, model_id)."""
+    """Read the project-level quota row for (provider_project_id, model_id)."""
     stmt = select(AIProjectModelQuota).where(
-        AIProjectModelQuota.google_project_id == google_project_id,
+        AIProjectModelQuota.provider_project_id == provider_project_id,
         AIProjectModelQuota.model_id == model_id,
     )
     if for_update:
@@ -751,25 +751,25 @@ async def set_project_quota(
     db: AsyncSession,
     *,
     provider_key: str,
-    google_project_id: str,
+    provider_project_id: str,
     model_id: str,
     project_rpm_limit: int | None = None,
     project_rpd_limit: int | None = None,
     project_tpm_limit: int | None = None,
     enabled: bool = True,
 ) -> AIProjectModelQuota:
-    """Create or update the configured limits for a (google_project_id, model_id) pair.
+    """Create or update the configured limits for a (provider_project_id, model_id) pair.
 
     Editing limits never resets live usage counters. A non-positive limit is
     stored as NULL (unknown/unconfigured).
     """
-    row = await get_project_quota(db, google_project_id, model_id)
+    row = await get_project_quota(db, provider_project_id, model_id)
     if row is None:
         row = AIProjectModelQuota(
             id=new_uuid(),
             project_id=get_project_id(db),
             provider_key=provider_key,
-            google_project_id=google_project_id,
+            provider_project_id=provider_project_id,
             model_id=model_id,
             created_at=utcnow(),
         )
@@ -785,7 +785,7 @@ async def set_project_quota(
 
 async def reserve_project_quota(
     db: AsyncSession,
-    google_project_id: str,
+    provider_project_id: str,
     model_id: str,
     *,
     estimated_tokens: int = 0,
@@ -799,8 +799,8 @@ async def reserve_project_quota(
     cannot oversubscribe a configured limit. SQLite serializes writers.
     """
     est = max(0, int(estimated_tokens or 0))
-    async with _reservation_lock(f"project:{google_project_id}", model_id):
-        row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+    async with _reservation_lock(f"project:{provider_project_id}", model_id):
+        row = await get_project_quota(db, provider_project_id, model_id, for_update=True)
         if row is None or not row.enabled:
             return (True, "")
         if row.advisory:
@@ -920,7 +920,7 @@ async def _track_project_hint_usage(
 
 async def reconcile_project_quota(
     db: AsyncSession,
-    google_project_id: str,
+    provider_project_id: str,
     model_id: str,
     *,
     reserved_tokens: int = 0,
@@ -928,8 +928,8 @@ async def reconcile_project_quota(
     rate_limited: bool = False,
 ) -> None:
     """Release reservation and reconcile actual project-level token usage."""
-    async with _reservation_lock(f"project:{google_project_id}", model_id):
-        row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+    async with _reservation_lock(f"project:{provider_project_id}", model_id):
+        row = await get_project_quota(db, provider_project_id, model_id, for_update=True)
         if row is None or not row.enabled:
             return
         now = utcnow()
@@ -948,17 +948,17 @@ async def reconcile_project_quota(
 
 
 async def is_project_quota_exhausted(
-    db: AsyncSession, google_project_id: str, model_id: str, *, estimated_tokens: int = 0
+    db: AsyncSession, provider_project_id: str, model_id: str, *, estimated_tokens: int = 0
 ) -> bool:
     """Return True if the project is currently at its RPM/RPD/TPM limit for *model_id*."""
     ok, reason = await reserve_project_quota(
-        db, google_project_id, model_id, estimated_tokens=estimated_tokens
+        db, provider_project_id, model_id, estimated_tokens=estimated_tokens
     )
     # reserve_project_quota increments counters on success; we must undo that
     # dry-run increment so it doesn't count against the real budget.
     if ok:
-        async with _reservation_lock(f"project:{google_project_id}", model_id):
-            row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+        async with _reservation_lock(f"project:{provider_project_id}", model_id):
+            row = await get_project_quota(db, provider_project_id, model_id, for_update=True)
             if row is not None and row.project_rpm_limit is not None:
                 row.project_rpm_usage = max(0, (row.project_rpm_usage or 0) - 1)
             if row is not None and row.project_rpd_limit is not None:

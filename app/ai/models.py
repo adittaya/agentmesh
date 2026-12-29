@@ -72,10 +72,11 @@ class AIProviderCredential(Base):
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     key_fingerprint: Mapped[str] = mapped_column(String(16), nullable=False)
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
-    # The Google AI Studio project this API key belongs to. Nullable for
+    # The provider project this API key belongs to (e.g. Google AI Studio
+    # project, OpenAI organization, Anthropic workspace). Nullable for
     # backward compatibility: existing keys without this value continue to
     # work but are not matched by active-project filtering.
-    google_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    provider_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Health state: healthy | rate_limited | quota_exhausted | degraded | invalid.
@@ -1100,15 +1101,15 @@ class AICredentialVault(Base):
 
 
 class AIProjectModelQuota(Base):
-    """Project-level (Google AI Studio project) RPM/RPD/TPM quota state.
+    """Project-level (provider project) RPM/RPD/TPM quota state.
 
-    All credentials from the same Google project share one budget. This is the
+    All credentials from the same provider project share one budget. This is the
     single source of truth for project-level quota exhaustion: once a project's
     RPD is exhausted, every credential from that project is blocked until the
     reset window expires. Both the Python backend and Cloudflare Workers
     consult this table before dispatching any upstream request.
 
-    Rows are opt-in: a (google_project_id, model_id) pair with no row — or NULL
+    Rows are opt-in: a (provider_project_id, model_id) pair with no row — or NULL
     limits — is unlimited on that dimension. The project-level row is
     independent of per-(credential, model) rows in ai_credential_model_quotas;
     both must pass before a request is dispatched.
@@ -1117,11 +1118,11 @@ class AIProjectModelQuota(Base):
     __tablename__ = "ai_project_model_quota"
     __table_args__ = (
         UniqueConstraint(
-            "google_project_id", "model_id", name="uq_ai_project_model_quota"
+            "provider_project_id", "model_id", name="uq_ai_project_model_quota"
         ),
         Index(
             "ix_ai_project_quota_lookup",
-            "google_project_id",
+            "provider_project_id",
             "model_id",
             "enabled",
         ),
@@ -1137,8 +1138,9 @@ class AIProjectModelQuota(Base):
     project_id: Mapped[str] = mapped_column(
         String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
     )
-    # The Google AI Studio project this quota applies to.
-    google_project_id: Mapped[str] = mapped_column(
+    # The provider project this quota applies to (e.g. Google AI Studio project,
+    # OpenAI organization, Anthropic workspace).
+    provider_project_id: Mapped[str] = mapped_column(
         String(64), nullable=False, index=True
     )
     provider_key: Mapped[str] = mapped_column(

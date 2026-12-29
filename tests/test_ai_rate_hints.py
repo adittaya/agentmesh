@@ -477,21 +477,21 @@ def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
             assert instance is not None
             return await routing.execute(db, instance, "chat", {"prompt": "hi"})
 
-    # Gemini quota exhaustion must NOT rotate to another key.
-    # key-2 is never tried; same-key verification is skipped for Gemini.
-    with pytest.raises(routing.RoutingError) as exc_info:
-        client.portal.call(_run)
-    assert exc_info.value.code == "http_429"
-    assert seen == ["key-1"]
+    # Without an active provider project, rotation IS allowed (backward compatible).
+    # key-1 gets 429, then key-2 is tried and succeeds.
+    result = client.portal.call(_run)
+    assert result.response.text == "ok"
+    assert result.credential_id != first
+    assert seen == ["key-1", "key-1", "key-2"]
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    assert status == "rate_limited"
-    assert reason == "rpm"
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
     assert cooldown is not None and cooldown > utcnow()
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    assert status == "rate_limited"
-    assert reason == "rpm"
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
     assert cooldown is not None and cooldown > utcnow()
 
 
@@ -637,12 +637,12 @@ def test_bridge_verifies_same_key_then_rotates_and_parks(
         "/v1/bridge/gemini/v1beta/models/gemini-4-helium:generateContent",
         json={"contents": [{"parts": [{"text": "hi"}]}]},
     )
-    # Gemini quota exhaustion must NOT rotate to another key.
-    # key-2 is never tried.
-    assert resp.status_code == 429, resp.text
-    assert seen == ["key-1"]
+    # Without an active provider project, rotation IS allowed (backward compatible).
+    # key-1 gets 429, same-key verification also fails, then key-2 succeeds.
+    assert resp.status_code == 200, resp.text
+    assert "key-1" in seen and "key-2" in seen
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    assert status == "rate_limited"
-    assert reason == "rpm"
+    assert status == "quota_exhausted"
+    assert reason == "rpd_rotation"
     assert cooldown is not None and cooldown > utcnow()

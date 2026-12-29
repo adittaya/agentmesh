@@ -684,7 +684,7 @@ async def select_affinity_credential(
     exclude: set[str] | None = None,
     estimated_tokens: int = 0,
     rotation: str = "round_robin",
-    google_project_id: str | None = None,
+    provider_project_id: str | None = None,
 ) -> TurnSelection:
     """Pick a serving credential for a generation, honouring sticky affinity.
 
@@ -698,9 +698,9 @@ async def select_affinity_credential(
     lacks quota or is paused, another eligible credential is chosen and becomes
     the new affinity for the turn.
 
-    For Gemini, ``google_project_id`` restricts selection to credentials
-    belonging to the profile's active Google AI Studio project. The affinitized
-    credential must also match; otherwise it is skipped.
+    ``provider_project_id`` restricts selection to credentials belonging to the
+    profile's active provider project. The affinitized credential must also
+    match; otherwise it is skipped.
     """
 
     exclude = exclude or set()
@@ -716,9 +716,8 @@ async def select_affinity_credential(
                 and cred.provider_key == provider_key
                 and routing.is_credential_available(cred)
                 and (
-                    provider_key != "gemini"
-                    or google_project_id is None
-                    or cred.google_project_id == google_project_id
+                    provider_project_id is None
+                    or cred.provider_project_id == provider_project_id
                 )
             ):
                 pair_key = (cred.id, model_id)
@@ -738,7 +737,7 @@ async def select_affinity_credential(
     try:
         cred = await routing.select_credential(
             db, provider_key, rotation, exclude=exclude, model_id=model_id,
-            google_project_id=google_project_id,
+            provider_project_id=provider_project_id,
         )
     except routing.RoutingError:
         return TurnSelection(

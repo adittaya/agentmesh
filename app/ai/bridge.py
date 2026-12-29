@@ -418,10 +418,11 @@ async def forward(
     # A streamed request body cannot be replayed across accounts; such requests
     # use exactly one attempt instead of risking a truncated upload.
     single_pass = not isinstance(body, (bytes, bytearray))
-    # For Gemini, never switch credentials between attempts: that would cross
-    # Google AI Studio project boundaries and circumvent per-project limits.
-    # One attempt only; the caller gets the provider's response directly.
-    max_attempts = 1 if single_pass or key == "gemini" else MAX_BRIDGE_ATTEMPTS
+    # When a provider project is active, never switch credentials between
+    # attempts: that would cross project boundaries and circumvent per-project
+    # limits. One attempt only; the caller gets the provider's response
+    # directly.
+    max_attempts = 1 if single_pass or pinned_credential_id else MAX_BRIDGE_ATTEMPTS
     for current_spec, current_base in chain:
         tried: set[str] = set()
         verified: set[str] = set()
@@ -490,7 +491,6 @@ async def forward(
                 and category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
                 and hint_model is not None
                 and not single_pass
-                and key != "gemini"  # Gemini: never verify-and-retry on quota exhaustion
                 and credential.id not in verified
             ):
                 rpm_hint, rpd_hint = await limits.model_rate_hint(db, hint_model.id)

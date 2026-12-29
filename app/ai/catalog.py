@@ -578,7 +578,7 @@ async def add_credential(
     label: str,
     api_key: str,
     priority: int | None = None,
-    google_project_id: str | None = None,
+    provider_project_id: str | None = None,
 ) -> AIProviderCredential:
     """Store one API key for a provider.
 
@@ -587,10 +587,10 @@ async def add_credential(
     ``priority`` remains accepted for compatibility with older callers but is
     intentionally ignored.
 
-    ``google_project_id`` identifies the Google AI Studio project this key
-    belongs to (provider "gemini" only). When set, credential selection is
-    restricted to keys matching the profile's active Google project, preventing
-    cross-project quota circumvention.
+    ``provider_project_id`` identifies the provider project this key belongs to
+    (e.g. Google AI Studio project, OpenAI organization). When set, credential
+    selection is restricted to keys matching the profile's active provider
+    project, preventing cross-project quota circumvention.
     """
     key = normalized_provider_key(provider_key)
     if get_provider(key) is None and await get_custom_provider(db, key) is None:
@@ -615,7 +615,7 @@ async def add_credential(
         label=(label or "API key").strip()[:120],
         key_fingerprint=mark,
         secret_encrypted=encrypt_secret(secret),
-        google_project_id=google_project_id,
+        provider_project_id=provider_project_id,
         created_at=utcnow(),
     )
     db.add(record)
@@ -646,19 +646,19 @@ async def set_credential_enabled(db: AsyncSession, credential_id: str, enabled: 
     return True
 
 
-async def set_credential_google_project(
-    db: AsyncSession, credential_id: str, google_project_id: str | None
+async def set_credential_provider_project(
+    db: AsyncSession, credential_id: str, provider_project_id: str | None
 ) -> bool:
-    """Assign or clear the Google AI Studio project for a credential.
+    """Assign or clear the provider project for a credential.
 
-    Used when registering a key: the administrator specifies which Google
+    Used when registering a key: the administrator specifies which provider
     project the key belongs to so that profile-level active-project isolation
     can route only matching credentials.
     """
     record = await get_credential(db, credential_id)
     if record is None:
         return False
-    record.google_project_id = google_project_id
+    record.provider_project_id = provider_project_id
     await db.commit()
     return True
 

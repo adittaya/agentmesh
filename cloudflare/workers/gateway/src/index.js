@@ -816,15 +816,15 @@ async function resolveGatewayContext(env, principal, requestedModel, profileRout
     }
   }
 
-  // Resolve the profile's active Google AI Studio project from config_json.
+  // Resolve the profile's active provider project from config_json.
   // When set, credential selection is restricted to keys belonging to that
-  // Google project (prevents cross-project quota circumvention).
-  let googleProjectId = null;
+  // provider project (prevents cross-project quota circumvention).
+  let providerProjectId = null;
   if (profile && profile.config_json) {
     try {
       const cfg = JSON.parse(profile.config_json);
-      if (cfg && cfg.active_google_project_id) {
-        googleProjectId = String(cfg.active_google_project_id);
+      if (cfg && cfg.active_provider_project_id) {
+        providerProjectId = String(cfg.active_provider_project_id);
       }
     } catch { /* config_json may not be JSON */ }
   }
@@ -838,11 +838,11 @@ async function resolveGatewayContext(env, principal, requestedModel, profileRout
     const responseModel = profileRoute && wanted && !aliases.has(wanted)
       ? scopedModel.provider_model_id
       : (wanted || scopedModel.provider_model_id);
-    return { candidates: [scopedModel], responseModel, profile, scopedModel, googleProjectId };
+    return { candidates: [scopedModel], responseModel, profile, scopedModel, providerProjectId };
   }
 
   const candidates = await resolveModels(env, wanted);
-  return { candidates, responseModel: wanted, profile, scopedModel: null, googleProjectId };
+  return { candidates, responseModel: wanted, profile, scopedModel: null, providerProjectId };
 }
 
 // ── Credential selection + quota (mirrors routing.py / limits.py) ────────────
@@ -852,14 +852,14 @@ function credentialAvailable(cred, now = Date.now()) {
   return true;
 }
 
-async function listCredentials(env, providerKey, googleProjectId = null) {
+async function listCredentials(env, providerKey, providerProjectId = null) {
   const filters = { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(normalizeProviderKey(providerKey))}` };
-  // For Gemini, restrict to the active Google AI Studio project when one is set.
-  if (providerKey === "gemini" && googleProjectId) {
-    filters.google_project_id = `eq.${encodeURIComponent(googleProjectId)}`;
+  // Restrict to the profile's active provider project when one is set.
+  if (providerProjectId) {
+    filters.provider_project_id = `eq.${encodeURIComponent(providerProjectId)}`;
   }
   return sbSelect(env, "ai_provider_credentials", {
-    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at,google_project_id",
+    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at,provider_project_id",
     filters,
     order: "created_at.asc",
     limit: 500,
@@ -1516,16 +1516,16 @@ function settleReservation(env, credential, model, quotaMap, est, actualTokens, 
 // project-level RPM/RPD/TPM atomically via Supabase so no Worker instance can
 // dispatch through an exhausted project.
 
-async function reserveProjectQuota(env, googleProjectId, modelId, estimatedTokens = 0) {
+async function reserveProjectQuota(env, providerProjectId, modelId, estimatedTokens = 0) {
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
   try {
     // Fetch the project-level quota row. Supabase REST doesn't support FOR
     // UPDATE, so we rely on the single-row uniqueness and the fact that
     // reservation increments are small and idempotent-ish.
     const rows = await sbSelect(env, "ai_project_model_quota", {
-      select: "id,project_id,google_project_id,provider_key,model_id,project_rpm_limit,project_rpd_limit,project_tpm_limit,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved,project_rpm_window_start,project_rpd_window_start,project_tpm_window_start,project_quota_exhausted_at,project_quota_reset_at,enabled,advisory",
+      select: "id,project_id,provider_project_id,provider_key,model_id,project_rpm_limit,project_rpd_limit,project_tpm_limit,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved,project_rpm_window_start,project_rpd_window_start,project_tpm_window_start,project_quota_exhausted_at,project_quota_reset_at,enabled,advisory",
       filters: {
-        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        provider_project_id: `eq.${encodeURIComponent(providerProjectId)}`,
         model_id: `eq.${encodeURIComponent(modelId)}`,
       },
       limit: 1,
@@ -1613,13 +1613,13 @@ async function reserveProjectQuota(env, googleProjectId, modelId, estimatedToken
   }
 }
 
-async function releaseProjectQuota(env, googleProjectId, modelId, estimatedTokens = 0) {
+async function releaseProjectQuota(env, providerProjectId, modelId, estimatedTokens = 0) {
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
   try {
     const rows = await sbSelect(env, "ai_project_model_quota", {
       select: "id,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved",
       filters: {
-        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        provider_project_id: `eq.${encodeURIComponent(providerProjectId)}`,
         model_id: `eq.${encodeURIComponent(modelId)}`,
       },
       limit: 1,
@@ -1638,13 +1638,13 @@ async function releaseProjectQuota(env, googleProjectId, modelId, estimatedToken
   }
 }
 
-async function reconcileProjectQuota(env, googleProjectId, modelId, reservedTokens, actualTokens, rate_limited) {
+async function reconcileProjectQuota(env, providerProjectId, modelId, reservedTokens, actualTokens, rate_limited) {
   const est = Math.max(0, Math.floor(reservedTokens || 0));
   try {
     const rows = await sbSelect(env, "ai_project_model_quota", {
       select: "id,project_tpm_usage,project_tpm_reserved",
       filters: {
-        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        provider_project_id: `eq.${encodeURIComponent(providerProjectId)}`,
         model_id: `eq.${encodeURIComponent(modelId)}`,
       },
       limit: 1,
@@ -1738,12 +1738,12 @@ function noteCredentialUsed(env, credential) {
   }
 }
 
-async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0, googleProjectId = null) {
+async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0, providerProjectId = null) {
   const rpmHintEarly = model ? positiveInt(model.rpm_limit) : null;
   const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
   const tpmHintEarly = modelTpmHint(model);
   const needUsage = model && (rpmHintEarly != null || rpdHintEarly != null || tpmHintEarly != null || estimatedTokens > 0);
-  const rowsPromise = listCredentials(env, providerKey, googleProjectId);
+  const rowsPromise = listCredentials(env, providerKey, providerProjectId);
   const usagePromise = needUsage
     ? quotaRowsForModel(env, model.id)
     : Promise.resolve(null);
@@ -4313,7 +4313,7 @@ function upsertAffinity(env, sessionKey, model, credentialId, existingId) {
   }).catch(() => {});
 }
 
-async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null, budgetChecked = false, googleProjectId = null }) {
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null, budgetChecked = false, providerProjectId = null }) {
   let estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
@@ -4398,19 +4398,19 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
 
     // ── Project-level quota gate (Google Gemini) ──────────────────────
     // Before selecting any credential, check the shared project-level quota.
-    // All credentials from the same Google AI Studio project share one budget;
+    // All credentials from the same provider project share one budget;
     // if the project is exhausted, no credential from it may be used. Never
     // switch to another project's key.
-    if (model.provider_key === "gemini" && googleProjectId) {
-      const projOk = await reserveProjectQuota(env, googleProjectId, model.id, estTokens);
+    if (providerProjectId) {
+      const projOk = await reserveProjectQuota(env, providerProjectId, model.id, estTokens);
       if (!projOk) {
         // Project is exhausted: surface 429. Do NOT try other credentials
         // from this project, and do NOT switch to another project's key.
         logEvent("gateway_project_quota_exhausted", {
           model: model.provider_model_id, provider: model.provider_key,
-          google_project_id: googleProjectId, estimated_tokens: estTokens,
+          provider_project_id: providerProjectId, estimated_tokens: estTokens,
         });
-        continue; // try the next candidate/model (but all Gemini candidates
+        continue; // try the next candidate/model (but all candidates
         // with the same project will also be exhausted)
       }
     }
@@ -4511,8 +4511,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               : (value?.response_headers || null);
             settleReservation(env, cred, model, quotaMap, estTokens, actual, respHeaders);
             // ── Project-level quota reconciliation (success) ─────────────
-            if (model.provider_key === "gemini" && googleProjectId) {
-              await reconcileProjectQuota(env, googleProjectId, model.id, estTokens, actual, false);
+            if (providerProjectId) {
+              await reconcileProjectQuota(env, providerProjectId, model.id, estTokens, actual, false);
             }
             return { value };
           } catch (err) {
@@ -4523,8 +4523,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
                 outcome: "error", duration_ms: Date.now() - attemptStartedAt,
               });
               settleReservation(env, cred, model, quotaMap, estTokens, null);
-              if (model.provider_key === "gemini" && googleProjectId) {
-                await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+              if (providerProjectId) {
+                await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
               }
               throw err;
             }
@@ -4550,8 +4550,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               retryable: !!decision.retryable, duration_ms: Date.now() - attemptStartedAt,
             });
             if (decision.category === "account") {
-              if (model.provider_key === "gemini" && googleProjectId) {
-                await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+              if (providerProjectId) {
+                await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
               }
               settleReservation(env, cred, model, quotaMap, estTokens, null);
               return { value: null, nextModel: true };
@@ -4565,25 +4565,24 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
               break; // try the next key in the pool
             }
-            // For Gemini, never rotate to bypass shared project-level quota
-            // exhaustion. Credential-specific failures (invalid key) may still
-            // rotate to another credential.
+            // Never rotate to bypass shared project-level quota exhaustion.
+            // Credential-specific failures (invalid key) may still rotate.
             const shouldRotate =
-              model.provider_key !== "gemini" ||
+              providerProjectId === null ||
               decision.category === "invalid" ||
               decision.category === "credits";
             if (shouldRotate && (decision.rotate || decision.retryable)) break; // next key / candidate
             settleReservation(env, cred, model, quotaMap, estTokens, null);
-            if (model.provider_key === "gemini" && googleProjectId) {
-              await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+            if (providerProjectId) {
+              await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
             }
             failEvent("upstream_error", err.code);
             throw lastError; // permanent: surface immediately
           }
         }
         settleReservation(env, cred, model, quotaMap, estTokens, null);
-        if (model.provider_key === "gemini" && googleProjectId) {
-          await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+        if (providerProjectId) {
+          await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
         }
         return { value: null };
       };
@@ -5113,9 +5112,9 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body, { signal: upstreamSignal });
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
-    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity, googleProjectId: ctx.googleProjectId };
+    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity, providerProjectId: ctx.providerProjectId };
     const resumeExecutor = async (newPayload) => {
-      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body, { signal: upstreamSignal }), estimatedTokens: estimateTokens(newPayload), affinity, googleProjectId: ctx.googleProjectId };
+      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body, { signal: upstreamSignal }), estimatedTokens: estimateTokens(newPayload), affinity, providerProjectId: ctx.providerProjectId };
       const rotationResult = await executeWithRotation(env, execOpts2);
       return rotationResult.result;
     };
@@ -5343,7 +5342,7 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       preserveUpstreamStatus: true,
       estimatedTokens: estimateTokens(internal),
       affinity,
-      googleProjectId: ctx.googleProjectId,
+      providerProjectId: ctx.providerProjectId,
     };
 
     const finalizeNonStream = async (finishReason, usage, resultText = null, resultJson = null) => {
@@ -5510,13 +5509,13 @@ async function handleResponses(request, env, principal, profileRoute) {
       if (streaming) {
         return generatorToResponse(streamToResponsesSSE(
           async () => (await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId,
           })).result,
           ctx.responseModel,
         ), reqHeaders);
       }
       const { result: r } = await executeWithRotation(env, {
-        candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
+        candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId,
       });
       result = r;
     } catch (err) {
@@ -5527,13 +5526,13 @@ async function handleResponses(request, env, principal, profileRoute) {
           if (streaming) {
             return generatorToResponse(streamToResponsesSSE(
               async () => (await executeWithRotation(env, {
-                candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
+                candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId,
               })).result,
               ctx.responseModel,
             ), reqHeaders);
           }
           const { result: r2 } = await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId,
           });
           result = r2;
         } else {
@@ -5648,12 +5647,12 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
 
     if (streaming && !nativeUpstream) {
       return generatorToResponse(streamToGeminiSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId })).result,
         ctx.responseModel,
       ), reqHeaders);
     }
 
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, providerProjectId: ctx.providerProjectId });
     if (streaming) {
       if (nativeUpstream) {
         return new Response(result.resp.body, {

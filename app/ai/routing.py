@@ -71,9 +71,10 @@ class Candidate:
     credential_id: str | None = None
     variant: str = ""
     base_url_override: str = ""
-    # The active Google AI Studio project for this profile (provider "gemini").
-    # When set, only credentials matching this Google project are eligible.
-    google_project_id: str | None = None
+    # The active provider project for this profile (e.g. Google AI Studio
+    # project, OpenAI organization). When set, only credentials matching this
+    # provider project are eligible.
+    provider_project_id: str | None = None
 
     @property
     def cost(self) -> float:
@@ -265,7 +266,7 @@ async def resolve_candidates(
                     credential_id=profile.get("credential_id"),
                     variant=str(profile.get("variant") or ""),
                     base_url_override=str(profile.get("base_url_override") or ""),
-                    google_project_id=profile_config.get("active_google_project_id"),
+                    provider_project_id=profile_config.get("active_provider_project_id"),
                 )
             )
         # A universal MCP's physical implementations are also declared through
@@ -394,7 +395,7 @@ async def select_credential(
     *,
     exclude: set[str] | None = None,
     model_id: str | None = None,
-    google_project_id: str | None = None,
+    provider_project_id: str | None = None,
 ) -> AIProviderCredential:
     """Pick an available, eligible key for exactly one provider.
 
@@ -404,10 +405,10 @@ async def select_credential(
     concurrent workers cannot both claim the same key; SQLite serializes writers
     so the lock is unnecessary there.
 
-    When ``google_project_id`` is provided (provider "gemini"), only credentials
-    belonging to that Google AI Studio project are eligible. This prevents
-    cross-project quota circumvention: a profile's active Google project never
-    falls back to another project's keys.
+    When ``provider_project_id`` is provided, only credentials belonging to that
+    provider project are eligible. This prevents cross-project quota
+    circumvention: a profile's active provider project never falls back to
+    another project's keys.
 
     When ``model_id`` is given and that model carries provider-reported or
     operator-entered RPM/RPD hints, accounts with remaining budget for that
@@ -431,11 +432,13 @@ async def select_credential(
         )
         .order_by(AIProviderCredential.created_at)
     )
-    # For Gemini, restrict to the profile's active Google project. When the
-    # profile has no active project set (google_project_id is None), all
-    # credentials remain eligible (backward compatible).
-    if key == "gemini" and google_project_id is not None:
-        stmt = stmt.where(AIProviderCredential.google_project_id == google_project_id)
+    # Restrict to the profile's active provider project. When the profile has
+    # no active project set (provider_project_id is None), all credentials
+    # remain eligible (backward compatible).
+    if provider_project_id is not None:
+        stmt = stmt.where(
+            AIProviderCredential.provider_project_id == provider_project_id
+        )
     try:
         dialect = db.get_bind().dialect.name
     except Exception:  # pragma: no cover - defensive
@@ -837,15 +840,15 @@ async def execute(
             # project-level and credential-level quota checks.
             est_tokens = limits.estimate_tokens(effective_payload)
 
-            # ── Project-level quota gate (Google Gemini) ────────────────
+            # ── Project-level quota gate ────────────────────────────────
             # Before selecting any credential, check the shared project-level
-            # quota. All credentials from the same Google AI Studio project
-            # share one budget; if the project is exhausted, no credential
-            # from it may be used. Never switch to another project's key.
-            if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+            # quota. All credentials from the same provider project share one
+            # budget; if the project is exhausted, no credential from it may
+            # be used. Never switch to another project's key.
+            if candidate.provider_project_id is not None:
                 proj_ok, proj_reason = await limits.reserve_project_quota(
                     db,
-                    candidate.google_project_id,
+                    candidate.provider_project_id,
                     candidate.model_id,
                     estimated_tokens=est_tokens,
                 )
@@ -864,10 +867,12 @@ async def execute(
                         model_id=candidate.model_id,
                         stage="execution",
                         code=proj_reason,
-                        message=f"Google project {candidate.google_project_id} quota exhausted ({proj_reason}).",
+                        message=f"Provider project {candidate.provider_project_id} quota exhausted ({proj_reason}).",
                         status_code=429,
                     )
-                    # Mark all other Gemini candidates with the same project as blocked.
+                    # Mark all other candidates with the same project as blocked.
+                    account_wide = True
+                    break
                     account_wide = True
                     break
 
@@ -875,18 +880,17 @@ async def execute(
             # A profile may pin one specific credential. Honour it while it is
             # still available; otherwise fall back to the provider's pool so a
             # single throttled key does not sink the request.
-            # For Gemini, a pinned credential must belong to the profile's
-            # active Google project; otherwise it is skipped (no cross-project
+            # For all providers, a pinned credential must belong to the profile's
+            # active provider project; otherwise it is skipped (no cross-project
             # routing).
             if candidate.credential_id and candidate.credential_id not in tried_keys:
                 pinned = await catalog.get_credential(db, candidate.credential_id)
                 if pinned is not None and _credential_available(pinned):
                     if (
-                        candidate.provider_key == "gemini"
-                        and candidate.google_project_id is not None
-                        and pinned.google_project_id != candidate.google_project_id
+                        candidate.provider_project_id is not None
+                        and pinned.provider_project_id != candidate.provider_project_id
                     ):
-                        # Pinned credential belongs to a different Google
+                        # Pinned credential belongs to a different provider
                         # project: do not use it. Fall through to pool
                         # selection which will also filter by project.
                         pass
@@ -916,7 +920,7 @@ async def execute(
                         exclude=tried_keys,
                         estimated_tokens=est_tokens,
                         rotation=rotation,
-                        google_project_id=candidate.google_project_id,
+                        provider_project_id=candidate.provider_project_id,
                     )
                     credential = selection.credential
                     if credential is None:
@@ -961,7 +965,7 @@ async def execute(
                             rotation,
                             exclude=tried_keys,
                             model_id=candidate.model_id,
-                            google_project_id=candidate.google_project_id,
+                            provider_project_id=candidate.provider_project_id,
                         )
                     except RoutingError:
                         # This provider has no more eligible keys (all paused, invalid
@@ -1077,11 +1081,12 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
-                        # For Gemini, never rotate to bypass shared project-level
-                        # quota exhaustion. Credential-specific failures (invalid
-                        # key) may still rotate to another credential from the
-                        # same project.
-                        if candidate.provider_key == "gemini":
+                        # Never rotate to bypass shared project-level quota
+                        # exhaustion. When a profile has an active provider
+                        # project set, park this key and surface the error.
+                        # Credential-specific failures (invalid key) may still
+                        # rotate to another credential from the same project.
+                        if candidate.provider_project_id is not None:
                             if decision.category in (
                                 quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY,
                                 quota.CREDITS,
@@ -1179,10 +1184,10 @@ async def execute(
                 # ── Project-level quota reconciliation ──────────────────
                 # Release the project-level reservation and reconcile actual
                 # usage so the shared project budget stays accurate.
-                if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+                if candidate.provider_project_id is not None:
                     await limits.reconcile_project_quota(
                         db,
-                        candidate.google_project_id,
+                        candidate.provider_project_id,
                         candidate.model_id,
                         reserved_tokens=est_tokens,
                         actual_tokens=actual_tokens,
@@ -1292,10 +1297,10 @@ async def execute(
             # ── Project-level quota release on failure ──────────────────
             # Release the project-level reservation when leaving this key
             # without success, so it doesn't count against the project budget.
-            if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+            if candidate.provider_project_id is not None:
                 await limits.reconcile_project_quota(
                     db,
-                    candidate.google_project_id,
+                    candidate.provider_project_id,
                     candidate.model_id,
                     reserved_tokens=est_tokens,
                     actual_tokens=None,
