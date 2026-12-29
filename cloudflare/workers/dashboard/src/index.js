@@ -323,6 +323,7 @@ async function handleDashboard(request, env, _executionCtx) {
         const nextPath = String(form.next || "/");
         const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
         let user = null;
+        let dbErr = "";
         try {
           const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", {
             select: "id,email,password_hash",
@@ -330,12 +331,33 @@ async function handleDashboard(request, env, _executionCtx) {
             limit: 1,
           });
           user = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-        } catch (_) {}
+        } catch (err) {
+          dbErr = String(err?.message || err);
+        }
         const ok = !!user && (await verifyPassword(password, user.password_hash));
         if (!ok) {
           const s = { ...(session || {}) };
-          flash(s, "Invalid email or password.", "error");
+          const reason = dbErr
+            ? `Database error during login: ${dbErr.slice(0, 80)}`
+            : "Invalid email or password.";
+          flash(s, reason, "error");
           return redirectWithSession(`/login?next=${encodeURIComponent(safeNext)}`, s, env);
+        }
+        // Upgrade legacy >100k PBKDF2 hashes (Python default: 240,000) to
+        // 100,000 iterations so future logins stay inside WebCrypto's limit.
+        const [alg, iterStr] = String(user.password_hash || "").split("$");
+        if (alg === "pbkdf2_sha256" && parseInt(iterStr || "0", 10) > 100000) {
+          try {
+            const upgraded = await hashPassword(password);
+            await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", user.id, {
+              password_hash: upgraded,
+              last_login_at: new Date().toISOString(),
+            });
+          } catch (_) {}
+        } else {
+          sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", user.id, {
+            last_login_at: new Date().toISOString(),
+          }).catch(() => {});
         }
         const newSession = { ...(session || {}), user_id: user.id, email: user.email, project_id: (session && session.project_id) || DEFAULT_PROJECT_ID };
         delete newSession.csrf; // rotate CSRF on privilege change (Python parity)

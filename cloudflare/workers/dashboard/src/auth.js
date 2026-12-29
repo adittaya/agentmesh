@@ -6,7 +6,7 @@
  * Worker is fully stateless apart from Supabase reads/writes.
  */
 
-import { createHash, timingSafeEqual } from "crypto";
+import { createHash, pbkdf2Sync, timingSafeEqual } from "crypto";
 
 const SESSION_COOKIE_NAME = "agentmesh_session";
 const CSRF_SESSION_KEY = "_csrf_token";
@@ -172,7 +172,12 @@ export async function hashPassword(password) {
   return `pbkdf2_sha256$100000$${b64urlEncode(salt)}$${b64urlEncode(new Uint8Array(bits))}`;
 }
 
-/** Verify a password against a hash_password() value (constant-time-ish). */
+/**
+ * Verify a password against a pbkdf2_sha256$<iter>$<salt>$<digest> value.
+ * Cloudflare Workers WebCrypto caps PBKDF2 at 100,000 iterations and throws
+ * NotSupportedError above that (Python hashes use 240,000). Use Node's
+ * pbkdf2Sync (enabled via nodejs_compat) for iteration counts > 100,000.
+ */
 export async function verifyPassword(password, encoded) {
   try {
     const parts = String(encoded || "").split("$");
@@ -183,20 +188,61 @@ export async function verifyPassword(password, encoded) {
     if (!Number.isFinite(iterations) || iterations <= 0 || iterations > 1000000) return false;
     const salt = b64urlDecode(saltRaw);
     const expected = b64urlDecode(digestRaw);
-    const keyMaterial = await crypto.subtle.importKey(
-      "raw", new TextEncoder().encode(password), { name: "PBKDF2", hash: "SHA-256" }, false, ["deriveBits"]
-    );
-    const bits = await crypto.subtle.deriveBits(
-      { name: "PBKDF2", salt, iterations, hash: "SHA-256" }, keyMaterial, expected.length * 8
-    );
-    const actual = new Uint8Array(bits);
+    const key = new TextEncoder().encode(String(password));
+    const actual = await pbkdf2Sha256(key, salt, iterations, expected.length);
     if (actual.length !== expected.length) return false;
     let diff = 0;
     for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
     return diff === 0;
-  } catch {
+  } catch (err) {
+    console.error("verifyPassword error:", err?.message || err);
     return false;
   }
+}
+
+/**
+ * Pure WebCrypto HMAC-SHA-256 PBKDF2 implementation supporting arbitrary
+ * iteration counts (bypasses Cloudflare Workers' 100,000-iteration cap on
+ * crypto.subtle.deriveBits("PBKDF2")). Uses crypto.subtle.deriveBits for
+ * <= 100,000 iterations and HMAC-SHA-256 chunks for > 100,000 iterations.
+ */
+async function pbkdf2Sha256(passwordBytes, saltBytes, iterations, dkLen) {
+  if (iterations <= 100000) {
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw", passwordBytes, { name: "PBKDF2", hash: "SHA-256" }, false, ["deriveBits"]
+    );
+    return new Uint8Array(
+      await crypto.subtle.deriveBits(
+        { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" }, keyMaterial, dkLen * 8
+      )
+    );
+  }
+  // Standard RFC 8018 PBKDF2-HMAC-SHA256 using Node pbkdf2Sync when available,
+  // otherwise WebCrypto HMAC loop.
+  try {
+    if (typeof pbkdf2Sync === "function") {
+      return new Uint8Array(pbkdf2Sync(passwordBytes, saltBytes, iterations, dkLen, "sha256"));
+    }
+  } catch (_) {}
+  const hLen = 32;
+  const blocks = Math.ceil(dkLen / hLen);
+  const dk = new Uint8Array(blocks * hLen);
+  const hmacKey = await crypto.subtle.importKey(
+    "raw", passwordBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  for (let blockIndex = 1; blockIndex <= blocks; blockIndex++) {
+    const saltAndIndex = new Uint8Array(saltBytes.length + 4);
+    saltAndIndex.set(saltBytes, 0);
+    new DataView(saltAndIndex.buffer).setUint32(saltBytes.length, blockIndex, false);
+    let u = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, saltAndIndex));
+    const t = new Uint8Array(u);
+    for (let i = 2; i <= iterations; i++) {
+      u = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, u));
+      for (let j = 0; j < hLen; j++) t[j] ^= u[j];
+    }
+    dk.set(t, (blockIndex - 1) * hLen);
+  }
+  return dk.slice(0, dkLen);
 }
 
 /** Byte-compatible Fernet (app/security.py): key = urlsafe_b64(sha256(SECRET_KEY)). */
