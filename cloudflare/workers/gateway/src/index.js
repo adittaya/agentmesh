@@ -2788,8 +2788,16 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
       }
       if (finish) { finished = true; usage = null; }
     }
-    if (!finished || usage) {
-      yield { choices: [{ index: 0, delta: {}, finish_reason: finished ? null : "stop" }], ...(usage ? { usage } : {}) };
+    if (!finished) {
+      // Upstream socket died mid-generation (e.g. ~120s idle kill during
+      // long Gemini thinking): surface as a retryable error instead of
+      // fabricating a successful "stop" finish. Callers that have emitted
+      // only reasoning may transparently restart the upstream.
+      if (usage) yield { choices: [{ index: 0, delta: {}, finish_reason: null }], usage };
+      throw new ProviderError("Upstream stream ended prematurely.", { code: "stream_premature_end", retryable: true });
+    }
+    if (usage) {
+      yield { choices: [{ index: 0, delta: {}, finish_reason: null }], usage };
     }
     return;
   }
@@ -2833,7 +2841,10 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
         finished = true;
       }
     }
-    if (!finished) yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], ...(usage ? { usage } : {}) };
+    if (!finished) {
+      if (usage) yield { choices: [{ index: 0, delta: {}, finish_reason: null }], usage };
+      throw new ProviderError("Upstream stream ended prematurely.", { code: "stream_premature_end", retryable: true });
+    }
     return;
   }
   throw new ProviderError(`Unsupported adapter: ${adapter}`, { code: "capability_unsupported" });
@@ -2859,6 +2870,19 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let contextNoteEmitted = false;
   let reasoningPartOpen = false;
   let toolStatusEmitted = false;
+  // Transparent restart bookkeeping: long Gemini thinking silences can
+  // kill the upstream socket (~120s idle). While only reasoning/status
+  // has been emitted, the generation can be safely restarted upstream
+  // without duplicating client-visible content.
+  let emittedContentOrTool = false;
+  let streamRestartCount = 0;
+  // Continuation state (stall recovery after partial content): text
+  // already delivered to the client, and first-chunk overlap suppression
+  // for the resumed generation.
+  let emittedContentText = "";
+  let emittedToolCall = false;
+  let continuationBuffer = null; // string while overlap-checking resumed content
+  let streamContinued = false;
   // Realtime gap telemetry: pure gateway narration (never model thought
   // content). Stages escalate only on elapsed silence so long Gemini
   // thinking feels live without spamming a line every keepalive tick.
@@ -2935,6 +2959,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       longest_gap_ms: longestGapMs || null,
       gap_stage: gapStage,
       context_prepared: !!options.contextPrepared,
+      restarts: streamRestartCount,
+      continued: streamContinued,
     });
   };
   if (typeof streamHandleOrFn === "function") {
@@ -3022,50 +3048,168 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let streamFinishedNormally = false;
   let streamFailed = false;
   try {
-    const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
-    let pendingChunk = chunkIter.next();
     for (;;) {
-      const raced = await Promise.race([pendingChunk, sleep(3000).then(() => "__idle__")]);
-      if (raced === "__idle__") {
-        yield idleReasoningFrame();
-        continue;
-      }
-      if (raced.done) break;
-      const resumedAt = Date.now();
-      if (firstChunkAt == null) firstChunkAt = resumedAt;
-      const hadGap = gapStatusEmitted;
-      pendingChunk = chunkIter.next();
-      const chunk = raced.value;
-      if (chunk?.usage) {
-        const tot = chunk.usage.total_tokens ?? chunk.usage.totalTokens;
-        if (typeof tot === "number") streamActualTokens = tot;
-        if (typeof chunk.usage.cached_tokens === "number") streamCachedTokens = chunk.usage.cached_tokens;
-      }
-      const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
-      const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
-      if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
-      const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(Boolean) : [];
-      const hasVisibleDelta = !!(delta.content || delta.reasoning_content || toolCalls.length || choice.finish_reason);
-      if (hadGap && hasVisibleDelta) {
-        yield generatingFrame();
-      }
-      resetGapState();
-      // Tool-call receipt, narrated only when a live reasoning part is
-      // already open (long turn): fast turns keep the client's native
-      // tool UI uncluttered, and later parallel calls are shown there.
-      if (toolCalls.length && reasoningPartOpen && !toolStatusEmitted) {
-        toolStatusEmitted = true;
-        const names = [...new Set(toolCalls.map((c) => c?.function?.name || c?.name).filter(Boolean))];
-        if (names.length) {
-          yield openAIChunkFrame(requestedModel, chunkId, created, {
-            reasoning_content: `\nTool call${names.length > 1 ? "s" : ""} received (${names.join(", ")}) — executing now.\n`,
-          });
+      try {
+        const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
+        let pendingChunk = chunkIter.next();
+        for (;;) {
+          const raced = await Promise.race([pendingChunk, sleep(3000).then(() => "__idle__")]);
+          if (raced === "__idle__") {
+            yield idleReasoningFrame();
+            continue;
+          }
+          if (raced.done) break;
+          const resumedAt = Date.now();
+          if (firstChunkAt == null) firstChunkAt = resumedAt;
+          const hadGap = gapStatusEmitted;
+          pendingChunk = chunkIter.next();
+          const chunk = raced.value;
+          if (chunk?.usage) {
+            const tot = chunk.usage.total_tokens ?? chunk.usage.totalTokens;
+            if (typeof tot === "number") streamActualTokens = tot;
+            if (typeof chunk.usage.cached_tokens === "number") streamCachedTokens = chunk.usage.cached_tokens;
+          }
+          const choice = Array.isArray(chunk.choices) && chunk.choices[0] ? chunk.choices[0] : {};
+          const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
+          if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
+          const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(Boolean) : [];
+          const hasVisibleDelta = !!(delta.content || delta.reasoning_content || toolCalls.length || choice.finish_reason);
+          if (hadGap && hasVisibleDelta) {
+            yield generatingFrame();
+          }
+          resetGapState();
+          // Tool-call receipt, narrated only when a live reasoning part is
+          // already open (long turn): fast turns keep the client's native
+          // tool UI uncluttered, and later parallel calls are shown there.
+          if (toolCalls.length && reasoningPartOpen && !toolStatusEmitted) {
+            toolStatusEmitted = true;
+            const names = [...new Set(toolCalls.map((c) => c?.function?.name || c?.name).filter(Boolean))];
+            if (names.length) {
+              yield openAIChunkFrame(requestedModel, chunkId, created, {
+                reasoning_content: `\nTool call${names.length > 1 ? "s" : ""} received (${names.join(", ")}) — executing now.\n`,
+              });
+            }
+          }
+          if (toolCalls.length) emittedToolCall = true;
+          // Overlap suppression: after a stall recovery the upstream may
+          // re-emit the prefix we already delivered; suppress it so the client
+          // sees each character exactly once.
+          if (continuationBuffer && typeof delta.content === "string" && delta.content) {
+            const echo = continuationBuffer;
+            if (echo.startsWith(delta.content)) {
+              // Whole chunk is echoed prefix — suppress.
+              continuationBuffer = echo.slice(delta.content.length) || null;
+              delta.content = "";
+            } else if (delta.content.startsWith(echo)) {
+              // Echo finished — emit only the tail (genuinely new content).
+              delta.content = delta.content.slice(echo.length);
+              continuationBuffer = null;
+            } else {
+              // Mismatch (should not happen): emit raw delta and stop suppressing.
+              continuationBuffer = null;
+            }
+            if (!delta.content && !toolCalls.length && !choice.finish_reason && !delta.reasoning_content) {
+              // Nothing new this chunk; keep the gap clock alive.
+              yield idleReasoningFrame();
+              continue;
+            }
+          }
+          // Accumulate delivered text (after overlap suppression) for stall recovery.
+          if (typeof delta.content === "string" && delta.content) emittedContentText += delta.content;
+          if (delta.content || toolCalls.length) emittedContentOrTool = true;
+          if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
+          yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
         }
+        streamFinishedNormally = true;
+        break;
+      } catch (err) {
+        // Transparent restart: upstream died (idle-killed socket or
+        // premature EOF) while only reasoning/status had been emitted.
+        // No client-visible content/tool bytes exist yet, so re-opening
+        // the same request cannot duplicate output. Bounded to 2.
+        const canRestart = !emittedContentOrTool && streamRestartCount < 2 && typeof streamHandleOrFn === "function";
+        const canContinue = emittedContentText.trim().length > 0 &&
+          streamRestartCount < 2 && !emittedToolCall &&
+          options.resumePayload && typeof options.resumeExecutor === "function";
+        if (canRestart) {
+          streamRestartCount += 1;
+          noteGapProgress();
+          logEvent("gateway_stream_restart", {
+            model: requestedModel,
+            restart: streamRestartCount,
+            reason: String(err?.message || err),
+            code: err?.code || null,
+            longest_gap_ms: longestGapMs,
+            duration_ms: Date.now() - streamStartedAt,
+          });
+          console.error("chat stream upstream died during thinking; restarting", streamRestartCount, err?.message || err);
+          let opened = null;
+          let openError = null;
+          const openWrapped = streamHandleOrFn().then(
+            (h) => { opened = h; },
+            (e) => { openError = e; },
+          );
+          while (!opened && !openError) {
+            await Promise.race([openWrapped, sleep(3000)]);
+            if (opened || openError) break;
+            yield idleReasoningFrame();
+          }
+          if (openError) throw openError;
+          streamHandle = opened;
+          if (streamHandle?.affinity_rebound) {
+            yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Key changed.\n" });
+          }
+          if (gapStatusEmitted) {
+            yield generatingFrame();
+          }
+          resetGapState();
+          continue;
+        }
+        if (canContinue) {
+          streamRestartCount += 1;
+          streamContinued = true;
+          noteGapProgress();
+          logEvent("gateway_stream_continue", {
+            model: requestedModel,
+            restart: streamRestartCount,
+            reason: String(err?.message || err),
+            code: err?.code || null,
+            longest_gap_ms: longestGapMs,
+            duration_ms: Date.now() - streamStartedAt,
+            emitted_chars: emittedContentText.length,
+          });
+          console.error("chat stream upstream died after content; resuming from prefix", streamRestartCount, err?.message || err);
+          const basePayload = options.resumePayload;
+          const resumedPayload = {
+            ...basePayload,
+            messages: [
+              ...(basePayload.messages || []),
+              { role: "assistant", content: emittedContentText },
+              { role: "user", content: "Continue." },
+            ],
+          };
+          let newResult;
+          try {
+            newResult = await options.resumeExecutor(resumedPayload);
+          } catch (resumeErr) {
+            throw err;
+          }
+          streamHandle = newResult;
+          continuationBuffer = emittedContentText;
+          reasoningPartOpen = false;
+          toolStatusEmitted = false;
+          if (streamHandle?.affinity_rebound) {
+            yield openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Key changed.\n" });
+          }
+          if (gapStatusEmitted) {
+            yield generatingFrame();
+          }
+          resetGapState();
+          continue; // outer loop: fresh iterator over the resumed stream
+        }
+        throw err;
       }
-      if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
-      yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
     }
-    streamFinishedNormally = true;
   } catch (err) {
     streamFailed = true;
     // Mid-stream upstream failure: explicit error frame instead of silently
@@ -4303,6 +4447,11 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
     const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
+    const resumeExecutor = async (newPayload) => {
+      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body), estimatedTokens: estimateTokens(newPayload), affinity };
+      const rotationResult = await executeWithRotation(env, execOpts2);
+      return rotationResult.result;
+    };
     let result;
     let served;
     try {
@@ -4317,6 +4466,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
           return generatorToResponse(streamToOpenAISSE(
             async () => (await executeWithRotation(env, execOpts)).result,
             ctx.responseModel,
+            { resumeExecutor, resumePayload: payload },
           ));
         }
         const { result: r } = await executeWithRotation(env, execOpts);
@@ -4350,6 +4500,7 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
             return generatorToResponse(streamToOpenAISSE(
               async () => (await executeWithRotation(env, execOpts)).result,
               ctx.responseModel,
+              { resumeExecutor, resumePayload: payload },
             ));
           }
           const { result: r } = await executeWithRotation(env, execOpts);
