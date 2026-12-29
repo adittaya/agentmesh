@@ -26,6 +26,274 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  CircuitBreaker,
+  QuotaMonitor,
+  KVSupervisor,
+  DurableObjectSupervisor,
+  FallbackController,
+  SupervisorRouter,
+  RequestRecoveryManager,
+  RequestSupervisorDO,
+  SUPERVISOR_BACKENDS,
+  PROVIDER_STATUS,
+  PERSISTENCE_STATUS,
+  DELIVERY_STATUS,
+  EXECUTION_MODE,
+} from "./supervisor.js";
+
+export { RequestSupervisorDO };
+
+// ── Resilient Supervisor singleton (per isolate) ─────────────────────────────
+// Shared circuit breaker & quota monitor track backend health and free-tier
+// headroom across requests in this isolate. Request state lives durably in
+// SQLite-backed Durable Objects (with KV fallback only when DO is unavailable).
+const supervisorCircuitBreaker = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 30000 });
+const supervisorQuotaMonitor = new QuotaMonitor();
+const supervisorFallbackController = new FallbackController({
+  preferredBackend: SUPERVISOR_BACKENDS.DURABLE_OBJECT,
+  circuitBreaker: supervisorCircuitBreaker,
+  quotaMonitor: supervisorQuotaMonitor,
+  onTransition: (ev) => logEvent("supervisor_backend_transition", ev),
+});
+
+function createSupervisorForEnv(env) {
+  const doSup = new DurableObjectSupervisor(env?.SUPERVISOR_DO || null, { quotaMonitor: supervisorQuotaMonitor });
+  const kvSup = new KVSupervisor(env?.SIGVAULT || null, { quotaMonitor: supervisorQuotaMonitor, prefix: "sup:" });
+  const router = new SupervisorRouter({
+    doSupervisor: doSup,
+    kvSupervisor: kvSup,
+    fallbackController: supervisorFallbackController,
+    logger: (event, fields) => logEvent(event, fields),
+  });
+  const persistToSupabase = async (record) => {
+    if (!env?.SUPABASE_URL || !env?.SUPABASE_SERVICE_ROLE_KEY) return;
+    if (overSubrequestBudget(44)) throw new Error("subrequest_budget_exhausted");
+    bumpSubrequests();
+    const row = {
+      request_id: record.request_id,
+      project_id: record.project_id || "default",
+      idempotency_key: record.idempotency_key || null,
+      supervisor_backend: record.supervisor_backend || SUPERVISOR_BACKENDS.DURABLE_OBJECT,
+      execution_mode: record.execution_mode || EXECUTION_MODE.LIVE_STREAM,
+      protocol: record.protocol || "openai_chat",
+      requested_model: record.requested_model || "",
+      served_model: record.served_model || null,
+      provider_key: record.provider_key || "",
+      credential_ref: record.credential_ref || null,
+      provider_status: record.provider_status || PROVIDER_STATUS.UNKNOWN,
+      persistence_status: record.persistence_status || PERSISTENCE_STATUS.PERSISTED_SUPABASE,
+      delivery_status: record.delivery_status || DELIVERY_STATUS.PENDING,
+      owner_worker_id: record.owner_worker_id || null,
+      fencing_token: Number(record.fencing_token) || 1,
+      lease_expires_at: record.lease_expires_at || null,
+      result_text: record.result_text || null,
+      result_json: record.result_json ? (typeof record.result_json === "string" ? record.result_json : JSON.stringify(record.result_json)) : null,
+      result_ref: record.result_ref || null,
+      finish_reason: record.finish_reason || null,
+      last_seq: Number(record.last_seq) || 0,
+      prompt_tokens: Number(record.prompt_tokens) || 0,
+      completion_tokens: Number(record.completion_tokens) || 0,
+      total_tokens: Number(record.total_tokens) || 0,
+      ttft_ms: record.ttft_ms ?? null,
+      total_ms: record.total_ms ?? null,
+      disconnect_reason: record.disconnect_reason || null,
+      error_code: record.error_code || null,
+      error_message: record.error_message ? String(record.error_message).slice(0, 1000) : null,
+      recovery_attempts: Number(record.recovery_attempts) || 0,
+      duplicate_prevented: Boolean(record.duplicate_prevented),
+      provider_completed_at: record.provider_completed_at || null,
+      persisted_at: record.persisted_at || new Date().toISOString(),
+      delivered_at: record.delivered_at || null,
+      updated_at: new Date().toISOString(),
+    };
+    const resp = await fetch(`${sbBase(env)}/rest/v1/ai_supervisor_requests?on_conflict=request_id`, {
+      method: "POST",
+      headers: sbHeaders(env, {
+        "content-type": "application/json",
+        prefer: "resolution=merge-duplicates,return=minimal",
+      }),
+      body: JSON.stringify(row),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) {
+      throw new Error(`Supabase ai_supervisor_requests upsert failed: HTTP ${resp.status}`);
+    }
+  };
+  const recovery = new RequestRecoveryManager({
+    router,
+    persistToSupabase,
+    logger: (event, fields) => logEvent(event, fields),
+  });
+  return { router, recovery, doSup, kvSup };
+}
+
+function extractIdempotencyKey(request) {
+  const raw = request.headers.get("idempotency-key") || request.headers.get("x-idempotency-key") || "";
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, 255) : null;
+}
+
+function extractExecutionMode(request) {
+  const raw = (request.headers.get("x-execution-mode") || "").trim().toLowerCase();
+  if (raw === EXECUTION_MODE.RECOVERABLE_JOB || raw === "recoverable") return EXECUTION_MODE.RECOVERABLE_JOB;
+  return EXECUTION_MODE.LIVE_STREAM;
+}
+
+function extractRequestId(request) {
+  const raw = (request.headers.get("x-request-id") || "").trim();
+  if (raw && /^[A-Za-z0-9._:-]{6,128}$/.test(raw)) return raw;
+  return `req_${crypto.randomUUID().replace(/-/g, "")}`;
+}
+
+function supervisorHeaders(ctx) {
+  if (!ctx) return {};
+  return {
+    "x-request-id": ctx.requestId,
+    "x-supervisor-backend": ctx.backend || SUPERVISOR_BACKENDS.DEGRADED_LOCAL,
+    ...(ctx.executionMode ? { "x-execution-mode": ctx.executionMode } : {}),
+  };
+}
+
+function buildReplayResponse(existingRec, backend) {
+  const baseHeaders = {
+    "x-request-id": existingRec.request_id,
+    "x-supervisor-backend": backend || existingRec.supervisor_backend || "",
+    "x-idempotent-replay": "true",
+    "x-provider-status": existingRec.provider_status || PROVIDER_STATUS.UNKNOWN,
+    "x-persistence-status": existingRec.persistence_status || PERSISTENCE_STATUS.NONE,
+    "x-delivery-status": existingRec.delivery_status || DELIVERY_STATUS.PENDING,
+  };
+  if (
+    existingRec.provider_status === PROVIDER_STATUS.COMPLETED &&
+    existingRec.persistence_status !== PERSISTENCE_STATUS.NONE &&
+    existingRec.persistence_status !== PERSISTENCE_STATUS.FAILED
+  ) {
+    if (existingRec.result_json) {
+      const parsed = typeof existingRec.result_json === "string"
+        ? JSON.parse(existingRec.result_json)
+        : existingRec.result_json;
+      return jsonResponse(parsed, 200, baseHeaders);
+    }
+    return jsonResponse({
+      id: existingRec.request_id,
+      object: "chat.completion",
+      model: existingRec.served_model || existingRec.requested_model,
+      choices: [{
+        index: 0,
+        message: { role: "assistant", content: existingRec.result_text || "" },
+        finish_reason: existingRec.finish_reason || "stop",
+      }],
+      usage: {
+        prompt_tokens: existingRec.prompt_tokens || 0,
+        completion_tokens: existingRec.completion_tokens || 0,
+        total_tokens: existingRec.total_tokens || 0,
+      },
+      supervisor: {
+        request_id: existingRec.request_id,
+        provider_status: existingRec.provider_status,
+        persistence_status: existingRec.persistence_status,
+        delivery_status: existingRec.delivery_status,
+        result_ref: existingRec.result_ref || null,
+      },
+    }, 200, baseHeaders);
+  }
+  const statusCode = existingRec.provider_status === PROVIDER_STATUS.RUNNING ? 409 : 409;
+  return jsonResponse({
+    error: {
+      message: existingRec.provider_status === PROVIDER_STATUS.RUNNING
+        ? "A request with this idempotency key is currently running. Poll /v1/requests/{id} instead of retrying."
+        : `Previous request outcome is ${existingRec.provider_status}. Automatic replay is blocked to prevent duplicate provider execution.`,
+      type: "conflict_error",
+      code: existingRec.provider_status === PROVIDER_STATUS.RUNNING ? "request_in_progress" : "duplicate_outcome_unknown",
+      request_id: existingRec.request_id,
+      provider_status: existingRec.provider_status,
+      persistence_status: existingRec.persistence_status,
+      delivery_status: existingRec.delivery_status,
+    },
+  }, statusCode, baseHeaders);
+}
+
+async function handleGetSupervisorRequest(env, requestId) {
+  const { router } = createSupervisorForEnv(env);
+  let rec = null;
+  try {
+    rec = await router.getRequest(requestId);
+  } catch (err) {
+    logEvent("supervisor_get_failed", { request_id: requestId, error: String(err?.message || err) });
+  }
+  // Fallback read from Supabase long-term ledger if DO/KV don't have it (e.g. evicted/expired).
+  if (!rec && env?.SUPABASE_URL && env?.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const rows = await sbSelect(env, "ai_supervisor_requests", {
+        filters: { request_id: `eq.${requestId}` },
+        limit: 1,
+      });
+      if (rows[0]) rec = rows[0];
+    } catch { /* noop */ }
+  }
+  if (!rec) {
+    return jsonResponse({ error: { message: `Request ${requestId} not found.`, type: "not_found_error", code: "request_not_found" } }, 404);
+  }
+  return jsonResponse({
+    request_id: rec.request_id,
+    idempotency_key: rec.idempotency_key || null,
+    supervisor_backend: rec.supervisor_backend || null,
+    execution_mode: rec.execution_mode || EXECUTION_MODE.LIVE_STREAM,
+    protocol: rec.protocol || null,
+    requested_model: rec.requested_model || null,
+    served_model: rec.served_model || null,
+    provider_key: rec.provider_key || null,
+    provider_status: rec.provider_status,
+    persistence_status: rec.persistence_status,
+    delivery_status: rec.delivery_status,
+    fencing_token: rec.fencing_token,
+    lease_expires_at: rec.lease_expires_at || null,
+    last_seq: rec.last_seq || 0,
+    finish_reason: rec.finish_reason || null,
+    result_text: rec.result_text ?? null,
+    result_ref: rec.result_ref || null,
+    usage: {
+      prompt_tokens: rec.prompt_tokens || 0,
+      completion_tokens: rec.completion_tokens || 0,
+      total_tokens: rec.total_tokens || 0,
+    },
+    ttft_ms: rec.ttft_ms ?? null,
+    total_ms: rec.total_ms ?? null,
+    disconnect_reason: rec.disconnect_reason || null,
+    error_code: rec.error_code || null,
+    error_message: rec.error_message || null,
+    recovery_attempts: rec.recovery_attempts || 0,
+    provider_completed_at: rec.provider_completed_at || null,
+    persisted_at: rec.persisted_at || null,
+    delivered_at: rec.delivered_at || null,
+    updated_at: rec.updated_at || null,
+  }, 200, { "x-request-id": rec.request_id, "x-supervisor-backend": rec.supervisor_backend || "" });
+}
+
+async function handleRecoverSupervisorRequest(env, requestId) {
+  const { recovery } = createSupervisorForEnv(env);
+  const res = await recovery.recoverRequest(requestId);
+  if (!res?.ok) {
+    return jsonResponse({
+      ok: false,
+      reason: res?.reason || "recovery_failed",
+      safe_to_replay_provider: false,
+      record: res?.record || null,
+    }, res?.reason === "not_found" ? 404 : 409);
+  }
+  return jsonResponse({
+    ok: true,
+    backend: res.backend,
+    fencing_token: res.fencingToken,
+    safe_to_replay_provider: res.safeToReplayProvider,
+    has_persisted_result: res.hasPersistedResult,
+    provider_status: res.record?.provider_status,
+    persistence_status: res.record?.persistence_status,
+    delivery_status: res.record?.delivery_status,
+    result_text: res.hasPersistedResult ? res.record?.result_text ?? null : null,
+  });
+}
 
 // Per-request context (execution ctx + start time) so fire-and-forget
 // bookkeeping writes can be registered with waitUntil and latency can be
@@ -1564,9 +1832,14 @@ async function responseError(resp) {
   return new ProviderError(`Provider rejected the request: ${message}`, { code: "invalid_request", statusCode: status });
 }
 
-async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, timeoutMs = DEFAULT_TIMEOUT_MS, stream = false } = {}) {
+async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, timeoutMs = DEFAULT_TIMEOUT_MS, stream = false, signal: externalSignal = null } = {}) {
   bumpSubrequests();
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   // Streaming opens wait for upstream headers, which thinking models (Gemini)
   // delay until the first chunk is ready — legitimately minutes. A 90s total
   // abort there churns keys and fails requests that would have succeeded.
@@ -1588,11 +1861,16 @@ async function fetchUpstream(spec, apiKey, url, bodyObj, { extraHeaders = {}, ti
     });
   } catch (err) {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
+    if (externalSignal?.aborted) {
+      throw new ProviderError(`${spec.name || "Provider"} request cancelled by client disconnect.`, { code: "client_disconnected", retryable: false });
+    }
     if (err?.name === "TimeoutError" || err?.name === "AbortError") {
       throw new ProviderError(`${spec.name || "Provider"} request timed out.`, { code: "timeout", retryable: true });
     }
     throw new ProviderError(`${spec.name || "Provider"} request failed: ${err?.name || "network error"}`, { code: "provider_unavailable", retryable: true });
   }
+  if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   if (!stream) clearTimeout(timer);
   else clearTimeout(timer); // headers arrived; body streaming is bounded by the client/provider
   if (resp.status >= 400) {
@@ -2665,7 +2943,7 @@ async function callRawAnthropic(spec, apiKey, modelRow, body, baseUrl, extraHead
 }
 
 // ── Streaming: open + chunk iteration + client translators ──────────────────
-async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawClientBody) {
+async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawClientBody, { signal = null } = {}) {
   // Returns { resp, adapter } with headers received (<400 enforced).
   let url; let body;
   if (spec.adapter === "openai_compatible") {
@@ -2683,7 +2961,7 @@ async function openUpstreamStream(spec, apiKey, modelRow, payload, baseUrl, rawC
   } else {
     throw new ProviderError(`Unsupported adapter: ${spec.adapter}`, { code: "capability_unsupported" });
   }
-  const resp = await fetchUpstream(spec, apiKey, url, body, { stream: true });
+  const resp = await fetchUpstream(spec, apiKey, url, body, { stream: true, signal });
   return { resp, adapter: spec.adapter, toolNameMap: payload?._geminiToolNameMap || null };
 }
 
@@ -2958,13 +3236,19 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let streamActualTokens = null;
   let streamCachedTokens = null;
   let streamEventEmitted = false;
+  let streamFinishReason = null;
+  let streamSeq = 0;
+  let firstTokenNotified = false;
+  let streamLastUsage = null;
   const finishStream = (outcome) => {
     if (streamEventEmitted) return;
     streamEventEmitted = true;
+    const durationMs = Date.now() - streamStartedAt;
+    const ttftMs = firstChunkAt != null ? firstChunkAt - streamStartedAt : null;
     logEvent("gateway_stream", {
       model: requestedModel, outcome,
-      duration_ms: Date.now() - streamStartedAt,
-      first_chunk_ms: firstChunkAt != null ? firstChunkAt - streamStartedAt : null,
+      duration_ms: durationMs,
+      first_chunk_ms: ttftMs,
       estimated_tokens: options.estimatedTokens ?? null,
       actual_tokens: streamActualTokens,
       cached_tokens: streamCachedTokens,
@@ -2976,7 +3260,21 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       context_prepared: !!options.contextPrepared,
       restarts: streamRestartCount,
       continued: streamContinued,
+      last_seq: streamSeq,
+      finish_reason: streamFinishReason,
     });
+    if (typeof options.onComplete === "function") {
+      try {
+        options.onComplete({
+          outcome,
+          usage: streamLastUsage,
+          ttftMs,
+          durationMs,
+          finishReason: streamFinishReason,
+          lastSeq: streamSeq,
+        });
+      } catch { /* noop */ }
+    }
   };
   if (typeof streamHandleOrFn === "function") {
     // Lazy open: emit the initial role chunk immediately so the client sees
@@ -3093,6 +3391,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
                   silence_ms: Date.now() - lastUpstreamChunkAt,
                   duration_ms: Date.now() - streamStartedAt,
                 });
+                streamFinishReason = "tool_calls";
+                streamSeq += 1;
                 yield openAIChunkFrame(requestedModel, chunkId, created, {}, "tool_calls");
                 pendingChunk?.catch?.(() => {});
                 try { chunkIter.return?.()?.catch?.(() => {}); } catch { /* noop */ }
@@ -3110,10 +3410,17 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
           const resumedAt = Date.now();
           lastUpstreamChunkAt = resumedAt;
           if (firstChunkAt == null) firstChunkAt = resumedAt;
+          if (!firstTokenNotified) {
+            firstTokenNotified = true;
+            if (typeof options.onFirstToken === "function") {
+              try { options.onFirstToken(resumedAt - streamStartedAt); } catch { /* noop */ }
+            }
+          }
           const hadGap = gapStatusEmitted;
           pendingChunk = chunkIter.next();
           const chunk = raced.value;
           if (chunk?.usage) {
+            streamLastUsage = chunk.usage;
             const tot = chunk.usage.total_tokens ?? chunk.usage.totalTokens;
             if (typeof tot === "number") streamActualTokens = tot;
             if (typeof chunk.usage.cached_tokens === "number") streamCachedTokens = chunk.usage.cached_tokens;
@@ -3167,8 +3474,9 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
           if (typeof delta.content === "string" && delta.content) emittedContentText += delta.content;
           if (delta.content || toolCalls.length) emittedContentOrTool = true;
           if (toolCalls.length) sawToolCallInStream = true;
-          if (choice.finish_reason) sawFinishReason = true;
+          if (choice.finish_reason) { sawFinishReason = true; streamFinishReason = choice.finish_reason; }
           if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
+          streamSeq += 1;
           yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
         }
         streamFinishedNormally = true;
@@ -3188,6 +3496,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
             longest_gap_ms: longestGapMs,
             duration_ms: Date.now() - streamStartedAt,
           });
+          streamFinishReason = "tool_calls";
+          streamSeq += 1;
           yield openAIChunkFrame(requestedModel, chunkId, created, {}, "tool_calls");
           try {
             // Stop waiting on the old hung body reader after we emit the synthetic finish.
@@ -4507,8 +4817,61 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
   const body = await readJsonBody(request);
   if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
   const streaming = !!body.stream;
+  const executionMode = extractExecutionMode(request);
+  const idempotencyKey = extractIdempotencyKey(request);
+  const requestId = extractRequestId(request);
+  const trackSupervisor = Boolean(idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB || env?.SUPERVISOR_DO);
+  let sup = null;
+  let supCtx = null;
+
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+
+    if (trackSupervisor) {
+      sup = createSupervisorForEnv(env);
+      const started = await sup.recovery.beginRequest({
+        requestId,
+        projectId: profileRoute?.[0] || DEFAULT_PROJECT,
+        idempotencyKey,
+        executionMode,
+        protocol: "openai_chat",
+        requestedModel: String(body.model || ""),
+        providerKey: ctx.candidates?.[0]?.provider_key || "",
+      });
+      if (started.duplicate) {
+        return buildReplayResponse(started.record, started.backend);
+      }
+      if (started.ambiguous) {
+        return jsonResponse({
+          error: {
+            message: "Supervisor state write had an ambiguous outcome. Automatic execution halted to prevent duplicate billing.",
+            type: "server_error",
+            code: "supervisor_outcome_unknown",
+            request_id: requestId,
+          },
+        }, 503, supervisorHeaders({ requestId, backend: started.backend, executionMode }));
+      }
+      supCtx = {
+        requestId: started.record?.request_id || requestId,
+        backend: started.backend,
+        fencingToken: started.record?.fencing_token || 1,
+        executionMode,
+      };
+      // Mark running asynchronously before provider dispatch so recovery knows
+      // a provider call may have been accepted.
+      if (idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB) {
+        await sup.recovery.markRunning(supCtx.requestId, {
+          fencingToken: supCtx.fencingToken,
+          providerKey: ctx.candidates?.[0]?.provider_key || "",
+        }).catch(() => {});
+      }
+    }
+
+    // In live streaming mode, cancel upstream when the client disconnects.
+    // In recoverable job mode, keep the request decoupled from client abort.
+    const upstreamSignal = executionMode === EXECUTION_MODE.LIVE_STREAM ? request.signal : null;
+    const reqHeaders = supervisorHeaders(supCtx);
+
     // Streaming must preserve request options exactly like non-streaming
     // (reasoning_effort / thinkingConfig / extra_body / temperature …):
     // dropping them silently disabled Gemini thought summaries and effort
@@ -4517,15 +4880,46 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
     payload.stream = streaming;
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], payload.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
-      if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body);
+      if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body, { signal: upstreamSignal });
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
     const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
     const resumeExecutor = async (newPayload) => {
-      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body), estimatedTokens: estimateTokens(newPayload), affinity };
+      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body, { signal: upstreamSignal }), estimatedTokens: estimateTokens(newPayload), affinity };
       const rotationResult = await executeWithRotation(env, execOpts2);
       return rotationResult.result;
     };
+    const streamHooks = supCtx ? {
+      onFirstToken: (ttftMs) => {
+        // Keep per-token path write-free: log TTFT without writing to DO/KV/Supabase.
+        logEvent("supervisor_ttft", { request_id: supCtx.requestId, supervisor_backend: supCtx.backend, ttft_ms: ttftMs });
+      },
+      onComplete: ({ outcome, usage, ttftMs, durationMs, finishReason, lastSeq }) => {
+        const providerStatus = outcome === "completed"
+          ? PROVIDER_STATUS.COMPLETED
+          : outcome === "cancelled"
+            ? PROVIDER_STATUS.CANCELLED
+            : PROVIDER_STATUS.UNKNOWN;
+        const deliveryStatus = outcome === "completed"
+          ? DELIVERY_STATUS.DELIVERED
+          : outcome === "cancelled"
+            ? (executionMode === EXECUTION_MODE.RECOVERABLE_JOB ? DELIVERY_STATUS.RECOVERABLE : DELIVERY_STATUS.DISCONNECTED)
+            : DELIVERY_STATUS.FAILED;
+        if (idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB || outcome !== "completed") {
+          track(sup.recovery.finalizeSafely(supCtx.requestId, {
+            fencingToken: supCtx.fencingToken,
+            providerStatus,
+            finishReason,
+            usage,
+            ttftMs,
+            totalMs: durationMs,
+            lastSeq,
+            deliveryStatus,
+            disconnectReason: outcome === "cancelled" ? "client_disconnected" : null,
+          }));
+        }
+      },
+    } : {};
     let result;
     let served;
     try {
@@ -4540,17 +4934,17 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
           return generatorToResponse(streamToOpenAISSE(
             async () => (await executeWithRotation(env, execOpts)).result,
             ctx.responseModel,
-            { resumeExecutor, resumePayload: payload },
-          ));
+            { resumeExecutor, resumePayload: payload, ...streamHooks },
+          ), reqHeaders);
         }
         const { result: r } = await executeWithRotation(env, execOpts);
         if (r.adapter === "openai_compatible") {
           return new Response(r.resp.body, {
             status: 200,
-            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+            headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...reqHeaders },
           });
         }
-        return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
+        return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel, streamHooks), reqHeaders);
       }
       const rotationResult = await executeWithRotation(env, execOpts);
       result = rotationResult.result;
@@ -4574,25 +4968,56 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
             return generatorToResponse(streamToOpenAISSE(
               async () => (await executeWithRotation(env, execOpts)).result,
               ctx.responseModel,
-              { resumeExecutor, resumePayload: payload },
-            ));
+              { resumeExecutor, resumePayload: payload, ...streamHooks },
+            ), reqHeaders);
           }
           const { result: r } = await executeWithRotation(env, execOpts);
           if (r.adapter === "openai_compatible") {
             return new Response(r.resp.body, {
               status: 200,
-              headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+              headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...reqHeaders },
             });
           }
-          return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel));
+          return generatorToResponse(streamToOpenAISSE(r, ctx.responseModel, streamHooks), reqHeaders);
         }
         const rotationResult2 = await executeWithRotation(env, execOpts);
         result = rotationResult2.result;
         served = rotationResult2.model;
+      } else {
+        throw err;
       }
     }
-    return jsonResponse(chatCompletionResponse(ctx.responseModel, result, served));
+    const responsePayload = chatCompletionResponse(ctx.responseModel, result, served);
+    if (supCtx && sup) {
+      const assistantText = responsePayload?.choices?.[0]?.message?.content ?? null;
+      const fin = await sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: PROVIDER_STATUS.COMPLETED,
+        resultText: typeof assistantText === "string" ? assistantText : null,
+        resultJson: responsePayload,
+        finishReason: responsePayload?.choices?.[0]?.finish_reason || "stop",
+        usage: responsePayload?.usage || null,
+        totalMs: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+        deliveryStatus: DELIVERY_STATUS.DELIVERED,
+      });
+      if (fin?.record) {
+        reqHeaders["x-provider-status"] = fin.record.provider_status;
+        reqHeaders["x-persistence-status"] = fin.record.persistence_status;
+        reqHeaders["x-delivery-status"] = fin.record.delivery_status;
+      }
+    }
+    return jsonResponse(responsePayload, 200, reqHeaders);
   } catch (err) {
+    if (supCtx && sup) {
+      const ambiguous = err?.code === "timeout" || err?.code === "provider_unavailable";
+      track(sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: ambiguous ? PROVIDER_STATUS.UNKNOWN : PROVIDER_STATUS.FAILED,
+        errorCode: err?.code || "server_error",
+        errorMessage: String(err?.message || err).slice(0, 500),
+        deliveryStatus: DELIVERY_STATUS.FAILED,
+      }));
+    }
     return openAIError(env, err);
   }
 }
@@ -5056,6 +5481,7 @@ async function handleGatewayHealth(env) {
     credentials: { healthy, total },
     gateway: "universal",
     protocols: ["openai_chat", "openai_responses", "anthropic_messages", "gemini_native"],
+    supervisor: supervisorFallbackController.snapshot(),
   }, ok ? 200 : 503);
 }
 
@@ -5107,8 +5533,8 @@ async function handleRequest(request, env) {
       headers: {
         "access-control-allow-origin": "*",
         "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-        "access-control-allow-headers": "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-claude-code-session-id, user-agent",
-        "access-control-expose-headers": "anthropic-version, request-id, retry-after",
+        "access-control-allow-headers": "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-claude-code-session-id, user-agent, idempotency-key, x-idempotency-key, x-request-id, x-execution-mode",
+        "access-control-expose-headers": "anthropic-version, request-id, retry-after, x-request-id, x-supervisor-backend, x-execution-mode, x-idempotent-replay, x-provider-status, x-persistence-status, x-delivery-status",
         "access-control-max-age": "86400",
       },
     });
@@ -5172,6 +5598,24 @@ async function handleRequest(request, env) {
     return handleModels(env, principal);
   }
   if (effectivePath === "/v1/gateway/health" && method === "GET") return handleGatewayHealth(env);
+  if (effectivePath === "/v1/gateway/supervisor" && method === "GET") {
+    return jsonResponse({
+      supervisor: supervisorFallbackController.snapshot(),
+      bindings: {
+        durable_object: Boolean(env?.SUPERVISOR_DO),
+        kv: Boolean(env?.SIGVAULT),
+        supabase: Boolean(env?.SUPABASE_URL && env?.SUPABASE_SERVICE_ROLE_KEY),
+      },
+    });
+  }
+  const reqStatusMatch = effectivePath.match(/^\/v1\/requests\/([^/]+)$/);
+  if (reqStatusMatch && method === "GET") {
+    return handleGetSupervisorRequest(env, decodeURIComponent(reqStatusMatch[1]));
+  }
+  const reqRecoverMatch = effectivePath.match(/^\/v1\/requests\/([^/]+)\/recover$/);
+  if (reqRecoverMatch && method === "POST") {
+    return handleRecoverSupervisorRequest(env, decodeURIComponent(reqRecoverMatch[1]));
+  }
   if (effectivePath === "/v1/gateway/diagnostics" && method === "POST") return handleDiagnostics(request, env, principal, profileRoute);
   if (effectivePath === "/v1/capabilities" && method === "GET") return handleCapabilities();
   if ((effectivePath === "/v1beta/models" || effectivePath === "/v1/models" || effectivePath === "/models") && method === "GET" && !profileRoute && effectivePath !== "/v1/models") {

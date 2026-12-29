@@ -29,3 +29,14 @@ id = "67b1fcb043e94709a58b915f08219bca"
 
 [observability]
 enabled = true
+
+# Strongly consistent SQLite-backed Durable Object for request coordination
+# (free tier: 100k requests/day, 100k row writes/day, 5M row reads/day, 5 GB storage).
+# Normal streaming still flows Provider -> Worker -> Client without per-token writes.
+[[durable_objects.bindings]]
+name = "SUPERVISOR_DO"
+class_name = "RequestSupervisorDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RequestSupervisorDO"]
