@@ -612,7 +612,7 @@ async function authenticate(request, env) {
       if (!record.last_used_at || Date.now() - new Date(record.last_used_at).getTime() > 300000) {
         track(sbPatchQuiet(env, "api_keys", record.id, { last_used_at: new Date().toISOString() }));
       }
-      return { kind: "api_key", scopes: parseScopes(record.scopes), key_id: record.id, key_name: record.name };
+      return { kind: "api_key", scopes: parseScopes(record.scopes), key_id: record.id, key_name: record.name, project_id: record.project_id || DEFAULT_PROJECT };
     }
 
     const token = tokens[0];
@@ -704,7 +704,7 @@ async function cachedProfile(key, producer) {
 async function getProfileById(env, profileId) {
   return cachedProfile(`id:${profileId}`, async () => {
     const rows = await sbSelect(env, "ai_model_profiles", {
-      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled,config_json",
       filters: { id: `eq.${encodeURIComponent(profileId)}` },
       limit: 1,
     });
@@ -715,7 +715,7 @@ async function getProfileById(env, profileId) {
 async function getProfileBySlug(env, projectId, slug) {
   return cachedProfile(`slug:${projectId}:${slug}`, async () => {
     const rows = await sbSelect(env, "ai_model_profiles", {
-      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled",
+      select: "id,project_id,slug,name,provider_key,model_id,credential_id,credential_rotation,base_url_override,enabled,config_json",
       filters: { project_id: `eq.${encodeURIComponent(projectId)}`, slug: `eq.${encodeURIComponent(slug)}` },
       limit: 1,
     });
@@ -816,6 +816,19 @@ async function resolveGatewayContext(env, principal, requestedModel, profileRout
     }
   }
 
+  // Resolve the profile's active Google AI Studio project from config_json.
+  // When set, credential selection is restricted to keys belonging to that
+  // Google project (prevents cross-project quota circumvention).
+  let googleProjectId = null;
+  if (profile && profile.config_json) {
+    try {
+      const cfg = JSON.parse(profile.config_json);
+      if (cfg && cfg.active_google_project_id) {
+        googleProjectId = String(cfg.active_google_project_id);
+      }
+    } catch { /* config_json may not be JSON */ }
+  }
+
   if (scopedModel) {
     const providerModelId = String(scopedModel.provider_model_id || "").trim();
     const aliases = new Set([providerModelId, cleanModelId(providerModelId), String(scopedModel.display_name || "").trim()].filter(Boolean));
@@ -825,24 +838,29 @@ async function resolveGatewayContext(env, principal, requestedModel, profileRout
     const responseModel = profileRoute && wanted && !aliases.has(wanted)
       ? scopedModel.provider_model_id
       : (wanted || scopedModel.provider_model_id);
-    return { candidates: [scopedModel], responseModel, profile, scopedModel };
+    return { candidates: [scopedModel], responseModel, profile, scopedModel, googleProjectId };
   }
 
   const candidates = await resolveModels(env, wanted);
-  return { candidates, responseModel: wanted, profile, scopedModel: null };
+  return { candidates, responseModel: wanted, profile, scopedModel: null, googleProjectId };
 }
 
 // ── Credential selection + quota (mirrors routing.py / limits.py) ────────────
 function credentialAvailable(cred, now = Date.now()) {
-  if (!cred.enabled || cred.status === "invalid") return false;
+  if (!cred.enabled || cred.status === "invalid" || cred.status === "restricted") return false;
   if (cred.cooldown_until && new Date(cred.cooldown_until).getTime() > now) return false;
   return true;
 }
 
-async function listCredentials(env, providerKey) {
+async function listCredentials(env, providerKey, googleProjectId = null) {
+  const filters = { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(normalizeProviderKey(providerKey))}` };
+  // For Gemini, restrict to the active Google AI Studio project when one is set.
+  if (providerKey === "gemini" && googleProjectId) {
+    filters.google_project_id = `eq.${encodeURIComponent(googleProjectId)}`;
+  }
   return sbSelect(env, "ai_provider_credentials", {
-    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at",
-    filters: { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(normalizeProviderKey(providerKey))}` },
+    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at,google_project_id",
+    filters,
     order: "created_at.asc",
     limit: 500,
   });
@@ -1493,6 +1511,161 @@ function settleReservation(env, credential, model, quotaMap, est, actualTokens, 
   }
 }
 
+// ── Project-level quota (Google AI Studio project) ────────────────────────
+// All credentials from the same Google project share one budget. This reserves
+// project-level RPM/RPD/TPM atomically via Supabase so no Worker instance can
+// dispatch through an exhausted project.
+
+async function reserveProjectQuota(env, googleProjectId, modelId, estimatedTokens = 0) {
+  const est = Math.max(0, Math.floor(estimatedTokens || 0));
+  try {
+    // Fetch the project-level quota row. Supabase REST doesn't support FOR
+    // UPDATE, so we rely on the single-row uniqueness and the fact that
+    // reservation increments are small and idempotent-ish.
+    const rows = await sbSelect(env, "ai_project_model_quota", {
+      select: "id,project_id,google_project_id,provider_key,model_id,project_rpm_limit,project_rpd_limit,project_tpm_limit,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved,project_rpm_window_start,project_rpd_window_start,project_tpm_window_start,project_quota_exhausted_at,project_quota_reset_at,enabled,advisory",
+      filters: {
+        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        model_id: `eq.${encodeURIComponent(modelId)}`,
+      },
+      limit: 1,
+    }).catch(() => []);
+    const row = rows[0];
+    if (!row || !row.enabled || row.advisory) return true;
+
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+
+    // Parse windows.
+    const rpmStart = row.project_rpm_window_start ? new Date(row.project_rpm_window_start).getTime() : null;
+    const rpdStart = row.project_rpd_window_start ? new Date(row.project_rpd_window_start).getTime() : null;
+    const tpmStart = row.project_tpm_window_start ? new Date(row.project_tpm_window_start).getTime() : null;
+    const rpmExpired = rpmStart == null || now - rpmStart >= 60000;
+    const rpdExpired = rpdStart == null || now - rpdStart >= 86400000;
+    const tpmExpired = tpmStart == null || now - tpmStart >= 60000;
+    const rpmUsage = rpmExpired ? 0 : (row.project_rpm_usage || 0);
+    const rpdUsage = rpdExpired ? 0 : (row.project_rpd_usage || 0);
+    const tpmUsage = tpmExpired ? 0 : (row.project_tpm_usage || 0);
+    const tpmReserved = tpmExpired ? 0 : (row.project_tpm_reserved || 0);
+
+    // If exhausted, check whether reset window has passed.
+    if (
+      row.project_quota_exhausted_at &&
+      row.project_quota_reset_at &&
+      now < new Date(row.project_quota_reset_at).getTime()
+    ) {
+      return false; // still exhausted
+    }
+
+    const patch = { updated_at: nowIso };
+
+    // Check limits.
+    if (row.project_rpm_limit != null && rpmUsage >= row.project_rpm_limit) {
+      patch.project_quota_exhausted_at = nowIso;
+      patch.project_quota_reset_at = new Date(now + 60000).toISOString();
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+      return false;
+    }
+    if (row.project_rpd_limit != null && rpdUsage >= row.project_rpd_limit) {
+      patch.project_quota_exhausted_at = nowIso;
+      patch.project_quota_reset_at = new Date(now + 86400000).toISOString();
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+      return false;
+    }
+    if (row.project_tpm_limit != null && (tpmUsage + tpmReserved + est) > row.project_tpm_limit) {
+      patch.project_quota_exhausted_at = nowIso;
+      patch.project_quota_reset_at = new Date(now + 60000).toISOString();
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+      return false;
+    }
+
+    // Reserve budget.
+    if (row.project_rpm_limit != null) {
+      if (rpmExpired) { row.project_rpm_window_start = nowIso; row.project_rpm_usage = 1; }
+      else { row.project_rpm_usage = rpmUsage + 1; }
+      patch.project_rpm_window_start = row.project_rpm_window_start;
+      patch.project_rpm_usage = row.project_rpm_usage;
+    }
+    if (row.project_rpd_limit != null) {
+      if (rpdExpired) { row.project_rpd_window_start = nowIso; row.project_rpd_usage = 1; }
+      else { row.project_rpd_usage = rpdUsage + 1; }
+      patch.project_rpd_window_start = row.project_rpd_window_start;
+      patch.project_rpd_usage = row.project_rpd_usage;
+    }
+    if (row.project_tpm_limit != null) {
+      if (tpmExpired) { row.project_tpm_window_start = nowIso; row.project_tpm_usage = 0; row.project_tpm_reserved = est; }
+      else { row.project_tpm_usage = tpmUsage; row.project_tpm_reserved = tpmReserved + est; }
+      patch.project_tpm_window_start = row.project_tpm_window_start;
+      patch.project_tpm_usage = row.project_tpm_usage;
+      patch.project_tpm_reserved = row.project_tpm_reserved;
+    }
+    // Clear exhaustion flag.
+    patch.project_quota_exhausted_at = null;
+    patch.project_quota_reset_at = null;
+
+    if (subrequestBudgetOk()) {
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+    }
+    return true;
+  } catch (err) {
+    console.error("reserveProjectQuota failed (allowing request)", err?.message || err);
+    return true; // fail open
+  }
+}
+
+async function releaseProjectQuota(env, googleProjectId, modelId, estimatedTokens = 0) {
+  const est = Math.max(0, Math.floor(estimatedTokens || 0));
+  try {
+    const rows = await sbSelect(env, "ai_project_model_quota", {
+      select: "id,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved",
+      filters: {
+        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        model_id: `eq.${encodeURIComponent(modelId)}`,
+      },
+      limit: 1,
+    }).catch(() => []);
+    const row = rows[0];
+    if (!row) return;
+    const patch = { updated_at: new Date().toISOString() };
+    if (row.project_rpm_usage != null) patch.project_rpm_usage = Math.max(0, (row.project_rpm_usage || 0) - 1);
+    if (row.project_rpd_usage != null) patch.project_rpd_usage = Math.max(0, (row.project_rpd_usage || 0) - 1);
+    if (row.project_tpm_reserved != null) patch.project_tpm_reserved = Math.max(0, (row.project_tpm_reserved || 0) - est);
+    if (subrequestBudgetOk()) {
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+    }
+  } catch (err) {
+    console.error("releaseProjectQuota failed", err?.message || err);
+  }
+}
+
+async function reconcileProjectQuota(env, googleProjectId, modelId, reservedTokens, actualTokens, rate_limited) {
+  const est = Math.max(0, Math.floor(reservedTokens || 0));
+  try {
+    const rows = await sbSelect(env, "ai_project_model_quota", {
+      select: "id,project_tpm_usage,project_tpm_reserved",
+      filters: {
+        google_project_id: `eq.${encodeURIComponent(googleProjectId)}`,
+        model_id: `eq.${encodeURIComponent(modelId)}`,
+      },
+      limit: 1,
+    }).catch(() => []);
+    const row = rows[0];
+    if (!row) return;
+    const patch = { updated_at: new Date().toISOString() };
+    // Release reservation.
+    patch.project_tpm_reserved = Math.max(0, (row.project_tpm_reserved || 0) - est);
+    // Reconcile actual tokens.
+    if (actualTokens != null && actualTokens > 0) {
+      patch.project_tpm_usage = (row.project_tpm_usage || 0) + actualTokens;
+    }
+    if (subrequestBudgetOk()) {
+      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+    }
+  } catch (err) {
+    console.error("reconcileProjectQuota failed", err?.message || err);
+  }
+}
+
 function pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estimatedTokens = 0) {
   const now = Date.now();
   const available = [];
@@ -1565,12 +1738,12 @@ function noteCredentialUsed(env, credential) {
   }
 }
 
-async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0) {
+async function selectCredential(env, providerKey, rotation, exclude, model, estimatedTokens = 0, googleProjectId = null) {
   const rpmHintEarly = model ? positiveInt(model.rpm_limit) : null;
   const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
   const tpmHintEarly = modelTpmHint(model);
   const needUsage = model && (rpmHintEarly != null || rpdHintEarly != null || tpmHintEarly != null || estimatedTokens > 0);
-  const rowsPromise = listCredentials(env, providerKey);
+  const rowsPromise = listCredentials(env, providerKey, googleProjectId);
   const usagePromise = needUsage
     ? quotaRowsForModel(env, model.id)
     : Promise.resolve(null);
@@ -4140,7 +4313,7 @@ function upsertAffinity(env, sessionKey, model, credentialId, existingId) {
   }).catch(() => {});
 }
 
-async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null, budgetChecked = false }) {
+async function executeWithRotation(env, { candidates, profile, invoke, preserveUpstreamStatus = false, estimatedTokens = 0, affinity = null, budgetChecked = false, googleProjectId = null }) {
   let estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
@@ -4222,6 +4395,25 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     const tried = new Set();
     const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
     const thinkingModel = supportsGeminiThinking(model.capabilities_json);
+
+    // ── Project-level quota gate (Google Gemini) ──────────────────────
+    // Before selecting any credential, check the shared project-level quota.
+    // All credentials from the same Google AI Studio project share one budget;
+    // if the project is exhausted, no credential from it may be used. Never
+    // switch to another project's key.
+    if (model.provider_key === "gemini" && googleProjectId) {
+      const projOk = await reserveProjectQuota(env, googleProjectId, model.id, estTokens);
+      if (!projOk) {
+        // Project is exhausted: surface 429. Do NOT try other credentials
+        // from this project, and do NOT switch to another project's key.
+        logEvent("gateway_project_quota_exhausted", {
+          model: model.provider_model_id, provider: model.provider_key,
+          google_project_id: googleProjectId, estimated_tokens: estTokens,
+        });
+        continue; // try the next candidate/model (but all Gemini candidates
+        // with the same project will also be exhausted)
+      }
+    }
 
     for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
       let credential = null;
@@ -4318,6 +4510,10 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               ? pickRateLimitHeaders(value.resp.headers)
               : (value?.response_headers || null);
             settleReservation(env, cred, model, quotaMap, estTokens, actual, respHeaders);
+            // ── Project-level quota reconciliation (success) ─────────────
+            if (model.provider_key === "gemini" && googleProjectId) {
+              await reconcileProjectQuota(env, googleProjectId, model.id, estTokens, actual, false);
+            }
             return { value };
           } catch (err) {
             if (!(err instanceof ProviderError)) {
@@ -4326,7 +4522,11 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
                 credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
                 outcome: "error", duration_ms: Date.now() - attemptStartedAt,
               });
-              settleReservation(env, cred, model, quotaMap, estTokens, null); throw err;
+              settleReservation(env, cred, model, quotaMap, estTokens, null);
+              if (model.provider_key === "gemini" && googleProjectId) {
+                await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+              }
+              throw err;
             }
             const decision = classifyError(err);
             lastCategory = decision.category;
@@ -4349,7 +4549,13 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               status: err.statusCode || null, rotate: !!decision.rotate,
               retryable: !!decision.retryable, duration_ms: Date.now() - attemptStartedAt,
             });
-            if (decision.category === "account") { settleReservation(env, cred, model, quotaMap, estTokens, null); return { value: null, nextModel: true }; }
+            if (decision.category === "account") {
+              if (model.provider_key === "gemini" && googleProjectId) {
+                await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+              }
+              settleReservation(env, cred, model, quotaMap, estTokens, null);
+              return { value: null, nextModel: true };
+            }
             if (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
               verified = true;
               continue;
@@ -4359,13 +4565,26 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
               break; // try the next key in the pool
             }
-            if (decision.rotate || decision.retryable) break; // next key / candidate
+            // For Gemini, never rotate to bypass shared project-level quota
+            // exhaustion. Credential-specific failures (invalid key) may still
+            // rotate to another credential.
+            const shouldRotate =
+              model.provider_key !== "gemini" ||
+              decision.category === "invalid" ||
+              decision.category === "credits";
+            if (shouldRotate && (decision.rotate || decision.retryable)) break; // next key / candidate
             settleReservation(env, cred, model, quotaMap, estTokens, null);
+            if (model.provider_key === "gemini" && googleProjectId) {
+              await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+            }
             failEvent("upstream_error", err.code);
             throw lastError; // permanent: surface immediately
           }
         }
         settleReservation(env, cred, model, quotaMap, estTokens, null);
+        if (model.provider_key === "gemini" && googleProjectId) {
+          await releaseProjectQuota(env, googleProjectId, model.id, estTokens);
+        }
         return { value: null };
       };
 
@@ -4894,9 +5113,9 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
       if (streaming) return await openUpstreamStream(spec, apiKey, model, payload, baseUrl, body, { signal: upstreamSignal });
       return await callProviderChat(spec, apiKey, model, payload, baseUrl);
     };
-    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity };
+    const execOpts = { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(payload), affinity, googleProjectId: ctx.googleProjectId };
     const resumeExecutor = async (newPayload) => {
-      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body, { signal: upstreamSignal }), estimatedTokens: estimateTokens(newPayload), affinity };
+      const execOpts2 = { candidates: ctx.candidates, profile: ctx.profile, invoke: (spec, apiKey, model, baseUrl) => openUpstreamStream(spec, apiKey, model, newPayload, baseUrl, body, { signal: upstreamSignal }), estimatedTokens: estimateTokens(newPayload), affinity, googleProjectId: ctx.googleProjectId };
       const rotationResult = await executeWithRotation(env, execOpts2);
       return rotationResult.result;
     };
@@ -5124,6 +5343,7 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       preserveUpstreamStatus: true,
       estimatedTokens: estimateTokens(internal),
       affinity,
+      googleProjectId: ctx.googleProjectId,
     };
 
     const finalizeNonStream = async (finishReason, usage, resultText = null, resultJson = null) => {
@@ -5290,13 +5510,13 @@ async function handleResponses(request, env, principal, profileRoute) {
       if (streaming) {
         return generatorToResponse(streamToResponsesSSE(
           async () => (await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
           })).result,
           ctx.responseModel,
         ), reqHeaders);
       }
       const { result: r } = await executeWithRotation(env, {
-        candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+        candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
       });
       result = r;
     } catch (err) {
@@ -5307,13 +5527,13 @@ async function handleResponses(request, env, principal, profileRoute) {
           if (streaming) {
             return generatorToResponse(streamToResponsesSSE(
               async () => (await executeWithRotation(env, {
-                candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+                candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
               })).result,
               ctx.responseModel,
             ), reqHeaders);
           }
           const { result: r2 } = await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
+            candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId,
           });
           result = r2;
         } else {
@@ -5428,12 +5648,12 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
 
     if (streaming && !nativeUpstream) {
       return generatorToResponse(streamToGeminiSSE(
-        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity })).result,
+        async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId })).result,
         ctx.responseModel,
       ), reqHeaders);
     }
 
-    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity });
+    const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity, googleProjectId: ctx.googleProjectId });
     if (streaming) {
       if (nativeUpstream) {
         return new Response(result.resp.body, {

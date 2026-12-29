@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,6 +72,10 @@ class AIProviderCredential(Base):
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     key_fingerprint: Mapped[str] = mapped_column(String(16), nullable=False)
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    # The Google AI Studio project this API key belongs to. Nullable for
+    # backward compatibility: existing keys without this value continue to
+    # work but are not matched by active-project filtering.
+    google_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Health state: healthy | rate_limited | quota_exhausted | degraded | invalid.
@@ -1088,6 +1093,88 @@ class AICredentialVault(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
+class AIProjectModelQuota(Base):
+    """Project-level (Google AI Studio project) RPM/RPD/TPM quota state.
+
+    All credentials from the same Google project share one budget. This is the
+    single source of truth for project-level quota exhaustion: once a project's
+    RPD is exhausted, every credential from that project is blocked until the
+    reset window expires. Both the Python backend and Cloudflare Workers
+    consult this table before dispatching any upstream request.
+
+    Rows are opt-in: a (google_project_id, model_id) pair with no row — or NULL
+    limits — is unlimited on that dimension. The project-level row is
+    independent of per-(credential, model) rows in ai_credential_model_quotas;
+    both must pass before a request is dispatched.
+    """
+
+    __tablename__ = "ai_project_model_quota"
+    __table_args__ = (
+        UniqueConstraint(
+            "google_project_id", "model_id", name="uq_ai_project_model_quota"
+        ),
+        Index(
+            "ix_ai_project_quota_lookup",
+            "google_project_id",
+            "model_id",
+            "enabled",
+        ),
+        Index(
+            "ix_ai_project_quota_exhausted",
+            "project_quota_exhausted_at",
+            "project_quota_reset_at",
+            postgresql_where=text("project_quota_exhausted_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    # The Google AI Studio project this quota applies to.
+    google_project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, index=True
+    )
+    provider_key: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="gemini", index=True
+    )
+    model_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    # NULL = unlimited / unknown on that dimension.
+    project_rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    project_rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    project_tpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Live usage within current windows.
+    project_rpm_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    project_rpd_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    project_tpm_usage: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    project_tpm_reserved: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Window anchors (fixed 60s for RPM/TPM, rolling 24h for RPD).
+    project_rpm_window_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    project_rpd_window_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    project_tpm_window_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Exhaustion tracking: when the project hit a limit and when it resets.
+    project_quota_exhausted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    project_quota_reset_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    advisory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow

@@ -706,3 +706,265 @@ async def usage_by_credential(
         AICredentialModelQuota.model_id == model_id,
     )
     return {row.credential_id: quota_view(row) for row in (await db.scalars(stmt)).all()}
+
+
+# ── Project-level (Google AI Studio project) quota enforcement ────────────────
+# All credentials from the same Google project share one budget. These functions
+# atomically reserve and reconcile project-level RPM/RPD/TPM so that no Worker
+# or backend instance can dispatch a request through an exhausted project.
+
+
+def project_minute_window_expired(row, now: datetime) -> bool:
+    start = _as_utc(row.project_rpm_window_start)
+    return start is None or (now - start) >= timedelta(seconds=MINUTE_SECONDS)
+
+
+def project_tpm_window_expired(row, now: datetime) -> bool:
+    start = _as_utc(row.project_tpm_window_start)
+    return start is None or (now - start) >= timedelta(seconds=MINUTE_SECONDS)
+
+
+def project_day_window_expired(row, now: datetime) -> bool:
+    start = _as_utc(row.project_rpd_window_start)
+    return start is None or (now - start) >= timedelta(days=1)
+
+
+async def get_project_quota(
+    db: AsyncSession, google_project_id: str, model_id: str, *, for_update: bool = False
+) -> AIProjectModelQuota | None:
+    """Read the project-level quota row for (google_project_id, model_id)."""
+    stmt = select(AIProjectModelQuota).where(
+        AIProjectModelQuota.google_project_id == google_project_id,
+        AIProjectModelQuota.model_id == model_id,
+    )
+    if for_update:
+        try:
+            dialect = db.get_bind().dialect.name
+        except Exception:  # pragma: no cover - defensive
+            dialect = ""
+        if dialect in {"postgresql", "postgres"}:
+            stmt = stmt.with_for_update()
+    return await db.scalar(stmt)
+
+
+async def set_project_quota(
+    db: AsyncSession,
+    *,
+    provider_key: str,
+    google_project_id: str,
+    model_id: str,
+    project_rpm_limit: int | None = None,
+    project_rpd_limit: int | None = None,
+    project_tpm_limit: int | None = None,
+    enabled: bool = True,
+) -> AIProjectModelQuota:
+    """Create or update the configured limits for a (google_project_id, model_id) pair.
+
+    Editing limits never resets live usage counters. A non-positive limit is
+    stored as NULL (unknown/unconfigured).
+    """
+    row = await get_project_quota(db, google_project_id, model_id)
+    if row is None:
+        row = AIProjectModelQuota(
+            id=new_uuid(),
+            project_id=get_project_id(db),
+            provider_key=provider_key,
+            google_project_id=google_project_id,
+            model_id=model_id,
+            created_at=utcnow(),
+        )
+        db.add(row)
+    row.project_rpm_limit = _positive_int(project_rpm_limit)
+    row.project_rpd_limit = _positive_int(project_rpd_limit)
+    row.project_tpm_limit = _positive_int(project_tpm_limit)
+    row.enabled = bool(enabled)
+    row.updated_at = utcnow()
+    await db.commit()
+    return row
+
+
+async def reserve_project_quota(
+    db: AsyncSession,
+    google_project_id: str,
+    model_id: str,
+    *,
+    estimated_tokens: int = 0,
+) -> tuple[bool, str]:
+    """Atomically check and reserve project-level RPM, RPD and TPM budget.
+
+    Returns ``(ok, reason)`` where ``reason`` is ``""`` on success, otherwise
+    ``"rpm"``, ``"rpd"``, ``"tpm"`` or ``"exhausted"``.
+
+    The row is locked (Postgres ``FOR UPDATE``) so concurrent reservations
+    cannot oversubscribe a configured limit. SQLite serializes writers.
+    """
+    est = max(0, int(estimated_tokens or 0))
+    async with _reservation_lock(f"project:{google_project_id}", model_id):
+        row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+        if row is None or not row.enabled:
+            return (True, "")
+        if row.advisory:
+            # Advisory rows track usage but never reject.
+            await _track_project_hint_usage(db, row, est)
+            return (True, "")
+        now = utcnow()
+        rpm_reset = project_minute_window_expired(row, now)
+        rpd_reset = project_day_window_expired(row, now)
+        tpm_reset = project_tpm_window_expired(row, now)
+        rpm_usage = 0 if rpm_reset else row.project_rpm_usage
+        rpd_usage = 0 if rpd_reset else row.project_rpd_usage
+        tpm_usage = 0 if tpm_reset else (row.project_tpm_usage or 0)
+        tpm_reserved = 0 if tpm_reset else (row.project_tpm_reserved or 0)
+
+        eff_rpm = row.project_rpm_limit
+        eff_tpm = row.project_tpm_limit
+
+        # If the project is currently marked exhausted, check whether the reset
+        # window has passed. If not, reject immediately.
+        if (
+            row.project_quota_exhausted_at is not None
+            and row.project_quota_reset_at is not None
+            and now < row.project_quota_reset_at
+        ):
+            # Determine which limit caused exhaustion for the reason string.
+            if (
+                eff_rpd := row.project_rpd_limit
+            ) is not None and not rpd_reset and rpd_usage >= eff_rpd:
+                return (False, "rpd")
+            if eff_rpm is not None and not rpm_reset and rpm_usage >= eff_rpm:
+                return (False, "rpm")
+            if eff_tpm is not None and not tpm_reset and (tpm_usage + tpm_reserved + est) > eff_tpm:
+                return (False, "tpm")
+            # Reset window may have passed even though the timestamp says otherwise;
+            # fall through to re-check limits below.
+        if eff_rpm is not None and rpm_usage >= eff_rpm:
+            row.project_quota_exhausted_at = now
+            row.project_quota_reset_at = now + timedelta(seconds=60)
+            await db.commit()
+            return (False, "rpm")
+        if row.project_rpd_limit is not None and rpd_usage >= row.project_rpd_limit:
+            row.project_quota_exhausted_at = now
+            row.project_quota_reset_at = now + timedelta(days=1)
+            await db.commit()
+            return (False, "rpd")
+        if eff_tpm is not None and (tpm_usage + tpm_reserved + est) > eff_tpm:
+            row.project_quota_exhausted_at = now
+            row.project_quota_reset_at = now + timedelta(seconds=60)
+            await db.commit()
+            return (False, "tpm")
+
+        # Reserve budget.
+        if row.project_rpm_limit is not None:
+            if rpm_reset:
+                row.project_rpm_window_start = now
+                row.project_rpm_usage = 1
+            else:
+                row.project_rpm_usage = rpm_usage + 1
+        if row.project_rpd_limit is not None:
+            if rpd_reset:
+                row.project_rpd_window_start = now
+                row.project_rpd_usage = 1
+            else:
+                row.project_rpd_usage = rpd_usage + 1
+        if row.project_tpm_limit is not None:
+            if tpm_reset:
+                row.project_tpm_window_start = now
+                row.project_tpm_usage = 0
+                row.project_tpm_reserved = est
+            else:
+                row.project_tpm_usage = tpm_usage
+                row.project_tpm_reserved = tpm_reserved + est
+        # Clear exhaustion flag once budget is available again.
+        row.project_quota_exhausted_at = None
+        row.project_quota_reset_at = None
+        row.updated_at = now
+        await db.commit()
+        return (True, "")
+
+
+async def _track_project_hint_usage(
+    db: AsyncSession, row: AIProjectModelQuota, estimated_tokens: int
+) -> None:
+    """Count a request against the model's advertised project-level RPM/RPD, never rejecting."""
+    from app.ai import catalog
+
+    # For advisory rows, we use model-level hints if project limits aren't configured.
+    rpm_hint = row.project_rpm_limit
+    rpd_hint = row.project_rpd_limit
+    tpm_hint = row.project_tpm_limit
+    if rpm_hint is None and rpd_hint is None and tpm_hint is None and estimated_tokens <= 0:
+        return
+    now = utcnow()
+    rpm_reset = project_minute_window_expired(row, now)
+    rpd_reset = project_day_window_expired(row, now)
+    tpm_reset = project_tpm_window_expired(row, now)
+    if row.project_rpm_limit is not None:
+        if rpm_reset:
+            row.project_rpm_window_start = now
+        row.project_rpm_usage = (row.project_rpm_usage or 0) + 1
+    if row.project_rpd_limit is not None:
+        if rpd_reset:
+            row.project_rpd_window_start = now
+        row.project_rpd_usage = (row.project_rpd_usage or 0) + 1
+    if estimated_tokens > 0 and row.project_tpm_limit is not None:
+        if tpm_reset:
+            row.project_tpm_window_start = now
+            row.project_tpm_usage = 0
+            row.project_tpm_reserved = estimated_tokens
+        else:
+            row.project_tpm_usage = (row.project_tpm_usage or 0)
+            row.project_tpm_reserved = (row.project_tpm_reserved or 0) + estimated_tokens
+    row.updated_at = now
+    await db.commit()
+
+
+async def reconcile_project_quota(
+    db: AsyncSession,
+    google_project_id: str,
+    model_id: str,
+    *,
+    reserved_tokens: int = 0,
+    actual_tokens: int | None = None,
+    rate_limited: bool = False,
+) -> None:
+    """Release reservation and reconcile actual project-level token usage."""
+    async with _reservation_lock(f"project:{google_project_id}", model_id):
+        row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+        if row is None or not row.enabled:
+            return
+        now = utcnow()
+        if project_tpm_window_expired(row, now):
+            row.project_tpm_window_start = now
+            row.project_tpm_usage = 0
+            row.project_tpm_reserved = 0
+        else:
+            row.project_tpm_reserved = max(0, (row.project_tpm_reserved or 0) - max(0, int(reserved_tokens or 0)))
+        if actual_tokens is not None and actual_tokens > 0:
+            if row.project_tpm_window_start is None:
+                row.project_tpm_window_start = now
+            row.project_tpm_usage = max(0, (row.project_tpm_usage or 0) + int(actual_tokens))
+        row.updated_at = now
+        await db.commit()
+
+
+async def is_project_quota_exhausted(
+    db: AsyncSession, google_project_id: str, model_id: str, *, estimated_tokens: int = 0
+) -> bool:
+    """Return True if the project is currently at its RPM/RPD/TPM limit for *model_id*."""
+    ok, reason = await reserve_project_quota(
+        db, google_project_id, model_id, estimated_tokens=estimated_tokens
+    )
+    # reserve_project_quota increments counters on success; we must undo that
+    # dry-run increment so it doesn't count against the real budget.
+    if ok:
+        async with _reservation_lock(f"project:{google_project_id}", model_id):
+            row = await get_project_quota(db, google_project_id, model_id, for_update=True)
+            if row is not None and row.project_rpm_limit is not None:
+                row.project_rpm_usage = max(0, (row.project_rpm_usage or 0) - 1)
+            if row is not None and row.project_rpd_limit is not None:
+                row.project_rpd_usage = max(0, (row.project_rpd_usage or 0) - 1)
+            if row is not None and row.project_tpm_limit is not None:
+                row.project_tpm_reserved = max(0, (row.project_tpm_reserved or 0) - max(0, estimated_tokens))
+            row.updated_at = utcnow()
+            await db.commit()
+    return not ok

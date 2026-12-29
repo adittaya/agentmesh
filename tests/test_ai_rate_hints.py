@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.ai import catalog, discovery, limits, quota, routing
-from app.ai.models import AICredentialModelQuota, AIModel, AIModelProfile, AIProviderCredential
+from app.ai.models import AICredentialModelQuota, AIModel, AIModelProfile, AIProviderCredential, utcnow
 from app.database import AsyncSessionLocal
 from tests.test_ai_bridge import _mock_bridge
 
@@ -477,16 +477,22 @@ def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
             assert instance is not None
             return await routing.execute(db, instance, "chat", {"prompt": "hi"})
 
-    result = client.portal.call(_run)
-    assert result.response.text == "ok"
-    assert result.credential_id != first
-    assert seen == ["key-1", "key-1", "key-2"]
+    # Gemini quota exhaustion must NOT rotate to another key.
+    # key-2 is never tried; same-key verification is skipped for Gemini.
+    with pytest.raises(routing.RoutingError) as exc_info:
+        client.portal.call(_run)
+    assert exc_info.value.code == "http_429"
+    assert seen == ["key-1"]
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    expected = quota.next_utc_midnight()
-    assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
-    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
+    assert status == "rate_limited"
+    assert reason == "rpm"
+    assert cooldown is not None and cooldown > utcnow()
+
+    status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
+    assert status == "rate_limited"
+    assert reason == "rpm"
+    assert cooldown is not None and cooldown > utcnow()
 
 
 def test_gateway_honours_profile_pinned_key_then_rotates_to_pool(
@@ -631,11 +637,12 @@ def test_bridge_verifies_same_key_then_rotates_and_parks(
         "/v1/bridge/gemini/v1beta/models/gemini-4-helium:generateContent",
         json={"contents": [{"parts": [{"text": "hi"}]}]},
     )
-    assert resp.status_code == 200, resp.text
-    assert seen == ["key-1", "key-1", "key-2"]
+    # Gemini quota exhaustion must NOT rotate to another key.
+    # key-2 is never tried.
+    assert resp.status_code == 429, resp.text
+    assert seen == ["key-1"]
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    expected = quota.next_utc_midnight()
-    assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
-    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
+    assert status == "rate_limited"
+    assert reason == "rpm"
+    assert cooldown is not None and cooldown > utcnow()

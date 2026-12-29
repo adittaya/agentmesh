@@ -23,7 +23,7 @@ from app.ai import catalog, limits, quota
 from app.ai.adapters import ProviderCallError, ProviderResponse, call_provider
 from app.ai.capabilities import normalize_capabilities, required_for_operation
 from app.ai.discovery import DiscoveryError, discover_models
-from app.ai.models import AIProviderCredential, MCPInstance, UniversalAlias
+from app.ai.models import AIProviderCredential, AIProjectModelQuota, MCPInstance, UniversalAlias
 from app.ai.quota import QuotaDecision
 from app.ai.registry import get_provider
 from app.security import decrypt_secret
@@ -71,6 +71,9 @@ class Candidate:
     credential_id: str | None = None
     variant: str = ""
     base_url_override: str = ""
+    # The active Google AI Studio project for this profile (provider "gemini").
+    # When set, only credentials matching this Google project are eligible.
+    google_project_id: str | None = None
 
     @property
     def cost(self) -> float:
@@ -247,6 +250,7 @@ async def resolve_candidates(
             }:
                 continue
             link_priority = int(link.get("priority") or 0)
+            profile_config = profile.get("config") or {}
             candidates.append(
                 Candidate(
                     model_id=model.id,
@@ -261,6 +265,7 @@ async def resolve_candidates(
                     credential_id=profile.get("credential_id"),
                     variant=str(profile.get("variant") or ""),
                     base_url_override=str(profile.get("base_url_override") or ""),
+                    google_project_id=profile_config.get("active_google_project_id"),
                 )
             )
         # A universal MCP's physical implementations are also declared through
@@ -389,6 +394,7 @@ async def select_credential(
     *,
     exclude: set[str] | None = None,
     model_id: str | None = None,
+    google_project_id: str | None = None,
 ) -> AIProviderCredential:
     """Pick an available, eligible key for exactly one provider.
 
@@ -397,6 +403,11 @@ async def select_credential(
     quota pause are all skipped. On Postgres the rows are read with a row lock so
     concurrent workers cannot both claim the same key; SQLite serializes writers
     so the lock is unnecessary there.
+
+    When ``google_project_id`` is provided (provider "gemini"), only credentials
+    belonging to that Google AI Studio project are eligible. This prevents
+    cross-project quota circumvention: a profile's active Google project never
+    falls back to another project's keys.
 
     When ``model_id`` is given and that model carries provider-reported or
     operator-entered RPM/RPD hints, accounts with remaining budget for that
@@ -420,6 +431,11 @@ async def select_credential(
         )
         .order_by(AIProviderCredential.created_at)
     )
+    # For Gemini, restrict to the profile's active Google project. When the
+    # profile has no active project set (google_project_id is None), all
+    # credentials remain eligible (backward compatible).
+    if key == "gemini" and google_project_id is not None:
+        stmt = stmt.where(AIProviderCredential.google_project_id == google_project_id)
     try:
         dialect = db.get_bind().dialect.name
     except Exception:  # pragma: no cover - defensive
@@ -816,19 +832,71 @@ async def execute(
         for _key_round in range(max_keys):
             if time.monotonic() > deadline or account_wide:
                 break
+
+            # Estimate tokens once per key round so it's available for both
+            # project-level and credential-level quota checks.
+            est_tokens = limits.estimate_tokens(effective_payload)
+
+            # ── Project-level quota gate (Google Gemini) ────────────────
+            # Before selecting any credential, check the shared project-level
+            # quota. All credentials from the same Google AI Studio project
+            # share one budget; if the project is exhausted, no credential
+            # from it may be used. Never switch to another project's key.
+            if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+                proj_ok, proj_reason = await limits.reserve_project_quota(
+                    db,
+                    candidate.google_project_id,
+                    candidate.model_id,
+                    estimated_tokens=est_tokens,
+                )
+                if not proj_ok:
+                    # Project is exhausted: record the event and surface 429.
+                    # Do NOT try other credentials from this project, and do
+                    # NOT switch to another project's key.
+                    await _record(
+                        candidate, None, 0, "quota_exhausted", proj_reason
+                    )
+                    await catalog.record_error(
+                        db,
+                        instance_id=instance.id,
+                        provider_key=candidate.provider_key,
+                        credential_id=None,
+                        model_id=candidate.model_id,
+                        stage="execution",
+                        code=proj_reason,
+                        message=f"Google project {candidate.google_project_id} quota exhausted ({proj_reason}).",
+                        status_code=429,
+                    )
+                    # Mark all other Gemini candidates with the same project as blocked.
+                    account_wide = True
+                    break
+
             credential = None
             # A profile may pin one specific credential. Honour it while it is
             # still available; otherwise fall back to the provider's pool so a
             # single throttled key does not sink the request.
+            # For Gemini, a pinned credential must belong to the profile's
+            # active Google project; otherwise it is skipped (no cross-project
+            # routing).
             if candidate.credential_id and candidate.credential_id not in tried_keys:
                 pinned = await catalog.get_credential(db, candidate.credential_id)
                 if pinned is not None and _credential_available(pinned):
-                    credential = pinned
-                    from app.models import utcnow as _utcnow
+                    if (
+                        candidate.provider_key == "gemini"
+                        and candidate.google_project_id is not None
+                        and pinned.google_project_id != candidate.google_project_id
+                    ):
+                        # Pinned credential belongs to a different Google
+                        # project: do not use it. Fall through to pool
+                        # selection which will also filter by project.
+                        pass
+                    else:
+                        credential = pinned
+                        from app.models import utcnow as _utcnow
 
-                    credential.last_used_at = _utcnow()
-                    credential.request_count += 1
-                    await db.commit()
+                        credential.last_used_at = _utcnow()
+                        credential.request_count += 1
+                        await db.commit()
             if credential is None:
                 # (credential, model) quota estimate is needed before selection so
                 # sticky affinity and pool selection both respect remaining budget.
@@ -848,6 +916,7 @@ async def execute(
                         exclude=tried_keys,
                         estimated_tokens=est_tokens,
                         rotation=rotation,
+                        google_project_id=candidate.google_project_id,
                     )
                     credential = selection.credential
                     if credential is None:
@@ -892,6 +961,7 @@ async def execute(
                             rotation,
                             exclude=tried_keys,
                             model_id=candidate.model_id,
+                            google_project_id=candidate.google_project_id,
                         )
                     except RoutingError:
                         # This provider has no more eligible keys (all paused, invalid
@@ -1007,6 +1077,20 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
+                        # For Gemini, never rotate to bypass shared project-level
+                        # quota exhaustion. Credential-specific failures (invalid
+                        # key) may still rotate to another credential from the
+                        # same project.
+                        if candidate.provider_key == "gemini":
+                            if decision.category in (
+                                quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY,
+                                quota.CREDITS,
+                            ):
+                                # Quota exhaustion: park this key and surface
+                                # the error. Never switch to another key.
+                                break
+                            # Credential-specific failure (e.g. invalid key):
+                            # rotation to another credential is allowed.
                         if (
                             not verified
                             and model_has_hints
@@ -1092,6 +1176,18 @@ async def execute(
                     rate_limited=False,
                     provider_key=candidate.provider_key,
                 )
+                # ── Project-level quota reconciliation ──────────────────
+                # Release the project-level reservation and reconcile actual
+                # usage so the shared project budget stays accurate.
+                if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+                    await limits.reconcile_project_quota(
+                        db,
+                        candidate.google_project_id,
+                        candidate.model_id,
+                        reserved_tokens=est_tokens,
+                        actual_tokens=actual_tokens,
+                        rate_limited=False,
+                    )
                 await _record(candidate, credential.id, latency, "success")
                 # Stateful conversation: record the completed generation and
                 # accumulate turn telemetry in one DB transaction.
@@ -1193,6 +1289,21 @@ async def execute(
                     for a in attempts
                 ),
             )
+            # ── Project-level quota release on failure ──────────────────
+            # Release the project-level reservation when leaving this key
+            # without success, so it doesn't count against the project budget.
+            if candidate.provider_key == "gemini" and candidate.google_project_id is not None:
+                await limits.reconcile_project_quota(
+                    db,
+                    candidate.google_project_id,
+                    candidate.model_id,
+                    reserved_tokens=est_tokens,
+                    actual_tokens=None,
+                    rate_limited=any(
+                        a.get("category") in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
+                        for a in attempts
+                    ),
+                )
             if account_wide or not rotate:
                 # Account-wide, or a transient failure that is not key-specific:
                 # more keys of this provider will not help, so try the next model.
