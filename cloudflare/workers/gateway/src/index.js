@@ -2964,7 +2964,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         (e) => { openError = e; },
       );
       while (!opened && !openError) {
-        await Promise.race([openWrapped, sleep(5000)]);
+        await Promise.race([openWrapped, sleep(3000)]);
         if (opened || openError) break;
         yield idleReasoningFrame();
       }
@@ -2994,7 +2994,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         for (;;) {
           const racedRead = await Promise.race([
             pendingRead.then((r) => ({ ...r, __idle: false })),
-            sleep(5000).then(() => ({ __idle: true })),
+            sleep(3000).then(() => ({ __idle: true })),
           ]);
           if (racedRead.__idle) {
             yield idleReasoningFrame();
@@ -3025,7 +3025,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
     const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
     let pendingChunk = chunkIter.next();
     for (;;) {
-      const raced = await Promise.race([pendingChunk, sleep(5000).then(() => "__idle__")]);
+      const raced = await Promise.race([pendingChunk, sleep(3000).then(() => "__idle__")]);
       if (raced === "__idle__") {
         yield idleReasoningFrame();
         continue;
@@ -3129,7 +3129,7 @@ async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
           (e) => { openError = e; },
         );
         while (!opened && !openError) {
-          await Promise.race([openWrapped, sleep(5000)]);
+          await Promise.race([openWrapped, sleep(3000)]);
           if (opened || openError) break;
           yield anthropicSseEvent("ping", { type: "ping" });
         }
@@ -3276,7 +3276,7 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
         (e) => { openError = e; },
       );
       while (!opened && !openError) {
-        await Promise.race([openWrapped, sleep(5000)]);
+        await Promise.race([openWrapped, sleep(3000)]);
         if (opened || openError) break;
         if (!reasoningId) {
           reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
@@ -3306,7 +3306,7 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
   const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
   let pendingChunk = chunkIter.next();
   for (;;) {
-    const raced = await Promise.race([pendingChunk, sleep(5000).then(() => "__idle__")]);
+    const raced = await Promise.race([pendingChunk, sleep(3000).then(() => "__idle__")]);
     if (raced === "__idle__") {
       // Periodic reasoning events during long thinking pauses: Codex's
       // stream watchdog is event-based (comments don't reset it).
@@ -3471,7 +3471,7 @@ function generatorToResponse(gen, headers = {}) {
         const TIMEOUT = Symbol("keepalive-timeout");
         const raced = await Promise.race([
           pending,
-          new Promise((resolve2) => setTimeout(() => resolve2(TIMEOUT), 5000)),
+          new Promise((resolve2) => setTimeout(() => resolve2(TIMEOUT), 3000)),
         ]);
         if (raced === TIMEOUT) {
           // SSE comment keepalive: ignored by all client parsers, but keeps
