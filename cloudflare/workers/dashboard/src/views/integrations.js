@@ -1,12 +1,16 @@
 /** Integrations page (port of app/routers/integrations.py dashboard). */
 
 import { baseLayout, escapeHtml } from "../templates.js";
-import { sbSelect, sbUpdate } from "../supabase.js";
+import { encryptSession, setSessionCookie, clearSessionCookie, fernetEncrypt, fernetDecrypt } from "../auth.js";
+import { sbSelect, sbUpdate, sbInsert } from "../supabase.js";
 
-function redirectWithSession(url, session, env, status = 303) {
+async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    headers.set("Set-Cookie", `agentmesh_session=${encodeURIComponent(JSON.stringify(session))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`);
+    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
+    setSessionCookie(headers, token, 12 * 60 * 60);
+  } else {
+    clearSessionCookie(headers);
   }
   return new Response(null, { status, headers });
 }
@@ -45,6 +49,7 @@ export async function renderIntegrations({
   flashes = [],
   environment = "production",
   staticVersion = "0000000000",
+  secretKey = "",
 }) {
   let integrations = [];
   try {
@@ -68,8 +73,17 @@ export async function renderIntegrations({
       last_error: existing ? existing.last_error : null,
       tools: existing?.tools || def.tools,
       config: existing?.config || {},
+      config_encrypted: existing?.config_encrypted || null,
     };
   });
+
+  if (secretKey) {
+    for (const item of merged) {
+      if (item.config_encrypted && (!item.config || !Object.keys(item.config).length)) {
+        try { item.config = JSON.parse(await fernetDecrypt(item.config_encrypted, secretKey)); } catch (_) {}
+      }
+    }
+  }
 
   const integrationsHtml = merged.map((item) => `
     <article class="list-item">
@@ -124,17 +138,46 @@ export async function handleIntegrationAction(request, env, authSession, project
     return new Response("Invalid CSRF token", { status: 403 });
   }
   try {
+    // integrations rows are keyed by uuid id, unique per (project_id, key).
+    const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", {
+      select: "id,key,name,type,description,endpoint",
+      filters: { project_id: `eq.${projectId}`, key: `eq.${key}` },
+      limit: 1,
+    });
+    let rowId = Array.isArray(rows) && rows[0] ? rows[0].id : null;
+    const savePatch = async (patch) => {
+      if (rowId) {
+        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", rowId, patch);
+      } else {
+        const def = DEFAULT_INTEGRATIONS.find((d) => d.key === key) || { name: key, description: "", endpoint: "" };
+        const created = await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", {
+          id: crypto.randomUUID(),
+          project_id: projectId,
+          key,
+          name: def.name,
+          type: "api",
+          description: def.description || "",
+          endpoint: def.endpoint || "",
+          status: "disconnected",
+          permissions_json: JSON.stringify({ tools: def.tools || [] }),
+          health_json: JSON.stringify({ state: "unknown" }),
+          ...patch,
+        });
+        rowId = created?.id || rowId;
+      }
+    };
     switch (action) {
       case "toggle": {
         const enabled = form.get("enabled") === "true";
-        // Upsert integration record
-        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", key, { enabled });
+        await savePatch({ enabled: enabled ? 1 : 0 });
         flash(authSession, `Integration ${key} ${enabled ? "enabled" : "disabled"}.`, "success");
         break;
       }
       case "config": {
         const configJson = String(form.get("config_json") || "{}");
-        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", key, { config: JSON.parse(configJson), config_encrypted: true });
+        const parsed = JSON.parse(configJson);
+        const encrypted = await fernetEncrypt(JSON.stringify(parsed), env.SECRET_KEY || "default-secret");
+        await savePatch({ config_encrypted: encrypted });
         flash(authSession, `Settings for ${key} saved.`, "success");
         break;
       }
@@ -161,7 +204,8 @@ export async function handleIntegrationAction(request, env, authSession, project
           endpoint,
           rest_endpoint,
         };
-        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", key, { config, config_encrypted: true });
+        const encryptedControls = await fernetEncrypt(JSON.stringify(config), env.SECRET_KEY || "default-secret");
+        await savePatch({ config_encrypted: encryptedControls });
         flash(authSession, `GitHub controls for ${key} saved.`, "success");
         break;
       }

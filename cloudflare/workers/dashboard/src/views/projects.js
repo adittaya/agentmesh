@@ -1,12 +1,16 @@
 /** Projects page (port of app/routers/projects.py). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
+import { encryptSession, setSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
 
-function redirectWithSession(url, session, env, status = 303) {
+async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    headers.set("Set-Cookie", `agentmesh_session=${encodeURIComponent(JSON.stringify(session))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`);
+    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
+    setSessionCookie(headers, token, 12 * 60 * 60);
+  } else {
+    clearSessionCookie(headers);
   }
   return new Response(null, { status, headers });
 }
@@ -41,7 +45,7 @@ export async function renderProjects({
 }) {
   let projects = [];
   try {
-    const rows = await sbSelect(supabaseUrl, serviceRoleKey, "projects", {
+    const rows = await sbSelect(supabaseUrl, serviceRoleKey, "agentmesh_projects", {
       select: "*",
       order: "created_at.desc",
     });
@@ -134,7 +138,7 @@ export async function handleProjectAction(request, env, authSession, projectId, 
       case "create": {
         const name = String(form.get("name") || "").trim();
         const project_id = String(form.get("project_id") || "").trim() || name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-        await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "projects", {
+        await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", {
           id: project_id,
           name,
           is_default: false,
@@ -149,12 +153,12 @@ export async function handleProjectAction(request, env, authSession, projectId, 
         return redirectWithSession(`${ctx.projectPrefix}/dashboard`, authSession, env);
       case "rename": {
         const name = String(form.get("name") || "").trim();
-        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "projects", id, { name });
+        await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", id, { name });
         flash(authSession, `Project renamed to "${escapeHtml(name)}".`, "success");
         break;
       }
       case "delete":
-        await sbDelete(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "projects", id);
+        await sbDelete(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", id);
         flash(authSession, "Project deleted.", "success");
         break;
     }

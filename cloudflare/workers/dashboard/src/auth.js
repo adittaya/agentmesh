@@ -128,6 +128,132 @@ export function popFlashes(session) {
   return flashes;
 }
 
+/** Encrypt a session and set the cookie (async; WebCrypto has no sync encrypt). */
+export async function setEncryptedSessionCookie(headers, secretKey, session, ttlSeconds = SESSION_TTL_SECONDS) {
+  const token = await encryptSession(secretKey, session);
+  setSessionCookie(headers, token, ttlSeconds);
+}
+
+/** base64url without padding (matches Python _b64). */
+function b64urlEncode(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(str) {
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Hash a password as pbkdf2_sha256$100000$salt$digest (b64url, no padding).
+ * Byte-compatible with app/services/accounts.py hash_password so existing
+ * owner rows verify unchanged.
+ */
+export async function hashPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(password), { name: "PBKDF2", hash: "SHA-256" }, false, ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, keyMaterial, 256
+  );
+  return `pbkdf2_sha256$100000$${b64urlEncode(salt)}$${b64urlEncode(new Uint8Array(bits))}`;
+}
+
+/** Verify a password against a hash_password() value (constant-time-ish). */
+export async function verifyPassword(password, encoded) {
+  try {
+    const parts = String(encoded || "").split("$");
+    if (parts.length !== 4) return false;
+    const [algorithm, iterRaw, saltRaw, digestRaw] = parts;
+    if (algorithm !== "pbkdf2_sha256") return false;
+    const iterations = parseInt(iterRaw, 10);
+    if (!Number.isFinite(iterations) || iterations <= 0 || iterations > 1000000) return false;
+    const salt = b64urlDecode(saltRaw);
+    const expected = b64urlDecode(digestRaw);
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(password), { name: "PBKDF2", hash: "SHA-256" }, false, ["deriveBits"]
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt, iterations, hash: "SHA-256" }, keyMaterial, expected.length * 8
+    );
+    const actual = new Uint8Array(bits);
+    if (actual.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Byte-compatible Fernet (app/security.py): key = urlsafe_b64(sha256(SECRET_KEY)). */
+function fernetBase64UrlDecode(text) {
+  const b64 = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function fernetBase64UrlEncode(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+async function fernetKeys(secretKey) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secretKey)));
+  const signingKey = await crypto.subtle.importKey("raw", digest.slice(0, 16), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const encryptionKey = await crypto.subtle.importKey("raw", digest.slice(16, 32), "AES-CBC", false, ["encrypt", "decrypt"]);
+  return { signingKey, encryptionKey };
+}
+
+/** Encrypt plaintext to a Fernet token (Python cryptography compatible). */
+export async function fernetEncrypt(plaintext, secretKey) {
+  const { signingKey, encryptionKey } = await fernetKeys(secretKey);
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-CBC", iv }, encryptionKey, new TextEncoder().encode(String(plaintext)))
+  );
+  const ts = Math.floor(Date.now() / 1000);
+  const tsBytes = new Uint8Array(8);
+  new DataView(tsBytes.buffer).setUint32(0, Math.floor(ts / 4294967296));
+  new DataView(tsBytes.buffer).setUint32(4, ts >>> 0);
+  const body = new Uint8Array(1 + 8 + 16 + ciphertext.length);
+  body[0] = 0x80;
+  body.set(tsBytes, 1);
+  body.set(iv, 9);
+  body.set(ciphertext, 25);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", signingKey, body));
+  const token = new Uint8Array(body.length + 32);
+  token.set(body, 0);
+  token.set(sig, body.length);
+  return fernetBase64UrlEncode(token);
+}
+
+/** Decrypt a Fernet token. Throws on bad signature/format. */
+export async function fernetDecrypt(token, secretKey) {
+  const raw = fernetBase64UrlDecode(token);
+  if (raw.length < 1 + 8 + 16 + 32) throw new Error("Fernet token too short");
+  const { signingKey, encryptionKey } = await fernetKeys(secretKey);
+  const body = raw.slice(0, raw.length - 32);
+  const signature = raw.slice(raw.length - 32);
+  const valid = await crypto.subtle.verify("HMAC", signingKey, signature, body);
+  if (!valid) throw new Error("Fernet signature verification failed");
+  const iv = raw.slice(9, 25);
+  const ciphertext = raw.slice(25, raw.length - 32);
+  const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
+  return new TextDecoder().decode(plain);
+}
+
 /** Simple constant-time string compare fallback (crypto timingSafeEqual works on buffers). */
 export function safeCompare(a, b) {
   if (a.length !== b.length) return false;

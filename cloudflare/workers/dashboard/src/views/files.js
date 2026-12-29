@@ -1,7 +1,7 @@
 /** Files page (port of app/routers/dashboard.py GET /files, upload, delete). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
-import { validateCsrf, flash, setSessionCookie, getCsrfToken, popFlashes } from "../auth.js";
+import { validateCsrf, flash, setSessionCookie, getCsrfToken, popFlashes, encryptSession, clearSessionCookie } from "../auth.js";
 import { sbInsert, sbDelete, sbSelect } from "../supabase.js";
 
 function filesizeformat(bytes) {
@@ -15,10 +15,13 @@ function filesizeformat(bytes) {
   return v.toFixed(i ? 1 : 0) + " " + units[i];
 }
 
-function redirectWithSession(url, session, env, status = 303) {
+async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    setSessionCookie(headers, JSON.stringify(session), 12 * 60 * 60);
+    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
+    setSessionCookie(headers, token, 12 * 60 * 60);
+  } else {
+    clearSessionCookie(headers);
   }
   return new Response(null, { status, headers });
 }

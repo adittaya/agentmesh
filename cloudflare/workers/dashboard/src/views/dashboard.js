@@ -154,7 +154,7 @@ export async function renderDashboard({
     const owners = await supabaseSelect(
       supabaseUrl,
       serviceRoleKey,
-      "users",
+      "agentmesh_users",
       { select: "id", limit: 1 }
     );
     ownerExists = Array.isArray(owners) && owners.length > 0;

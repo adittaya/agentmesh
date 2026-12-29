@@ -1,6 +1,7 @@
 /** Security page, developer page, colab page (port of templates). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
+import { encryptSession, setSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect } from "../supabase.js";
 
 function validateCsrf(session, supplied) {
@@ -19,10 +20,13 @@ function flash(session, message, category = "success") {
   session.flashes = session.flashes.slice(-10);
 }
 
-function redirectWithSession(url, session, env, status = 303) {
+async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    headers.set("Set-Cookie", `agentmesh_session=${encodeURIComponent(JSON.stringify(session))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`);
+    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
+    setSessionCookie(headers, token, 12 * 60 * 60);
+  } else {
+    clearSessionCookie(headers);
   }
   return new Response(null, { status, headers });
 }

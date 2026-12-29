@@ -1116,6 +1116,9 @@ function isDashboardHtmlRoute(path) {
     "/integrations",
     "/connections",
     "/projects",
+    "/colab",
+    "/auth/verify",
+    "/api/v1/auth/verify",
   ]);
   if (exactRoutes.has(path)) return true;
 
@@ -1125,7 +1128,7 @@ function isDashboardHtmlRoute(path) {
     const [first, second] = segments;
     // Skip known API prefixes
     if (first === "api" || first === "v1" || first === "v1beta" || first === "p" || first === "models") return false;
-    if (second === "dashboard" || second === "keys" || second === "mcp" || second === "files" || second === "account" || second === "agent-guide" || second === "connections" || second === "projects" || second === "integrations" || second === "token-manager" || second === "developer" || second === "security") return true;
+    if (second === "dashboard" || second === "keys" || second === "mcp" || second === "files" || second === "account" || second === "agent-guide" || second === "connections" || second === "projects" || second === "integrations" || second === "token-manager" || second === "developer" || second === "security" || second === "colab") return true;
     // /{project_id}/dashboard/sandbox/*, /{project_id}/dashboard/files/*, /{project_id}/dashboard/keys/*
     if (second === "dashboard" && segments.length >= 3) {
       const third = segments[2];

@@ -11,7 +11,7 @@ PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
 # direct provider calls) so inference bandwidth never touches Render; this
 # origin is only a fallback proxy when worker secrets are missing.
 BACKEND_ORIGIN = "https://agentmesh-y4mf.onrender.com"
-API_PUBLIC_BASE_URL = "https://agentmesh-y4mf.onrender.com"
+API_PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
 # Shared Supabase project (same database as the Render backend).
 SUPABASE_URL = "https://reogjjrpbqpxiggohtgs.supabase.co"
 # Sent when a client omits a User-Agent (fixes Cloudflare BIC 403/1010)

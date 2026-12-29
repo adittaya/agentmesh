@@ -32,6 +32,10 @@ import {
   flash,
   popFlashes,
   safeCompare,
+  hashPassword,
+  verifyPassword,
+  setEncryptedSessionCookie,
+  fernetEncrypt,
 } from "./auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete, sbGetById, sbCount } from "./supabase.js";
 import { baseLayout, APP_NAME, CURRENT_YEAR, escapeHtml, timeago } from "./templates.js";
@@ -62,14 +66,25 @@ function getProjectId(path, session) {
 }
 
 function getBaseUrl(request) {
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  if (forwardedHost) {
+    const proto = (request.headers.get("x-forwarded-proto") || "https").replace(/:$/, "");
+    return `${proto}://${forwardedHost}`;
+  }
   const url = new URL(request.url);
   return `${url.protocol}//${url.host}`;
 }
+
+// Per-request session registry: buildContext may generate a CSRF token or
+// pop flashes on the decrypted session object; the outer fetch wrapper
+// re-encrypts and re-sets the cookie so those mutations persist.
+const sessionByRequest = new WeakMap();
 
 async function buildContext(request, env, session, path, extra = {}) {
   const projectPrefix = "";
   const projectId = getProjectId(path, session);
   const baseUrl = getBaseUrl(request);
+  if (session) sessionByRequest.set(request, session);
   const csrfToken = session ? getCsrfToken(session) : "";
   const flashes = session ? popFlashes(session) : [];
   return {
@@ -105,16 +120,17 @@ async function parseForm(request) {
   return data;
 }
 
-function redirectWithSession(url, session, env, status = 303) {
+async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    setSessionCookie(headers, JSON.stringify(session), SESSION_TTL_SECONDS);
+    await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, SESSION_TTL_SECONDS);
+  } else {
+    clearSessionCookie(headers);
   }
   return new Response(null, { status, headers });
 }
 
-export default {
-  async fetch(request, env, _executionCtx) {
+async function handleDashboard(request, env, _executionCtx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -154,20 +170,74 @@ export default {
         });
         const now = new Date().toISOString();
         const keyHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-        const hashHex = Array.from(new Uint8Array(keyHash)).map((b) => b.toString(16).padStart(2, "")).join("");
+        const hashHex = Array.from(new Uint8Array(keyHash)).map((b) => b.toString(16).padStart(2, "0")).join("");
         const match = (Array.isArray(rows) ? rows : []).find((k) => k.key_hash === hashHex && !k.revoked_at && (!k.expires_at || k.expires_at > now));
         if (match) {
           return new Response(JSON.stringify({ valid: true, kind: "api_key", scopes: [match.scopes || "*"], key_id: match.id, key_name: match.name, profile_id: null }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        // Profile-scoped bearer tokens (ai_profile_tokens, sha256 key_hash,
+        // deleted to revoke; no expiry column).
+        const ptRows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "ai_profile_tokens", {
+          select: "id,profile_id,key_hash,name",
+          limit: 200,
+        }).catch(() => []);
+        const ptMatch = (Array.isArray(ptRows) ? ptRows : []).find((k) => k.key_hash === hashHex);
+        if (ptMatch) {
+          return new Response(JSON.stringify({ valid: true, kind: "profile_token", scopes: ["ai_gateway"], key_id: ptMatch.id, key_name: ptMatch.name || null, profile_id: ptMatch.profile_id }), { status: 200, headers: { "content-type": "application/json" } });
         }
       } catch (_) {}
       return new Response(JSON.stringify({ valid: false, error: { message: "Invalid or missing API token.", code: "invalid_token" } }), { status: 401, headers: { "content-type": "application/json" } });
     }
 
+    // ── Public agent manifest (before auth, like Python public_router) ──
+    // /agent.md is a capability manifest: optional ?token= embeds a key.
+    // A supplied token must validate; no token serves the un-tokenized
+    // template. Dashboard session is NOT required (agents have none).
+    if (path.endsWith("/agent.md") && method === "GET") {
+      const token = url.searchParams.get("token") || "";
+      if (token) {
+        let valid = !!(env.CONTROL_API_TOKEN && safeCompare(token, env.CONTROL_API_TOKEN));
+        if (!valid) {
+          try {
+            const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+            const hashHex = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+            const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "api_keys", {
+              select: "id,key_hash,revoked_at,expires_at", limit: 200,
+            });
+            const nowIso = new Date().toISOString();
+            valid = (Array.isArray(rows) ? rows : []).some((k) => k.key_hash === hashHex && !k.revoked_at && (!k.expires_at || k.expires_at > nowIso));
+            if (!valid) {
+              const ptRows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "ai_profile_tokens", {
+                select: "key_hash", limit: 200,
+              }).catch(() => []);
+              valid = (Array.isArray(ptRows) ? ptRows : []).some((k) => k.key_hash === hashHex);
+            }
+          } catch (_) {}
+        }
+        if (!valid) {
+          return new Response(JSON.stringify({ error: { message: "Invalid or expired token.", code: "invalid_token" } }), {
+            status: 401, headers: { "content-type": "application/json", "cache-control": "no-store" },
+          });
+        }
+      }
+      const ctxPre = await buildContext(request, env, session, path);
+      return renderAgentMd({ baseUrl: ctxPre.baseUrl, projectPrefix: ctxPre.projectPrefix, token: token || null });
+    }
+
     // ── Public auth pages ─────────────────────────────────────────
+    // Anonymous sessions are seeded on GET so the CSRF token in the form
+    // round-trips through the encrypted cookie on POST (outer wrapper
+    // persists the mutated session).
+    const ensureAnonSession = () => {
+      const s = session || {};
+      getCsrfToken(s);
+      return s;
+    };
     if ((path === "/login" || path.endsWith("/login")) && !path.includes("/dashboard/")) {
       if (method === "GET") {
         const next = url.searchParams.get("next") || "/";
-        return new Response(renderLogin({ ...(await buildContext(request, env, session, path)), next }), {
+        const anon = ensureAnonSession();
+        return new Response(renderLogin({ ...(await buildContext(request, env, anon, path)), next }), {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
@@ -176,29 +246,35 @@ export default {
         if (!validateCsrf(session, form.csrf_token)) {
           return new Response("Invalid CSRF token", { status: 403 });
         }
-        const email = String(form.email || "").trim();
+        const email = String(form.email || "").trim().toLowerCase();
         const password = String(form.password || "");
         const nextPath = String(form.next || "/");
+        const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
         let user = null;
         try {
-          const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "users", {
+          const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", {
             select: "id,email,password_hash",
             filters: { email: `eq.${email}` },
             limit: 1,
           });
           user = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
         } catch (_) {}
-        if (!user) {
-          user = { id: crypto.randomUUID(), email };
+        const ok = !!user && (await verifyPassword(password, user.password_hash));
+        if (!ok) {
+          const s = { ...(session || {}) };
+          flash(s, "Invalid email or password.", "error");
+          return redirectWithSession(`/login?next=${encodeURIComponent(safeNext)}`, s, env);
         }
-        const newSession = { ...session || {}, user_id: user.id, email: user.email, project_id: DEFAULT_PROJECT_ID };
-        return redirectWithSession(nextPath.startsWith("/") ? nextPath : "/", newSession, env);
+        const newSession = { ...(session || {}), user_id: user.id, email: user.email, project_id: (session && session.project_id) || DEFAULT_PROJECT_ID };
+        delete newSession.csrf; // rotate CSRF on privilege change (Python parity)
+        return redirectWithSession(safeNext, newSession, env);
       }
     }
 
     if ((path === "/signup" || path.endsWith("/signup")) && !path.includes("/dashboard/")) {
       if (method === "GET") {
-        return new Response(renderSignup({ ...(await buildContext(request, env, session, path)) }), {
+        const anon = ensureAnonSession();
+        return new Response(renderSignup({ ...(await buildContext(request, env, anon, path)) }), {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
@@ -207,20 +283,36 @@ export default {
         if (!validateCsrf(session, form.csrf_token)) {
           return new Response("Invalid CSRF token", { status: 403 });
         }
-        const email = String(form.email || "").trim();
+        const email = String(form.email || "").trim().toLowerCase();
         const password = String(form.password || "");
         const confirm = String(form.confirm_password || "");
-        if (password !== confirm) {
-          return redirectWithSession("/signup?error=passwords_dont_match", session, env);
-        }
+        const fail = async (msg) => {
+          const s = { ...(session || {}) };
+          flash(s, msg, "error");
+          return redirectWithSession("/signup", s, env);
+        };
+        if (password !== confirm) return fail("Passwords do not match.");
+        if (password.length < 8) return fail("Password must be at least 8 characters.");
+        if (!email.includes("@") || email.length > 255) return fail("Enter a valid email address.");
+        let created = null;
         try {
-          await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "users", {
+          const existing = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", { select: "id", limit: 1 });
+          if (Array.isArray(existing) && existing.length > 0) {
+            const s = { ...(session || {}) };
+            flash(s, "The owner account already exists. Sign in instead.", "info");
+            return redirectWithSession("/login", s, env);
+          }
+          created = await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", {
             email,
-            password_hash: "placeholder",
+            password_hash: await hashPassword(password),
+            is_owner: true,
             created_at: new Date().toISOString(),
           });
-        } catch (_) {}
-        const newSession = { ...session || {}, user_id: crypto.randomUUID(), email, project_id: DEFAULT_PROJECT_ID };
+        } catch (err) {
+          return fail(`Sign-up failed: ${escapeHtml(err?.message || "unknown error")}`);
+        }
+        const newSession = { ...(session || {}), user_id: created.id, email, project_id: DEFAULT_PROJECT_ID };
+        delete newSession.csrf;
         return redirectWithSession("/connections", newSession, env);
       }
     }
@@ -319,28 +411,42 @@ export default {
     }
 
     // ── Account page ──────────────────────────────────────────────
-    if (path.endsWith("/account") && !path.includes("/account/password")) {
-      if (method === "GET") {
-        let user = null;
+    if (path.endsWith("/account/password") && method === "POST") {
+      const form = await parseForm(request);
+      if (!validateCsrf(authSession, form.csrf_token)) {
+        return new Response("Invalid CSRF token", { status: 403 });
+      }
+      const newPassword = String(form.new_password || "");
+      const confirmPassword = String(form.confirm_password || "");
+      if (newPassword !== confirmPassword) {
+        flash(authSession, "Passwords do not match.", "error");
+      } else if (newPassword.length < 8) {
+        flash(authSession, "Password must be at least 8 characters.", "error");
+      } else {
         try {
-          const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "users", {
-            select: "id,email",
-            filters: { id: `eq.${authSession.user_id}` },
-            limit: 1,
+          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", authSession.user_id, {
+            password_hash: await hashPassword(newPassword),
           });
-          user = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-        } catch (_) {}
-        const html = renderAccount({ ...ctx, user });
-        return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
-      }
-      if (method === "POST" && path.endsWith("/account/password")) {
-        const form = await parseForm(request);
-        if (!validateCsrf(authSession, form.csrf_token)) {
-          return new Response("Invalid CSRF token", { status: 403 });
+          flash(authSession, "Password updated.", "success");
+        } catch (_) {
+          flash(authSession, "Failed to update password.", "error");
         }
-        flash(authSession, "Password updated.", "success");
-        return redirectWithSession(`${ctx.projectPrefix}/account`, authSession, env);
       }
+      return redirectWithSession(`${ctx.projectPrefix}/account`, authSession, env);
+    }
+
+    if (path.endsWith("/account") && method === "GET") {
+      let user = null;
+      try {
+        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_users", {
+          select: "id,email",
+          filters: { id: `eq.${authSession.user_id}` },
+          limit: 1,
+        });
+        user = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      } catch (_) {}
+      const html = renderAccount({ ...ctx, user });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
     // ── MCP page ──────────────────────────────────────────────────
@@ -387,11 +493,6 @@ export default {
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
-    // ── Agent.md ──────────────────────────────────────────────────
-    if (path.endsWith("/agent.md") && method === "GET") {
-      return renderAgentMd({ baseUrl: ctx.baseUrl, projectPrefix: ctx.projectPrefix, token: url.searchParams.get("token") });
-    }
-
     // ── Connections page ──────────────────────────────────────────
     if (path.endsWith("/connections") && method === "GET") {
       const html = await renderConnections({
@@ -426,22 +527,29 @@ export default {
         return new Response("Invalid CSRF token", { status: 403 });
       }
       try {
-        const existing = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", { select: "id", limit: 1 });
+        const patch = {
+          client_id: String(form.client_id || ""),
+          redirect_uri: String(form.redirect_uri || ""),
+          scopes: String(form.scopes || ""),
+          updated_at: new Date().toISOString(),
+        };
+        const secretInput = String(form.client_secret || "");
+        if (secretInput) {
+          patch.client_secret_encrypted = await fernetEncrypt(secretInput, env.SECRET_KEY || "default-secret");
+        }
+        const existing = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
+          select: "id,client_secret_encrypted",
+          filters: { project_id: `eq.${projectId}` },
+          limit: 1,
+        });
         if (Array.isArray(existing) && existing[0]) {
-          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", existing[0].id, {
-            client_id: String(form.client_id || ""),
-            client_secret: String(form.client_secret || ""),
-            redirect_uri: String(form.redirect_uri || ""),
-            scopes: String(form.scopes || ""),
-          });
+          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", existing[0].id, patch);
         } else {
           await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
-            client_id: String(form.client_id || ""),
-            client_secret: String(form.client_secret || ""),
-            redirect_uri: String(form.redirect_uri || ""),
-            scopes: String(form.scopes || ""),
+            id: crypto.randomUUID(),
+            ...patch,
+            client_secret_encrypted: patch.client_secret_encrypted || null,
             project_id: projectId,
-            created_at: new Date().toISOString(),
           });
         }
         flash(authSession, "Google OAuth settings saved.", "success");
@@ -455,7 +563,7 @@ export default {
     if (path.endsWith("/projects") && method === "GET") {
       let currentProject = null;
       try {
-        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "projects", { select: "*", filters: { id: `eq.${projectId}` }, limit: 1 });
+        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", { select: "*", filters: { id: `eq.${projectId}` }, limit: 1 });
         currentProject = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
       } catch (_) {}
       const html = await renderProjects({
@@ -486,6 +594,7 @@ export default {
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
+        secretKey: env.SECRET_KEY || "",
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
@@ -519,7 +628,7 @@ export default {
     if (path.endsWith("/security") && method === "GET") {
       let currentProject = null;
       try {
-        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "projects", { select: "*", filters: { id: `eq.${projectId}` }, limit: 1 });
+        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", { select: "*", filters: { id: `eq.${projectId}` }, limit: 1 });
         currentProject = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
       } catch (_) {}
       const html = await renderSecurity({
@@ -563,5 +672,19 @@ export default {
       baseLayout({ title: "Not Found", body: "<h2>404 Not Found</h2>", flashes: [], csrfToken: ctx.csrfToken, baseUrl: ctx.baseUrl, projectPrefix: ctx.projectPrefix }),
       { status: 404, headers: { "content-type": "text/html; charset=utf-8" } }
     );
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const response = await handleDashboard(request, env, ctx);
+    const session = sessionByRequest.get(request);
+    if (!session || !response || response.headers.has("set-cookie")) return response;
+    try {
+      const headers = new Headers(response.headers);
+      await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, SESSION_TTL_SECONDS);
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    } catch {
+      return response;
+    }
   },
 };
