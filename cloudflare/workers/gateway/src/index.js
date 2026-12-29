@@ -2740,7 +2740,8 @@ async function* sseDataPayloads(bodyStream) {
   }
 }
 
-const GEMINI_FINISH = { STOP: "stop", MAX_TOKENS: "length", SAFETY: "content_filter", RECITATION: "content_filter", BLOCKLIST: "content_filter", PROHIBITED_CONTENT: "content_filter", SPII: "content_filter" };
+const GEMINI_FINISH = { STOP: "stop", MAX_TOKENS: "length", SAFETY: "content_filter", RECITATION: "content_filter", BLOCKLIST: "content_filter", PROHIBITED_CONTENT: "content_filter", SPII: "content_filter", OTHER: "stop" };
+const GEMINI_ERROR_FINISH = new Set(["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE"]);
 
 async function* iterateOpenAIChunks(streamHandle, requestedModel) {
   // Yields normalized OpenAI chunk objects ({choices:[{delta,finish_reason}],usage?}).
@@ -2751,6 +2752,7 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
   }
   if (adapter === "gemini") {
     let finished = false;
+    let sawToolCall = false;
     let usage = null;
     let toolIndex = 0;
     for await (const event of sseDataPayloads(resp.body)) {
@@ -2766,6 +2768,7 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
         }
         const call = part.functionCall;
         if (call && typeof call === "object") {
+          sawToolCall = true;
           delta.tool_calls = delta.tool_calls || [];
           const item = {
             index: toolIndex,
@@ -2782,7 +2785,16 @@ async function* iterateOpenAIChunks(streamHandle, requestedModel) {
           toolIndex += 1;
         }
       }
-      const finish = GEMINI_FINISH[String(candidate.finishReason || "")] || null;
+      const rawFinish = String(candidate.finishReason || "");
+      if (GEMINI_ERROR_FINISH.has(rawFinish)) {
+        if (Object.keys(delta).length) {
+          yield { choices: [{ index: 0, delta, finish_reason: null }] };
+        }
+        if (usage) yield { choices: [{ index: 0, delta: {}, finish_reason: null }], usage };
+        throw new ProviderError(`Upstream Gemini stream terminated with ${rawFinish}.`, { code: `gemini_${rawFinish.toLowerCase()}`, retryable: false });
+      }
+      const mappedFinish = GEMINI_FINISH[rawFinish] || null;
+      const finish = mappedFinish === "stop" && sawToolCall ? "tool_calls" : mappedFinish;
       if (Object.keys(delta).length || finish) {
         yield { choices: [{ index: 0, delta, finish_reason: finish }], ...(finish && usage ? { usage } : {}) };
       }
@@ -2876,6 +2888,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   // without duplicating client-visible content.
   let emittedContentOrTool = false;
   let streamRestartCount = 0;
+  let sawFinishReason = false;
+  let sawToolCallInStream = false;
   // Continuation state (stall recovery after partial content): text
   // already delivered to the client, and first-chunk overlap suppression
   // for the resumed generation.
@@ -2891,6 +2905,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let gapCount = 0;
   let idleFrameCount = 0;
   let longestGapMs = 0;
+  let lastUpstreamChunkAt = null;
   const noteGapProgress = () => {
     if (gapStartedAt == null) return;
     const elapsed = Date.now() - gapStartedAt;
@@ -3055,11 +3070,45 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         for (;;) {
           const raced = await Promise.race([pendingChunk, sleep(3000).then(() => "__idle__")]);
           if (raced === "__idle__") {
-            yield idleReasoningFrame();
+            // Once content or a tool call has started, NEVER inject fake
+            // reasoning_content — doing so reopens a thinking part in the
+            // middle of an unfinished tool call (e.g. `Preparing edit…`).
+            // Use a neutral SSE comment keepalive instead.
+            if (emittedContentOrTool) {
+              idleFrameCount += 1;
+              // Every Gemini functionCall part is complete JSON. If Gemini
+              // already emitted tool_calls and then goes completely silent for
+              // 15s without sending finishReason, finalize with
+              // finish_reason="tool_calls" so the client executes instead of
+              // hanging in "Preparing edit…" until socket death.
+              if (
+                streamHandle?.adapter === "gemini" &&
+                sawToolCallInStream &&
+                !sawFinishReason &&
+                lastUpstreamChunkAt != null &&
+                Date.now() - lastUpstreamChunkAt >= 15000
+              ) {
+                logEvent("gateway_stream_tool_finish_timeout", {
+                  model: requestedModel,
+                  silence_ms: Date.now() - lastUpstreamChunkAt,
+                  duration_ms: Date.now() - streamStartedAt,
+                });
+                yield openAIChunkFrame(requestedModel, chunkId, created, {}, "tool_calls");
+                pendingChunk?.catch?.(() => {});
+                try { chunkIter.return?.()?.catch?.(() => {}); } catch { /* noop */ }
+                try { streamHandle?.resp?.body?.cancel?.()?.catch?.(() => {}); } catch { /* noop */ }
+                streamFinishedNormally = true;
+                break;
+              }
+              yield ": keepalive\n\n";
+            } else {
+              yield idleReasoningFrame();
+            }
             continue;
           }
           if (raced.done) break;
           const resumedAt = Date.now();
+          lastUpstreamChunkAt = resumedAt;
           if (firstChunkAt == null) firstChunkAt = resumedAt;
           const hadGap = gapStatusEmitted;
           pendingChunk = chunkIter.next();
@@ -3073,23 +3122,23 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
           const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
           if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
           const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(Boolean) : [];
+          // If Gemini sends reasoning alongside a functionCall in the same chunk,
+          // keep them strictly separate: yield reasoning first, then the tool_call
+          // chunk without reasoning_content.
+          if (toolCalls.length && delta.reasoning_content) {
+            const reasoningOnly = { reasoning_content: delta.reasoning_content };
+            yield openAIChunkFrame(requestedModel, chunkId, created, reasoningOnly, null);
+            delete delta.reasoning_content;
+          }
           const hasVisibleDelta = !!(delta.content || delta.reasoning_content || toolCalls.length || choice.finish_reason);
-          if (hadGap && hasVisibleDelta) {
+          if (hadGap && hasVisibleDelta && !emittedContentOrTool && !toolCalls.length) {
             yield generatingFrame();
           }
           resetGapState();
-          // Tool-call receipt, narrated only when a live reasoning part is
-          // already open (long turn): fast turns keep the client's native
-          // tool UI uncluttered, and later parallel calls are shown there.
-          if (toolCalls.length && reasoningPartOpen && !toolStatusEmitted) {
-            toolStatusEmitted = true;
-            const names = [...new Set(toolCalls.map((c) => c?.function?.name || c?.name).filter(Boolean))];
-            if (names.length) {
-              yield openAIChunkFrame(requestedModel, chunkId, created, {
-                reasoning_content: `\nTool call${names.length > 1 ? "s" : ""} received (${names.join(", ")}) — executing now.\n`,
-              });
-            }
-          }
+          // Emit the tool call delta cleanly BEFORE any narration, and never
+          // inject fake reasoning_content alongside or after a tool call —
+          // AI-SDK/OpenCode keeps the tool call in "Preparing…" while any
+          // reasoning block interrupts it before finish_reason arrives.
           if (toolCalls.length) emittedToolCall = true;
           // Overlap suppression: after a stall recovery the upstream may
           // re-emit the prefix we already delivered; suppress it so the client
@@ -3109,26 +3158,51 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
               continuationBuffer = null;
             }
             if (!delta.content && !toolCalls.length && !choice.finish_reason && !delta.reasoning_content) {
-              // Nothing new this chunk; keep the gap clock alive.
-              yield idleReasoningFrame();
+              // Nothing new this chunk; keep the connection alive without reopening reasoning.
+              yield emittedContentOrTool ? ": keepalive\n\n" : idleReasoningFrame();
               continue;
             }
           }
           // Accumulate delivered text (after overlap suppression) for stall recovery.
           if (typeof delta.content === "string" && delta.content) emittedContentText += delta.content;
           if (delta.content || toolCalls.length) emittedContentOrTool = true;
+          if (toolCalls.length) sawToolCallInStream = true;
+          if (choice.finish_reason) sawFinishReason = true;
           if (delta.content || toolCalls.length || choice.finish_reason) reasoningPartOpen = false;
           yield openAIChunkFrame(requestedModel, chunkId, created, delta, choice.finish_reason ?? null, chunk.usage || null);
         }
         streamFinishedNormally = true;
         break;
       } catch (err) {
+        // If Gemini emitted complete tool_calls (every functionCall part is
+        // atomic JSON) and then dropped the socket before sending the trailing
+        // finishReason event, finalize with finish_reason="tool_calls" instead
+        // of leaving OpenCode stuck in "Preparing edit…" -> Network connection lost.
+        const isDisconnect =
+          err?.code === "stream_premature_end" ||
+          /network connection lost|connection reset|socket|terminated|eof/i.test(String(err?.message || err));
+        if (streamHandle?.adapter === "gemini" && sawToolCallInStream && !sawFinishReason && isDisconnect) {
+          logEvent("gateway_stream_tool_finish_recovered", {
+            model: requestedModel,
+            reason: String(err?.message || err),
+            longest_gap_ms: longestGapMs,
+            duration_ms: Date.now() - streamStartedAt,
+          });
+          yield openAIChunkFrame(requestedModel, chunkId, created, {}, "tool_calls");
+          try {
+            // Stop waiting on the old hung body reader after we emit the synthetic finish.
+            streamHandle?.resp?.body?.cancel?.()?.catch?.(() => {});
+          } catch { /* noop */ }
+          streamFinishedNormally = true;
+          break;
+        }
         // Transparent restart: upstream died (idle-killed socket or
         // premature EOF) while only reasoning/status had been emitted.
         // No client-visible content/tool bytes exist yet, so re-opening
         // the same request cannot duplicate output. Bounded to 2.
-        const canRestart = !emittedContentOrTool && streamRestartCount < 2 && typeof streamHandleOrFn === "function";
-        const canContinue = emittedContentText.trim().length > 0 &&
+        const isRetryable = err?.retryable !== false;
+        const canRestart = isRetryable && !emittedContentOrTool && streamRestartCount < 2 && typeof streamHandleOrFn === "function";
+        const canContinue = isRetryable && emittedContentText.trim().length > 0 &&
           streamRestartCount < 2 && !emittedToolCall &&
           options.resumePayload && typeof options.resumeExecutor === "function";
         if (canRestart) {
