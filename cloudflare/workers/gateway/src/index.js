@@ -3240,11 +3240,17 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let streamSeq = 0;
   let firstTokenNotified = false;
   let streamLastUsage = null;
-  const finishStream = (outcome) => {
+  let streamErrorCode = null;
+  let streamErrorMessage = null;
+  const finishStream = (outcome, err = null) => {
     if (streamEventEmitted) return;
     streamEventEmitted = true;
     const durationMs = Date.now() - streamStartedAt;
     const ttftMs = firstChunkAt != null ? firstChunkAt - streamStartedAt : null;
+    const errorCode = err?.code || streamErrorCode || null;
+    const errorMessage = err
+      ? String(err?.message || err).slice(0, 500)
+      : streamErrorMessage;
     logEvent("gateway_stream", {
       model: requestedModel, outcome,
       duration_ms: durationMs,
@@ -3262,6 +3268,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       continued: streamContinued,
       last_seq: streamSeq,
       finish_reason: streamFinishReason,
+      ...(errorCode ? { error_code: errorCode } : {}),
     });
     if (typeof options.onComplete === "function") {
       try {
@@ -3272,6 +3279,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
           durationMs,
           finishReason: streamFinishReason,
           lastSeq: streamSeq,
+          errorCode,
+          errorMessage,
         });
       } catch { /* noop */ }
     }
@@ -3319,7 +3328,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         resetGapState();
       }
     } catch (err) {
-      finishStream("open_error");
+      finishStream("open_error", err);
       console.error("chat stream open error", err?.message || err);
       yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: err?.code || "stream_error" } })}\n\n`;
       yield "data: [DONE]\n\n";
@@ -3351,7 +3360,7 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         }
         finishStream("completed");
       } catch (err) {
-        finishStream("error");
+        finishStream("error", err);
         yield `data: ${JSON.stringify({ error: { message: String(err?.message || "Upstream stream failed."), type: "server_error", code: "stream_error" } })}\n\n`;
         yield "data: [DONE]\n\n";
       }
@@ -3596,6 +3605,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
     }
   } catch (err) {
     streamFailed = true;
+    streamErrorCode = err?.code || "stream_error";
+    streamErrorMessage = String(err?.message || err).slice(0, 500);
     // Mid-stream upstream failure: explicit error frame instead of silently
     // truncating (clients report that as "ended without finish_reason").
     // Never fabricate a successful finish.
@@ -4894,12 +4905,18 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
         // Keep per-token path write-free: log TTFT without writing to DO/KV/Supabase.
         logEvent("supervisor_ttft", { request_id: supCtx.requestId, supervisor_backend: supCtx.backend, ttft_ms: ttftMs });
       },
-      onComplete: ({ outcome, usage, ttftMs, durationMs, finishReason, lastSeq }) => {
+      onComplete: ({ outcome, usage, ttftMs, durationMs, finishReason, lastSeq, errorCode, errorMessage }) => {
+        const definitePreFlightFailure =
+          outcome === "open_error" &&
+          errorCode &&
+          !["timeout", "provider_unavailable"].includes(errorCode);
         const providerStatus = outcome === "completed"
           ? PROVIDER_STATUS.COMPLETED
           : outcome === "cancelled"
             ? PROVIDER_STATUS.CANCELLED
-            : PROVIDER_STATUS.UNKNOWN;
+            : definitePreFlightFailure
+              ? PROVIDER_STATUS.FAILED
+              : PROVIDER_STATUS.UNKNOWN;
         const deliveryStatus = outcome === "completed"
           ? DELIVERY_STATUS.DELIVERED
           : outcome === "cancelled"
@@ -4916,6 +4933,8 @@ async function handleOpenAIChat(request, env, principal, profileRoute) {
             lastSeq,
             deliveryStatus,
             disconnectReason: outcome === "cancelled" ? "client_disconnected" : null,
+            errorCode: errorCode || null,
+            errorMessage: errorMessage || null,
           }));
         }
       },
