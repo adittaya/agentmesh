@@ -44,7 +44,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import anthropic_compat, catalog, context_lifecycle, limits, quota
+from app.ai import anthropic_compat, catalog, context_lifecycle, conversation, limits, quota
 from app.ai.adapters import (
     ChatStream,
     ProviderCallError,
@@ -53,6 +53,12 @@ from app.ai.adapters import (
     iter_chat_sse,
     open_chat_stream,
     open_raw_messages_stream,
+)
+from app.ai.context_lifecycle import (
+    build_context_from_history,
+    persist_activity,
+    persist_prompt,
+    retrieve_history_segment,
 )
 from app.ai.models import AIGatewayAffinity, AIModel
 from app.ai.protocols import (
@@ -114,18 +120,33 @@ def clear_model_cache() -> None:
 class GatewayError(Exception):
     """An error rendered in the OpenAI error envelope."""
 
-    def __init__(self, status: int, message: str, type_: str, code: str = "") -> None:
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        type_: str,
+        code: str = "",
+        *,
+        retry_after_ms: int | float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.type = type_
         self.code = code or type_
+        self.retry_after_ms = (
+            max(0, int(retry_after_ms)) if retry_after_ms is not None else None
+        )
 
 
 def _error_response(exc: GatewayError) -> JSONResponse:
+    headers: dict[str, str] = {}
+    if exc.retry_after_ms is not None:
+        headers["Retry-After"] = str(max(1, (exc.retry_after_ms + 999) // 1000))
     return JSONResponse(
         status_code=exc.status,
         content={"error": {"message": exc.message, "type": exc.type, "code": exc.code}},
+        headers=headers or None,
     )
 
 
@@ -241,85 +262,47 @@ def _session_header(request: Any) -> str:
     return ""
 
 
-async def _wait_for_quota_headroom(
+async def _earliest_quota_recovery_seconds(
     db: AsyncSession,
     candidates: list[AIModel],
     est_tokens: int,
-    tpm_hint: int | None,
-    ctx_headroom: int | None,
-) -> None:
-    """Wait for quota headroom on at least one eligible project.
+) -> float | None:
+    """Seconds until the earliest eligible project regains TPM headroom.
 
-    When no project currently has enough TPM headroom for the request but
-    the request could fit within a fresh project's TPM ceiling, wait for
-    rolling-window recovery instead of compacting history.
+    Fail-fast companion to the Gateway Worker: this never sleeps. When no
+    key currently fits, callers raise 429 immediately with Retry-After so
+    the client controls retry timing (and can subscribe to Supabase
+    Realtime quota events) instead of waiting on a blocked request.
 
-    Calculates when each project's TPM window will reset based on current
-    usage and reserved tokens, then waits for the earliest recovery.
-    Respects provider Retry-After information when available from prior
-    error responses (stored in _last_quota_reason context is not available
-    here, so we use the calculated wait time).
-
-    Bounded by a maximum wait time to avoid indefinite blocking.
+    Returns None when no calculable TPM window exists.
     """
     if not candidates:
-        return
+        return None
 
-    now = time.monotonic()
-    earliest_recovery: float | None = None
+    now = utcnow()
+    earliest: float | None = None
 
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
         if spec is None:
             continue
-
-        # Check each credential for this model
         try:
-            rows = await limits.list_quota_rows(
-                db, model.provider_key, model.id
-            )
+            rows = await limits.list_quota_rows(db, model.provider_key, model.id)
         except Exception:
             continue
-
         for row in rows:
             if row.tpm_limit is None:
                 continue
-
-            # Calculate remaining TPM in current window
-            window_expired = limits.tpm_window_expired(row, utcnow())
-            if window_expired:
-                # Window will reset immediately (or already has)
-                earliest_recovery = now
-                break
-
-            tpm_usage = row.tpm_usage or 0
-            tpm_reserved = row.tpm_reserved or 0
-            remaining = row.tpm_limit - tpm_usage - tpm_reserved
-
+            if limits.tpm_window_expired(row, now):
+                return 0.0
+            remaining = row.tpm_limit - (row.tpm_usage or 0) - (row.tpm_reserved or 0)
             if remaining >= est_tokens:
-                # This project has headroom now — no need to wait
-                return
-
-            # Calculate when this project's window will have enough headroom
-            # Estimate when the window will reset or usage will drop enough
+                return 0.0
             if row.tpm_window_start:
-                window_age = utcnow() - row.tpm_window_start
-                window_length = timedelta(minutes=1)
-                time_until_reset = window_length - window_age
-                if time_until_reset.total_seconds() > 0:
-                    wait_time = time_until_reset.total_seconds()
-                    if earliest_recovery is None or wait_time < earliest_recovery:
-                        earliest_recovery = wait_time
-
-    if earliest_recovery is None:
-        # No project has a calculable window — wait a conservative amount
-        earliest_recovery = 30.0
-
-    # Cap the wait at 60 seconds
-    wait_time = min(earliest_recovery, 60.0)
-    wait_time = max(wait_time, 1.0)  # At least 1 second
-
-    await asyncio.sleep(wait_time)
+                time_until_reset = (row.tpm_window_start + timedelta(minutes=1) - now).total_seconds()
+                if time_until_reset > 0 and (earliest is None or time_until_reset < earliest):
+                    earliest = time_until_reset
+    return earliest
 
 
 async def _route_and_call(
@@ -772,31 +755,31 @@ async def _route_and_call(
             return response, model
 
     # All candidates exhausted without a successful response.
-    # If compaction already ran, est_tokens is the compacted value which
-    # should fit the fresh-project ceiling; if keys still lack headroom,
-    # wait for rolling-window recovery and retry. Waiting preserves history;
-    # compaction loses it.
-    if candidates:
-        _tpm_hint = await limits.model_tpm_hint(db, candidates[0].provider_model_id)
-        _ctx_headroom = None
-        if candidates[0].context_window:
-            _max_out = candidates[0].max_output_tokens or 0
-            _ctx_headroom = (
-                candidates[0].context_window - _max_out
-                if candidates[0].context_window > _max_out
-                else candidates[0].context_window
-            )
-        await _wait_for_quota_headroom(
-            db, candidates, est_tokens, _tpm_hint, _ctx_headroom
+    # Fail-fast (parity with the Gateway Worker): never sleep server-side.
+    # When quota is the blocker, return 429 immediately with Retry-After
+    # computed from the earliest TPM window reset so the client controls
+    # retry timing.
+    if candidates and quota_blocked:
+        _recovery_seconds = await _earliest_quota_recovery_seconds(
+            db, candidates, est_tokens
         )
-        return await _route_and_call(
-            db, candidates, payload,
-            allow_profile_fallback=allow_profile_fallback,
-            profile=profile, _invoke=_invoke, extra_headers=extra_headers,
-            preserve_upstream_status=preserve_upstream_status,
-            affinity_session=affinity_session,
-            _compacted=True,
-            est_tokens=est_tokens,
+        _retry_after_ms = int(max(1.0, _recovery_seconds or 30.0) * 1000)
+        _log_event(
+            "gateway_quota_blocked",
+            models=[m.provider_model_id for m in candidates],
+            estimated_tokens=est_tokens,
+            quota_rejections=_quota_rejections,
+            quota_rejection_reason=_last_quota_reason or None,
+            retry_after_ms=_retry_after_ms,
+            fail_fast=True,
+        )
+        raise GatewayError(
+            429,
+            "All available accounts have reached their quota for this model. "
+            f"Retry in {max(1, (_retry_after_ms + 999) // 1000)}s.",
+            "rate_limit_error",
+            "quota_exhausted",
+            retry_after_ms=_retry_after_ms,
         )
 
     if candidates and not saw_non_oversized:
@@ -1036,6 +1019,37 @@ async def gateway_chat_completions(
             request, db, principal, str(body.get("model") or "")
         )
         payload = body if streaming else _build_payload(body)
+
+        # ── Persistent generation identity (ACR Phase 1) ──
+        conversation_id = _session_header(request) or f"conv_{uuid.uuid4().hex}"
+        turn_id = f"turn_{uuid.uuid4().hex}"
+        generation_id = f"gen_{uuid.uuid4().hex}"
+
+        # Persist every user prompt (exact original text, not summarized).
+        for idx, msg in enumerate(payload.get("messages") or []):
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                await context_lifecycle.persist_prompt(
+                    db,
+                    project_id=catalog.get_project_id(db),
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    prompt_text=str(msg.get("content") or ""),
+                    sanitized_text=str(msg.get("content") or ""),
+                    prompt_index=idx,
+                )
+
+        # Create the generation record (reserved state).
+        gen = await conversation.create_generation(
+            db,
+            project_id=catalog.get_project_id(db),
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            generation_id=generation_id,
+            requested_model=str(body.get("model") or ""),
+            provider_key=candidates[0].provider_key if candidates else "",
+            operation="chat",
+            estimated_tokens=limits.estimate_tokens(payload),
+        )
         if streaming:
             chat_specs = [await catalog.resolve_provider(db, item.provider_key) for item in candidates]
             raw_possible = bool(candidates) and all(
@@ -1090,6 +1104,7 @@ async def gateway_chat_completions(
     except Exception as exc:  # pragma: no cover - defensive boundary
         logger.exception("AI gateway error")
         return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+
     if streaming:
         return StreamingResponse(
             iter_chat_sse(response),
@@ -1097,7 +1112,39 @@ async def gateway_chat_completions(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
-    return JSONResponse(status_code=200, content=_chat_completion_response(response_model, response, served))
+
+    content = _chat_completion_response(response_model, response, served)
+    # Best-effort generation tracking: never break the client response.
+    try:
+        _project_id = catalog.get_project_id(db)
+        for _call in (content["choices"][0]["message"].get("tool_calls") or []):
+            await conversation.record_tool_call(
+                db,
+                project_id=_project_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                generation_id=generation_id,
+                tool_call_id=str(_call.get("id") or ""),
+                tool_name=str((_call.get("function") or {}).get("name") or ""),
+            )
+        _usage = content.get("usage") or {}
+        await conversation.set_generation_state(
+            db,
+            _project_id,
+            generation_id,
+            state=conversation.GENERATION_COMPLETED,
+            input_tokens=int(_usage.get("prompt_tokens") or 0) or None,
+            output_tokens=int(_usage.get("completion_tokens") or 0) or None,
+            tool_call_count=len(content["choices"][0]["message"].get("tool_calls") or []),
+            completed=True,
+        )
+    except Exception:
+        logger.debug("generation tracking failed", exc_info=True)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+    return JSONResponse(status_code=200, content=content)
 
 
 @profile_router.post("/p/{project_id}/{profile_slug}/v1/chat/completions")

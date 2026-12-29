@@ -1091,6 +1091,52 @@ export async function handleMcp(request, env, url, projectId = 'default') {
   return mcpError(id, -32601, `Method not found: ${method}`);
 }
 
+/**
+ * Returns true when the URL path is a human-facing dashboard HTML page that
+ * should be served by the Dashboard Worker instead of the Render backend.
+ * Matches both root-level routes (/dashboard, /keys, ...) and project-prefixed
+ * routes (/{project_id}/dashboard, /{project_id}/keys, ...).
+ */
+function isDashboardHtmlRoute(path) {
+  const exactRoutes = new Set([
+    "/",
+    "/dashboard",
+    "/login",
+    "/signup",
+    "/logout",
+    "/account",
+    "/keys",
+    "/mcp",
+    "/files",
+    "/agent-guide",
+    "/agent.md",
+    "/token-manager",
+    "/developer",
+    "/security",
+    "/integrations",
+    "/connections",
+    "/projects",
+  ]);
+  if (exactRoutes.has(path)) return true;
+
+  // Project-prefixed routes: /{project_id}/dashboard, /{project_id}/keys, etc.
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length >= 2) {
+    const [first, second] = segments;
+    // Skip known API prefixes
+    if (first === "api" || first === "v1" || first === "v1beta" || first === "p" || first === "models") return false;
+    if (second === "dashboard" || second === "keys" || second === "mcp" || second === "files" || second === "account" || second === "agent-guide" || second === "connections" || second === "projects" || second === "integrations" || second === "token-manager" || second === "developer" || second === "security") return true;
+    // /{project_id}/dashboard/sandbox/*, /{project_id}/dashboard/files/*, /{project_id}/dashboard/keys/*
+    if (second === "dashboard" && segments.length >= 3) {
+      const third = segments[2];
+      if (third === "sandbox" || third === "files" || third === "keys") return true;
+    }
+    // /agent.md (root-level, not project-prefixed)
+    if (segments.length === 1 && segments[0] === "agent.md") return true;
+  }
+  return false;
+}
+
 export default {
   async fetch(request, env) {
     const requestUrl = new URL(request.url);
@@ -1414,6 +1460,46 @@ export default {
         });
       } catch (err) {
         return json({ error: { code: 'files_worker_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
+    // ── Route dashboard HTML pages to Cloudflare Dashboard Worker ─────────
+    // All human-facing dashboard pages (login, signup, dashboard, keys,
+    // account, mcp, files, agent-guide, connections, projects, integrations,
+    // etc.) are served by the Dashboard Worker to remove Render dependency.
+    // Project-prefixed variants (/{project_id}/dashboard, etc.) are also
+    // routed here. Static assets (/static/*, /favicon.ico, /robots.txt)
+    // are handled above by the Pages build output.
+    const DASHBOARD_WORKER_URL = env.DASHBOARD_WORKER_URL;
+    const isDashboardRoute = isDashboardHtmlRoute(path);
+
+    if (isDashboardRoute && DASHBOARD_WORKER_URL) {
+      try {
+        const target = new URL(requestUrl.pathname + requestUrl.search, DASHBOARD_WORKER_URL);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('x-forwarded-host', requestUrl.host);
+        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
+        const clientIp = request.headers.get('cf-connecting-ip');
+        if (clientIp) headers.set('x-forwarded-for', clientIp);
+        headers.set('accept-encoding', 'identity');
+        const init = {
+          method: request.method,
+          headers,
+          redirect: 'manual',
+        };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = request.body;
+          init.duplex = 'half';
+        }
+        const upstream = await fetch(target, init);
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: upstream.headers,
+        });
+      } catch (err) {
+        return json({ error: { code: 'dashboard_worker_error', message: String(err?.message || err) } }, 502);
       }
     }
 

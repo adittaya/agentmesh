@@ -122,12 +122,21 @@ function jsonResponse(data, status = 200, headers = {}) {
 }
 
 class HttpError extends Error {
-  constructor(status, message, type = "invalid_request_error", code = "") {
+  constructor(status, message, type = "invalid_request_error", code = "", details = null) {
     super(message);
     this.status = status;
     this.type = type;
     this.code = code || type;
+    this.details = details && typeof details === "object" ? details : null;
+    const retryAfterMs = this.details?.retry_after_ms ?? this.details?.retryAfterMs ?? null;
+    this.retryAfterMs = retryAfterMs != null && Number.isFinite(Number(retryAfterMs)) ? Math.max(0, Number(retryAfterMs)) : null;
+    this.retryAfterSeconds = this.retryAfterMs != null ? Math.max(1, Math.ceil(this.retryAfterMs / 1000)) : null;
+    this.headers = this.retryAfterSeconds != null ? { "retry-after": String(this.retryAfterSeconds) } : {};
   }
+}
+
+function httpErrorHeaders(err) {
+  return err instanceof HttpError && err.headers ? err.headers : {};
 }
 
 class ProviderError extends Error {
@@ -2850,10 +2859,36 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
   let contextNoteEmitted = false;
   let reasoningPartOpen = false;
   let toolStatusEmitted = false;
+  // Realtime gap telemetry: pure gateway narration (never model thought
+  // content). Stages escalate only on elapsed silence so long Gemini
+  // thinking feels live without spamming a line every keepalive tick.
+  let gapStartedAt = null;
+  let gapStage = 0;
+  let gapCount = 0;
+  let idleFrameCount = 0;
+  let longestGapMs = 0;
+  const noteGapProgress = () => {
+    if (gapStartedAt == null) return;
+    const elapsed = Date.now() - gapStartedAt;
+    if (elapsed > longestGapMs) longestGapMs = elapsed;
+  };
+  const resetGapState = () => {
+    noteGapProgress();
+    gapStartedAt = null;
+    gapStage = 0;
+    gapStatusEmitted = false;
+  };
   const idleReasoningFrame = () => {
+    const nowMs = Date.now();
     reasoningPartOpen = true;
+    idleFrameCount += 1;
+    if (gapStartedAt == null) gapStartedAt = nowMs;
+    const elapsed = nowMs - gapStartedAt;
+    if (elapsed > longestGapMs) longestGapMs = elapsed;
     if (!gapStatusEmitted) {
       gapStatusEmitted = true;
+      gapStage = 1;
+      gapCount += 1;
       let text = "\nWaiting for response…\n";
       if (options.contextPrepared && !contextNoteEmitted) {
         contextNoteEmitted = true;
@@ -2861,7 +2896,23 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       }
       return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: text });
     }
+    if (gapStage === 1 && elapsed >= 20000) {
+      gapStage = 2;
+      return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Still thinking…\n" });
+    }
+    if (gapStage === 2 && elapsed >= 60000) {
+      gapStage = 3;
+      return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Long generation — still waiting…\n" });
+    }
+    if (gapStage === 3 && elapsed >= 120000) {
+      gapStage = 4;
+      return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Still working…\n" });
+    }
     return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: " " });
+  };
+  const generatingFrame = () => {
+    reasoningPartOpen = true;
+    return openAIChunkFrame(requestedModel, chunkId, created, { reasoning_content: "Generating…\n" });
   };
   const streamStartedAt = Date.now();
   let firstChunkAt = null;
@@ -2879,6 +2930,11 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       actual_tokens: streamActualTokens,
       cached_tokens: streamCachedTokens,
       tokens_source: streamActualTokens != null ? "provider" : "estimate",
+      idle_frames: idleFrameCount,
+      gaps: gapCount,
+      longest_gap_ms: longestGapMs || null,
+      gap_stage: gapStage,
+      context_prepared: !!options.contextPrepared,
     });
   };
   if (typeof streamHandleOrFn === "function") {
@@ -2920,9 +2976,8 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         });
       }
       if (gapStatusEmitted) {
-        yield openAIChunkFrame(requestedModel, chunkId, created, {
-          reasoning_content: "Generating…\n",
-        });
+        yield generatingFrame();
+        resetGapState();
       }
     } catch (err) {
       finishStream("open_error");
@@ -2935,10 +2990,24 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       // Fallback rotation changed provider: proxy raw bytes after our chunk.
       try {
         const reader = streamHandle.resp.body.getReader();
+        let pendingRead = reader.read();
         for (;;) {
-          const { done, value } = await reader.read();
+          const racedRead = await Promise.race([
+            pendingRead.then((r) => ({ ...r, __idle: false })),
+            sleep(5000).then(() => ({ __idle: true })),
+          ]);
+          if (racedRead.__idle) {
+            yield idleReasoningFrame();
+            continue;
+          }
+          const { done, value } = racedRead;
           if (done) break;
           if (firstChunkAt == null) firstChunkAt = Date.now();
+          if (gapStatusEmitted) {
+            yield generatingFrame();
+            resetGapState();
+          }
+          pendingRead = reader.read();
           yield value;
         }
         finishStream("completed");
@@ -2962,8 +3031,9 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
         continue;
       }
       if (raced.done) break;
-      if (firstChunkAt == null) firstChunkAt = Date.now();
-      gapStatusEmitted = false;
+      const resumedAt = Date.now();
+      if (firstChunkAt == null) firstChunkAt = resumedAt;
+      const hadGap = gapStatusEmitted;
       pendingChunk = chunkIter.next();
       const chunk = raced.value;
       if (chunk?.usage) {
@@ -2975,6 +3045,11 @@ async function* streamToOpenAISSE(streamHandleOrFn, requestedModel, options = {}
       const delta = choice.delta && typeof choice.delta === "object" ? choice.delta : {};
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) reasoningPartOpen = true;
       const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(Boolean) : [];
+      const hasVisibleDelta = !!(delta.content || delta.reasoning_content || toolCalls.length || choice.finish_reason);
+      if (hadGap && hasVisibleDelta) {
+        yield generatingFrame();
+      }
+      resetGapState();
       // Tool-call receipt, narrated only when a live reasoning part is
       // already open (long turn): fast turns keep the client's native
       // tool UI uncluttered, and later parallel calls are shown there.
@@ -3008,7 +3083,7 @@ function anthropicSseEvent(name, data) {
   return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-async function* withIdlePings(gen, intervalMs = 15000) {
+async function* withIdlePings(gen, intervalMs = 5000) {
   const iterator = gen[Symbol.asyncIterator]();
   for (;;) {
     let timer;
@@ -3054,7 +3129,7 @@ async function* streamToAnthropicSSE(streamHandleOrFn, requestedModel) {
           (e) => { openError = e; },
         );
         while (!opened && !openError) {
-          await Promise.race([openWrapped, sleep(15000)]);
+          await Promise.race([openWrapped, sleep(5000)]);
           if (opened || openError) break;
           yield anthropicSseEvent("ping", { type: "ping" });
         }
@@ -3201,7 +3276,7 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
         (e) => { openError = e; },
       );
       while (!opened && !openError) {
-        await Promise.race([openWrapped, sleep(15000)]);
+        await Promise.race([openWrapped, sleep(5000)]);
         if (opened || openError) break;
         if (!reasoningId) {
           reasoningId = `rs_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
@@ -3231,7 +3306,7 @@ async function* streamToResponsesSSE(streamHandleOrFn, requestedModel) {
   const chunkIter = iterateOpenAIChunks(streamHandle, requestedModel)[Symbol.asyncIterator]();
   let pendingChunk = chunkIter.next();
   for (;;) {
-    const raced = await Promise.race([pendingChunk, sleep(15000).then(() => "__idle__")]);
+    const raced = await Promise.race([pendingChunk, sleep(5000).then(() => "__idle__")]);
     if (raced === "__idle__") {
       // Periodic reasoning events during long thinking pauses: Codex's
       // stream watchdog is event-based (comments don't reset it).
@@ -3396,7 +3471,7 @@ function generatorToResponse(gen, headers = {}) {
         const TIMEOUT = Symbol("keepalive-timeout");
         const raced = await Promise.race([
           pending,
-          new Promise((resolve2) => setTimeout(() => resolve2(TIMEOUT), 10000)),
+          new Promise((resolve2) => setTimeout(() => resolve2(TIMEOUT), 5000)),
         ]);
         if (raced === TIMEOUT) {
           // SSE comment keepalive: ignored by all client parsers, but keeps
@@ -3428,65 +3503,43 @@ function generatorToResponse(gen, headers = {}) {
   // unnecessary here; the stream keeps the Worker alive while chunks flow.
   return new Response(stream, {
     status: 200,
-    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...headers },
+    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "connection": "keep-alive", "access-control-allow-origin": "*", ...headers },
   });
 }
 
-// ── Quota headroom recovery ────────────────────────────────────────────────
-// When no key currently has TPM headroom but the request fits within a
-// fresh project's TPM ceiling, wait for rolling-window recovery instead of
-// compacting history. Waiting preserves history; compaction loses it.
-// Returns the wait time in ms, or 0 if no wait is needed.
-async function waitForQuotaHeadroom(env, model, estTokens) {
-  const hint = modelTpmHint(model);
+// ── Quota recovery time (no sleep — returns epoch ms when first key recovers)
+// Used for fail-fast 429 Retry-After so clients control retry timing and can
+// subscribe to Supabase Realtime for headroom events instead of waiting on
+// a blocked Worker isolate.
+function computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens) {
+  const now = Date.now();
+  let earliest = null;
+  const tpmHint = modelTpmHint(model);
   const ctxRaw = positiveInt(model.context_window);
   const maxOut = positiveInt(model.max_output_tokens) || 0;
   const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
-  const budgetVals = [hint, ctxHeadroom].filter((v) => v != null);
+  const budgetVals = [tpmHint, ctxHeadroom].filter((v) => v != null);
   const budget = budgetVals.length ? Math.min(...budgetVals) : null;
+  if (budget == null || estTokens > budget) return null;
 
-  // Request doesn't fit fresh-project ceiling — no amount of waiting helps.
-  if (budget == null || estTokens > budget) return 0;
-
-  const now = Date.now();
-  let earliestRecovery = null;
-
-  try {
-    const rows = await quotaRowsForModel(env, model.id).catch(() => new Map());
-    for (const row of rows.values()) {
-      if (!row.tpm_limit) continue;
-
-      const tpmExpired = row.tpm_window_start
-        ? now - new Date(row.tpm_window_start).getTime() >= 60000
-        : true;
-      if (tpmExpired) {
-        earliestRecovery = now;
-        break;
-      }
-
-      const tpmUsage = row.tpm_usage || 0;
-      const tpmReserved = row.tpm_reserved || 0;
-      const remaining = row.tpm_limit - tpmUsage - tpmReserved;
-
-      if (remaining >= estTokens) return 0; // headroom available now
-
-      if (row.tpm_window_start) {
-        const timeUntilReset =
-          new Date(row.tpm_window_start).getTime() + 60000 - now;
-        if (timeUntilReset > 0) {
-          if (earliestRecovery === null || timeUntilReset < earliestRecovery) {
-            earliestRecovery = timeUntilReset;
-          }
-        }
+  for (const row of (quotaMap || new Map()).values()) {
+    if (!row.tpm_limit) continue;
+    const tpmExpired = row.tpm_window_start
+      ? now - new Date(row.tpm_window_start).getTime() >= 60000
+      : true;
+    if (tpmExpired) { earliest = now; break; }
+    const tpmUsage = row.tpm_usage || 0;
+    const tpmReserved = row.tpm_reserved || 0;
+    const remaining = row.tpm_limit - tpmUsage - tpmReserved;
+    if (remaining >= estTokens) return now; // headroom available now
+    if (row.tpm_window_start) {
+      const resetAtMs = new Date(row.tpm_window_start).getTime() + 60000;
+      if (Number.isFinite(resetAtMs) && resetAtMs > now && (earliest === null || resetAtMs < earliest)) {
+        earliest = resetAtMs;
       }
     }
-  } catch { /* best effort */ }
-
-  if (earliestRecovery === null) {
-    earliestRecovery = 30000; // conservative fallback
   }
-
-  return Math.min(Math.max(earliestRecovery, 1000), 60000);
+  return earliest ?? null;
 }
 
 // ── Rotation executor (mirrors _route_and_call, minus profile-family fallback) ─
@@ -3552,6 +3605,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   let estTokens = Math.max(0, Math.floor(estimatedTokens || 0));
   const executeStartedAt = Date.now();
   let quotaBlocked = false;
+  let earliestQuotaRecoveryMs = null; // epoch ms when the first key recovers
   let lastError = null;
   let lastCategory = null;
   let sawNonOversized = false;
@@ -3559,7 +3613,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
   let quotaRejections = 0;
   let quotaWaitMs = 0;
   let lastUpstreamMs = null;
-  const failEvent = (outcome, code) => logEvent("gateway_request_failed", {
+  const failEvent = (outcome, code, extra = {}) => logEvent("gateway_request_failed", {
     outcome, code: code || null,
     models: candidates.map((m) => m.provider_model_id),
     estimated_tokens: estTokens,
@@ -3567,6 +3621,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     quota_rejections: quotaRejections,
     quota_wait_ms: quotaWaitMs,
     execute_ms: Date.now() - executeStartedAt,
+    ...extra,
   });
   const pinnedCredentialId = String(profile?.credential_id || "");
   let rotation = String(profile?.credential_rotation || "round_robin");
@@ -3668,7 +3723,12 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       const quotaStartedAt = Date.now();
       const reserved = await reserveQuota(env, credential, model, quotaMap, estTokens);
       quotaWaitMs += Date.now() - quotaStartedAt;
-      if (!reserved) { quotaBlocked = true; quotaRejections += 1; continue; }
+      if (!reserved) {
+        quotaBlocked = true; quotaRejections += 1;
+        const rec = computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
+        if (rec != null && (earliestQuotaRecoveryMs === null || rec < earliestQuotaRecoveryMs)) earliestQuotaRecoveryMs = rec;
+        continue;
+      }
 
       let apiKey;
       try {
@@ -3806,7 +3866,12 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           const quotaStartedAt2 = Date.now();
           const reserved2 = await reserveQuota(env, cred2, model, quotaMap, estTokens);
           quotaWaitMs += Date.now() - quotaStartedAt2;
-          if (!reserved2) { quotaBlocked = true; quotaRejections += 1; hedgeLog("suppressed", "quota_rejected"); return { which: 2, skipped: true }; }
+          if (!reserved2) {
+            quotaBlocked = true; quotaRejections += 1; hedgeLog("suppressed", "quota_rejected");
+            const rec = computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
+            if (rec != null && (earliestQuotaRecoveryMs === null || rec < earliestQuotaRecoveryMs)) earliestQuotaRecoveryMs = rec;
+            return { which: 2, skipped: true };
+          }
           hedgeLog("launched", null);
           let key2;
           try {
@@ -3904,19 +3969,30 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     }
   }
 
-  // All models exhausted. If we haven't retried yet and the request fits
-  // within the fresh-project TPM ceiling, wait for rolling-window recovery
-  // instead of compacting — waiting preserves history; compaction loses it.
-  if (!retried && quotaBlocked) {
-    const firstModel = candidates[0];
-    if (firstModel) {
-      const waitMs = await waitForQuotaHeadroom(env, firstModel, estTokens);
-      if (waitMs > 0) {
-        retried = true;
-        await sleep(waitMs);
-        continue retryLoop;
-      }
-    }
+  // All models exhausted. Fail-fast: no server-side sleep. Return 429
+  // immediately with Retry-After so the client (OpenCode/Codex/Flutter)
+  // controls retry timing and can subscribe to Supabase Realtime for
+  // millisecond-level "headroom available" events instead of waiting on
+  // a blocked Worker isolate.
+  if (!retried && quotaBlocked && earliestQuotaRecoveryMs != null) {
+    const retryAfterMs = Math.max(1000, earliestQuotaRecoveryMs - Date.now());
+    const retryAfterSeconds = Math.ceil(retryAfterMs / 1000);
+    failEvent("quota_exhausted", "quota_exhausted", { retry_after_ms: retryAfterMs });
+    logEvent("gateway_quota_blocked", {
+      models: candidates.map((m) => m.provider_model_id),
+      estimated_tokens: estTokens,
+      quota_rejections: quotaRejections,
+      retry_after_ms: retryAfterMs,
+      earliest_recovery_ms: earliestQuotaRecoveryMs,
+      fail_fast: true,
+    });
+    throw new HttpError(
+      429,
+      `All available accounts have reached their quota for this model. Retry in ${retryAfterSeconds}s.`,
+      "rate_limit_error",
+      "quota_exhausted",
+      { retry_after_ms: retryAfterMs },
+    );
   }
 
   break retryLoop;
@@ -3927,8 +4003,16 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     throw new HttpError(413, `Request input is approximately ${estTokens} tokens, exceeding the per-project TPM limit for this model. Start a new session or shrink the context.`, "invalid_request_error", "context_too_large_for_quota");
   }
   if (quotaBlocked) {
-    failEvent("quota_exhausted", "quota_exhausted");
-    throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted");
+    const fallbackRetryAfterMs = earliestQuotaRecoveryMs != null ? Math.max(1000, earliestQuotaRecoveryMs - Date.now()) : 30000;
+    failEvent("quota_exhausted", "quota_exhausted", { retry_after_ms: fallbackRetryAfterMs });
+    logEvent("gateway_quota_blocked", {
+      models: candidates.map((m) => m.provider_model_id),
+      estimated_tokens: estTokens,
+      quota_rejections: quotaRejections,
+      retry_after_ms: fallbackRetryAfterMs,
+      earliest_recovery_ms: earliestQuotaRecoveryMs,
+    });
+    throw new HttpError(429, "All available accounts have reached their configured RPM/RPD limit for this model.", "rate_limit_error", "quota_exhausted", { retry_after_ms: fallbackRetryAfterMs });
   }
   if (lastError && ["rpm", "tpm", "daily", "monthly", "credits"].includes(lastCategory)) {
     // Every tried key was quota-limited (e.g. Gemini free-tier TPM): say so
@@ -4027,7 +4111,7 @@ function handleCapabilities() {
 function geminiErrorResponse(err) {
   const status = err instanceof HttpError ? err.status : 500;
   const grpc = { 400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED" }[status] || (status >= 500 ? "INTERNAL" : "UNKNOWN");
-  return jsonResponse({ error: { code: status, message: String(err?.message || "Internal error"), status: grpc } }, status);
+  return jsonResponse({ error: { code: status, message: String(err?.message || "Internal error"), status: grpc } }, status, httpErrorHeaders(err));
 }
 
 async function handleGeminiModelsList(env, principal, profileRoute) {
@@ -4135,7 +4219,7 @@ function cachedModelsPayload(key, producer) {
 // ── Handlers ─────────────────────────────────────────────────────────────────
 function openAIError(env, err) {
   if (err instanceof HttpError) {
-    return jsonResponse({ error: { message: err.message, type: err.type, code: err.code } }, err.status);
+    return jsonResponse({ error: { message: err.message, type: err.type, code: err.code } }, err.status, httpErrorHeaders(err));
   }
   console.error("gateway error", err?.message || err);
   return jsonResponse({ error: { message: `Gateway error: ${err?.message || "Internal server error"}`, type: "server_error", code: "server_error" } }, 500);
@@ -4143,7 +4227,7 @@ function openAIError(env, err) {
 
 function anthropicError(env, err) {
   if (err instanceof HttpError) {
-    return jsonResponse(anthropicErrorBody(err.status, err.message, err.code), err.status);
+    return jsonResponse(anthropicErrorBody(err.status, err.message, err.code), err.status, httpErrorHeaders(err));
   }
   console.error("anthropic gateway error", err?.message || err);
   return jsonResponse(anthropicErrorBody(500, `Gateway error: ${err?.message || "Internal server error"}`, "server_error"), 500);
@@ -4526,8 +4610,8 @@ const BRIDGE_STRIP_AUTH = new Set(["authorization", "x-api-key", "x-goog-api-key
 const BRIDGE_AUTH_QUERY = new Set(["key", "api_key", "api-key", "access_token"]);
 const BRIDGE_IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]);
 
-function bridgeError(status, message, code) {
-  return jsonResponse({ error: { message, type: "bridge_error", code } }, status);
+function bridgeError(status, message, code, headers = {}) {
+  return jsonResponse({ error: { message, type: "bridge_error", code } }, status, headers);
 }
 
 function validateBridgeBaseUrl(raw) {
@@ -4711,7 +4795,7 @@ async function handleBridge(request, env, principal, pathname, search) {
     headers.set("access-control-allow-origin", "*");
     return new Response(lastProviderResponse.body, { status: lastProviderResponse.status, statusText: lastProviderResponse.statusText, headers });
   }
-  if (quotaBlocked) return bridgeError(429, "All accounts have reached their configured quota for this model.", "quota_exhausted");
+  if (quotaBlocked) return bridgeError(429, "All accounts have reached their configured quota for this model.", "quota_exhausted", { "retry-after": "60" });
   if (lastTransportError) return bridgeError(502, "The upstream provider could not be reached.", "upstream_unavailable");
   return bridgeError(503, `No active API key is configured for provider '${normalizeProviderKey(providerKey)}'.`, "credential_unavailable");
 }
@@ -4894,6 +4978,9 @@ export default {
       return response;
     } catch (err) {
       console.error("gateway worker error", err?.message || err);
+      if (err instanceof HttpError) {
+        return jsonResponse({ error: { message: err.message, type: err.type, code: err.code } }, err.status, httpErrorHeaders(err));
+      }
       return jsonResponse({
         error: { message: `Gateway error: ${err?.message || "Internal server error"}`, type: "server_error", code: "server_error" },
       }, 500);

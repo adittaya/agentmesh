@@ -958,3 +958,137 @@ class AIContextCheckpoint(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
+
+
+# ── ACR: Persistent prompt history ──────────────────────────────────────────
+
+
+class AIPromptHistory(Base):
+    """Exact, verbatim user prompts captured for context retrieval and audit.
+
+    Every user prompt is stored verbatim with its timestamp, associated user,
+    project and session.  Prompts are never summarized or paraphrased here;
+    they are the authoritative source of truth for context retrieval and
+    replay.  Credentials embedded in a prompt are redacted before storage
+    (see :class:`AICredentialVault`) so plaintext secrets never appear in
+    conversation history.
+    """
+
+    __tablename__ = "ai_prompt_history"
+    __table_args__ = (
+        Index("ix_ai_prompt_history_project_created", "project_id", "created_at"),
+        Index("ix_ai_prompt_history_conversation", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    # Exact original user prompt text, never summarized or paraphrased.
+    prompt_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Normalized/redacted version safe for logging and context retrieval.
+    sanitized_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Turn position within the conversation (1-based, monotonically increasing).
+    prompt_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # SHA-256 of prompt_text for deduplication / identity.
+    prompt_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
+# ── ACR: Lightweight activity history ───────────────────────────────────────
+
+
+class AIActivityHistory(Base):
+    """Structured activity records produced by runtime events (no LLM needed).
+
+    Tracks user, file and command activity observed through gateway
+    handlers and tool-hook callbacks.  Only events the runtime can genuinely
+    observe are recorded; file-access monitoring is limited to tool-call
+    arguments that reference file paths (shell ``cat``/``grep`` etc. are not
+    individually instrumented unless they pass through a file tool).
+    """
+
+    __tablename__ = "ai_activity_history"
+    __table_args__ = (
+        Index("ix_ai_activity_project_created", "project_id", "created_at"),
+        Index("ix_ai_activity_conversation", "conversation_id", "created_at"),
+        Index("ix_ai_activity_type_created", "activity_type", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(128), nullable=False, index=True
+    )
+    turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    # user | file | command | turn | generation
+    activity_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    # Short machine-readable name (e.g. ``prompt_received``, ``file_read``,
+    # ``shell_execute``, ``tool_call``).
+    activity_name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    # Human-readable description.
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # Structured payload (JSON) — file paths, command, exit status, etc.
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # succeeded | failed | unknown | skipped
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False, default="unknown")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
+# ── ACR: Persistent credential vault ───────────────────────────────────────
+
+
+class AICredentialVault(Base):
+    """Secure, encrypted credential storage with session/project scoping.
+
+    Credentials are never stored plaintext.  ``secret_encrypted`` is Fernet
+    ciphertext produced by ``app.security.encrypt_secret``; the plaintext key
+    is never persisted.  Restoration validates ownership and permission before
+    returning the decrypted value.
+    """
+
+    __tablename__ = "ai_credential_vault"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "scope", "scope_id", "secret_name",
+            name="uq_ai_credential_vault_project_scope",
+        ),
+        Index("ix_ai_credential_vault_owner", "owner_type", "owner_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+    )
+    # session | project | global
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, default="session")
+    scope_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    # human-readable name (e.g. ``RENDER_API_KEY``)
+    secret_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    # Fernet-encrypted secret value.
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    # saved | available | verified | unverified | expired | disabled | revoked
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="saved", index=True)
+    # owner_type | owner_id identify who can restore this credential.
+    owner_type: Mapped[str] = mapped_column(String(30), nullable=False, default="user")
+    owner_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
