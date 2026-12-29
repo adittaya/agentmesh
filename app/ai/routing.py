@@ -1081,18 +1081,21 @@ async def execute(
                         account_wide = True
                         break
                     if decision.rotate:
-                        # Never rotate to bypass shared project-level quota
-                        # exhaustion. When a profile has an active provider
-                        # project set, park this key and surface the error.
-                        # Credential-specific failures (invalid key) may still
-                        # rotate to another credential from the same project.
+                        # When a profile has an active provider project set:
+                        # - RPD (daily) exhaustion: rotate to another project's key
+                        # - TPM/RPM exhaustion: stay within same project
+                        # - Credential-specific failures: rotate within same project
                         if candidate.provider_project_id is not None:
+                            if decision.category == quota.DAILY:
+                                # RPD exhausted: rotate to another project's key
+                                rotate = True
+                                break
                             if decision.category in (
-                                quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY,
+                                quota.RPM, quota.TPM, quota.MONTHLY,
                                 quota.CREDITS,
                             ):
-                                # Quota exhaustion: park this key and surface
-                                # the error. Never switch to another key.
+                                # Other quota exhaustion: park this key and
+                                # surface the error. Stay within same project.
                                 break
                             # Credential-specific failure (e.g. invalid key):
                             # rotation to another credential is allowed.

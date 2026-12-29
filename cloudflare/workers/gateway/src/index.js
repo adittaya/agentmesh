@@ -4565,12 +4565,15 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
               break; // try the next key in the pool
             }
-            // Never rotate to bypass shared project-level quota exhaustion.
-            // Credential-specific failures (invalid key) may still rotate.
+            // When a profile has an active provider project set:
+            // - RPD (daily) exhaustion: rotate to another project's key
+            // - TPM/RPM exhaustion: stay within same project
+            // - Credential-specific failures: rotate within same project
             const shouldRotate =
               providerProjectId === null ||
               decision.category === "invalid" ||
-              decision.category === "credits";
+              decision.category === "credits" ||
+              (decision.category === "daily" && decision.rotate);
             if (shouldRotate && (decision.rotate || decision.retryable)) break; // next key / candidate
             settleReservation(env, cred, model, quotaMap, estTokens, null);
             if (providerProjectId) {
