@@ -1,30 +1,13 @@
 /** Token manager page (port of app/routers/connections.py token manager). */
 
 import { baseLayout, escapeHtml } from "../templates.js";
-import { encryptSession, setSessionCookie, clearSessionCookie } from "../auth.js";
+import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect } from "../supabase.js";
-
-function validateCsrf(session, supplied) {
-  if (!session || !session.csrf || !supplied) return false;
-  const a = new TextEncoder().encode(session.csrf);
-  const b = new TextEncoder().encode(supplied);
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return result === 0;
-}
-
-function flash(session, message, category = "success") {
-  if (!session.flashes) session.flashes = [];
-  session.flashes.push({ message, category });
-  session.flashes = session.flashes.slice(-10);
-}
 
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
-    setSessionCookie(headers, token, 12 * 60 * 60);
+    await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, 12 * 60 * 60);
   } else {
     clearSessionCookie(headers);
   }

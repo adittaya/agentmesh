@@ -105,13 +105,19 @@ export function getCsrfToken(session) {
   return session.csrf;
 }
 
+/** Safe constant-time string comparison (works for different lengths). */
+export function safeCompare(a, b) {
+  const enc = new TextEncoder();
+  const ba = enc.encode(String(a ?? ""));
+  const bb = enc.encode(String(b ?? ""));
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
 /** Validate a CSRF token against the session. */
 export function validateCsrf(session, supplied) {
   if (!session || !session.csrf || !supplied) return false;
-  return timingSafeEqual(
-    new TextEncoder().encode(session.csrf),
-    new TextEncoder().encode(supplied)
-  );
+  return safeCompare(session.csrf, supplied);
 }
 
 /** Flash a message into the session. */
@@ -252,12 +258,4 @@ export async function fernetDecrypt(token, secretKey) {
   const ciphertext = raw.slice(25, raw.length - 32);
   const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
   return new TextDecoder().decode(plain);
-}
-
-/** Simple constant-time string compare fallback (crypto timingSafeEqual works on buffers). */
-export function safeCompare(a, b) {
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return result === 0;
 }

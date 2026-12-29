@@ -157,40 +157,16 @@ function backendInit(request, method = 'GET', body) {
   return init;
 }
 
-async function backendJson(request, env, path, method = 'GET', body) {
-  if (!env.BACKEND_ORIGIN) return null;
-  try {
-    const target = new URL(path, env.BACKEND_ORIGIN);
-    const response = await fetch(target.toString(), backendInit(request, method, body));
-    let data = {};
-    try { data = await response.json(); } catch (_) { data = {}; }
-    return { status: response.status, ok: response.ok, data };
-  } catch (_) {
-    return null;
-  }
+async function backendJson() {
+  return null;
 }
 
 async function syncProjects(request, env) {
-  const local = await listProjects(env);
-  const result = await backendJson(request, env, '/api/v1/projects');
-  if (!result || !result.ok) return local;
-  const remote = Array.isArray(result.data.projects) ? result.data.projects : [];
-  if (!remote.length) return local;
-  await upsertProjects(env, remote);
-  return remote.map((project) => ({
-    id: String(project.id),
-    name: String(project.name || project.id),
-    is_default: !!project.is_default,
-  }));
+  return listProjects(env);
 }
 
-async function backendGoogle(request, env, projectId) {
-  const result = await backendJson(
-    request,
-    env,
-    `/${encodeURIComponent(projectId)}/api/v1/console/google`,
-  );
-  return result && result.ok ? result.data : null;
+async function backendGoogle() {
+  return null;
 }
 
 async function stateResponse(request, env, url) {
@@ -199,9 +175,8 @@ async function stateResponse(request, env, url) {
     const hasOwner = !!(await safeOwnerExists(env));
     return json({ authenticated: false, has_owner: hasOwner });
   }
-  // Sync before validating so a project created on the website can be
-  // selected on the first try instead of silently falling back to default.
-  const projects = await syncProjects(request, env);
+  // Note: Cloudflare-native only; no Render backend sync needed.
+  const projects = await listProjects(env);
   let projectId = String(url.searchParams.get('project_id') || session.projectId || 'default');
   if (!(await projectExists(env, projectId))) projectId = 'default';
   if (projectId !== session.projectId) await setSessionProject(env, session.id, projectId);

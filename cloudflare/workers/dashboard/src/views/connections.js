@@ -1,14 +1,13 @@
 /** Connections page (port of app/routers/connections.py). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
-import { encryptSession, setSessionCookie, clearSessionCookie } from "../auth.js";
+import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
 
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
-    setSessionCookie(headers, token, 12 * 60 * 60);
+    await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, 12 * 60 * 60);
   } else {
     clearSessionCookie(headers);
   }
@@ -101,7 +100,7 @@ export async function renderConnections({
           <button type="submit" class="btn btn-primary">Save Google settings</button>
         </form>
         <div class="list-actions mt-3">
-          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start?edge=1" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">Save a Google client ID and client secret above.</p>`}
+          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">Save a Google client ID and client secret above.</p>`}
         </div>
       </div>
     </section>
@@ -113,7 +112,7 @@ export async function renderConnections({
         <article class="list-item">
           <div class="list-main"><span class="status-dot ${item.is_active ? "status-active" : item.is_enabled ? "status-sleeping" : "status-error"}"></span><div><strong>${escapeHtml(item.label || item.account || "Google account")}</strong><code>${escapeHtml(item.account || "Waiting for Google")}</code><div class="list-meta"><span class="status-label ${item.status && ["error","expired","disconnected"].includes(item.status) ? "status-bad" : item.is_active ? "status-ok" : ""}">${item.status && ["error","expired","disconnected"].includes(item.status) ? "Needs attention" : item.is_active ? "In use" : "Saved"}</span>${item.expires_at ? `<span>expires ${item.expires_at}</span>` : ""}</div></div></div>
           <div class="list-actions">
-            <a class="btn btn-sm" href="${projectPrefix}/auth/google/start?edge=1">Reconnect</a>
+            <a class="btn btn-sm" href="${projectPrefix}/auth/google/start">Reconnect</a>
             ${!item.is_active ? `<form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/activate"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm">Use this</button></form>` : ""}
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/toggle"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><input type="hidden" name="enabled" value="${item.is_enabled ? "false" : "true"}"><button type="submit" class="btn btn-sm btn-ghost">${item.is_enabled ? "Turn off" : "Turn on"}</button></form>
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/delete"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm btn-ghost">Remove</button></form>
@@ -191,14 +190,4 @@ export async function handleConnectionAction(request, env, authSession, projectI
     flash(authSession, `Failed to ${action} connection.`, "error");
   }
   return redirectWithSession(`${ctx.projectPrefix}/connections`, authSession, env);
-}
-
-function validateCsrf(session, supplied) {
-  if (!session || !session.csrf || !supplied) return false;
-  const a = new TextEncoder().encode(session.csrf);
-  const b = new TextEncoder().encode(supplied);
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return result === 0;
 }

@@ -5504,33 +5504,10 @@ async function handleGatewayHealth(env) {
   }, ok ? 200 : 503);
 }
 
-// ── Fallback proxy (only when native secrets are missing) ────────────────────
-async function proxyToRender(request, env) {
-  const backend = String(env.BACKEND_ORIGIN || env.API_PUBLIC_BASE_URL || "https://agentmesh-y4mf.onrender.com").replace(/\/+$/, "");
-  const url = new URL(request.url);
-  const target = new URL(url.pathname + url.search, backend);
-  const headers = new Headers(request.headers);
-  headers.delete("host");
-  headers.set("x-forwarded-host", url.host);
-  headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
-  const clientIp = request.headers.get("cf-connecting-ip");
-  if (clientIp) headers.set("x-forwarded-for", clientIp);
-  headers.set("accept-encoding", "identity");
-  if (!headers.get("user-agent")) headers.set("user-agent", env.AGENTMESH_USER_AGENT || "AgentMesh-AI/1.0");
-  const init = { method: request.method, headers, redirect: "manual" };
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    init.body = request.body;
-    init.duplex = "half";
-  }
-  const upstream = await fetch(target, init);
-  const responseHeaders = new Headers(upstream.headers);
-  for (const name of ["connection", "keep-alive", "transfer-encoding"]) responseHeaders.delete(name);
-  return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: responseHeaders });
-}
-
+// ── Missing secrets guard (no Render fallback) ───────────────────────────────
 // ── Router ───────────────────────────────────────────────────────────────────
 function routeNotFound(env, method, path) {
-  const base = String(env.API_PUBLIC_BASE_URL || env.BACKEND_ORIGIN || "https://agentmesh-y4mf.onrender.com").replace(/\/+$/, "");
+  const base = String(env.API_PUBLIC_BASE_URL || env.PUBLIC_BASE_URL || "https://agentmesh-aoq.pages.dev").replace(/\/+$/, "");
   return jsonResponse({
     error: {
       message: `No route matches ${method} ${path}.`,
@@ -5560,7 +5537,13 @@ async function handleRequest(request, env) {
   }
 
   if (!env.SUPABASE_SERVICE_ROLE_KEY || !env.SUPABASE_URL || !env.SECRET_KEY) {
-    return proxyToRender(request, env);
+    return jsonResponse({
+      error: {
+        message: "Gateway Worker is missing required secrets (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SECRET_KEY).",
+        type: "server_error",
+        code: "gateway_misconfigured",
+      },
+    }, 503);
   }
 
   if (path === "/healthz") return handleHealthz(request, env);

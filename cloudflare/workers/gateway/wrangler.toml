@@ -7,10 +7,6 @@ account_id = "40adf5f43a83d5cb41d9afb9be672fb4"
 [vars]
 # Public frontend origin (Cloudflare Pages)
 PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
-# Render backend origin. The worker serves AI traffic natively (Supabase +
-# direct provider calls) so inference bandwidth never touches Render; this
-# origin is only a fallback proxy when worker secrets are missing.
-BACKEND_ORIGIN = "https://agentmesh-y4mf.onrender.com"
 API_PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
 # Shared Supabase project (same database as the Render backend).
 SUPABASE_URL = "https://reogjjrpbqpxiggohtgs.supabase.co"

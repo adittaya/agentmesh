@@ -86,6 +86,27 @@ export async function sbDelete(supabaseUrl, serviceRoleKey, table, id) {
   return resp.ok;
 }
 
+/** Delete rows matching arbitrary PostgREST filters. */
+export async function sbDeleteWhere(supabaseUrl, serviceRoleKey, table, filters = {}) {
+  const resp = await fetch(sbUrl(supabaseUrl, table, filters), {
+    method: "DELETE",
+    headers: SUPABASE_HEADERS(serviceRoleKey),
+  });
+  if (!resp.ok) throw new Error(`Supabase DELETE ${table}: ${resp.status}`);
+  return resp.ok;
+}
+
+/** Update rows matching arbitrary PostgREST filters. */
+export async function sbUpdateWhere(supabaseUrl, serviceRoleKey, table, filters = {}, record = {}) {
+  const resp = await fetch(sbUrl(supabaseUrl, table, filters), {
+    method: "PATCH",
+    headers: SUPABASE_HEADERS(serviceRoleKey),
+    body: JSON.stringify(record),
+  });
+  if (!resp.ok) throw new Error(`Supabase UPDATE ${table}: ${resp.status}`);
+  return resp.json();
+}
+
 /** Count rows matching filters. */
 export async function sbCount(supabaseUrl, serviceRoleKey, table, filters = {}) {
   const params = { select: "*" };

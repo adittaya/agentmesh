@@ -52,17 +52,36 @@ import { renderProjects, handleProjectAction } from "./views/projects.js";
 import { renderIntegrations, handleIntegrationAction } from "./views/integrations.js";
 import { renderTokenManager, handleTokenManagerAction } from "./views/token_manager.js";
 import { renderSecurity, renderDeveloper, renderColab } from "./views/security_dev_colab.js";
+import { renderAiPage, handleAiAction, matchAiSection } from "./views/ai.js";
+import { renderWorkspacePage } from "./views/workspace.js";
+import { handleGoogleOAuthStart, handleGoogleOAuthCallback } from "./views/google_oauth.js";
 
 const SESSION_COOKIE_NAME = "agentmesh_session";
 const SESSION_TTL_SECONDS = 12 * 60 * 60;
 const DEFAULT_PROJECT_ID = "default";
 
+const RESERVED_ROOT_SEGMENTS = new Set([
+  "api", "v1", "v1beta", "p", "ai", "AI", "ui", "auth", "dashboard",
+  "keys", "mcp", "files", "account", "agent-guide", "connections",
+  "projects", "integrations", "token-manager", "developer", "security",
+  "colab", "sandboxes", "orchestration", "github", "universal-api",
+  "packages", "login", "signup", "logout", "static", "console", "docs",
+]);
+
 function getProjectId(path, session) {
   const segments = path.split("/").filter(Boolean);
-  if (segments.length >= 2 && segments[0] !== "api" && segments[0] !== "v1" && segments[0] !== "p") {
+  if (segments.length >= 2 && !RESERVED_ROOT_SEGMENTS.has(segments[0])) {
     return segments[0];
   }
   return (session && session.project_id) || DEFAULT_PROJECT_ID;
+}
+
+function getProjectPrefix(path) {
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length >= 2 && !RESERVED_ROOT_SEGMENTS.has(segments[0])) {
+    return `/${encodeURIComponent(segments[0])}`;
+  }
+  return "";
 }
 
 function getBaseUrl(request) {
@@ -81,7 +100,7 @@ function getBaseUrl(request) {
 const sessionByRequest = new WeakMap();
 
 async function buildContext(request, env, session, path, extra = {}) {
-  const projectPrefix = "";
+  const projectPrefix = getProjectPrefix(path);
   const projectId = getProjectId(path, session);
   const baseUrl = getBaseUrl(request);
   if (session) sessionByRequest.set(request, session);
@@ -102,7 +121,7 @@ async function buildContext(request, env, session, path, extra = {}) {
 async function requireAuth(request, env, path) {
   const session = await getSession(request, env.SECRET_KEY || "default-secret");
   if (!session || !session.user_id) {
-    const loginUrl = new URL("/login", request.url);
+    const loginUrl = new URL("/login", getBaseUrl(request));
     loginUrl.searchParams.set("next", path);
     return { redirect: Response.redirect(loginUrl.toString(), 303) };
   }
@@ -187,6 +206,40 @@ async function handleDashboard(request, env, _executionCtx) {
         }
       } catch (_) {}
       return new Response(JSON.stringify({ valid: false, error: { message: "Invalid or missing API token.", code: "invalid_token" } }), { status: 401, headers: { "content-type": "application/json" } });
+    }
+
+    // ── Public AI instance MCP info endpoint (/AI/:slug/MCP) ──────
+    const aiMcpMatch = path.match(/^\/(?:[^/]+\/)?AI\/([^/]+)\/MCP\/?$/i);
+    if (aiMcpMatch) {
+      const slug = decodeURIComponent(aiMcpMatch[1]);
+      if (method === "GET") {
+        return new Response(JSON.stringify({
+          status: "ok",
+          name: `AgentMesh AI MCP (${slug})`,
+          transport: "streamable-http-stateless",
+          endpoint: path,
+          runtime: "cloudflare-workers",
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "POST") {
+        let body = {};
+        try { body = await request.json(); } catch (_) {}
+        const id = body.id ?? null;
+        if (body.method === "initialize") {
+          return new Response(JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: `AgentMesh AI (${slug})`, version: "1.0.0" } },
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (body.method === "ping") {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: {} }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (body.method === "tools/list") {
+          return new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: [] } }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${body.method || ""}` } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
     }
 
     // ── Public agent manifest (before auth, like Python public_router) ──
@@ -336,7 +389,7 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Root redirect to dashboard ────────────────────────────────
     if (path === "/" && method === "GET") {
-      return Response.redirect(`${ctx.projectPrefix}/dashboard`, 303);
+      return Response.redirect(`${ctx.baseUrl}${ctx.projectPrefix}/dashboard`, 303);
     }
 
     // ── Dashboard index ───────────────────────────────────────────
@@ -348,6 +401,18 @@ async function handleDashboard(request, env, _executionCtx) {
         projectId,
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
+    // ── Dashboard partials (tasks / system-status) ────────────────
+    if (path.endsWith("/dashboard/partials/system-status") && method === "GET") {
+      return new Response(`<div class="health-grid"><div class="health-row"><span class="status-dot status-active"></span><div><strong>Cloudflare Edge</strong><small>Native Workers + Supabase + Durable Objects</small></div></div></div>`, {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    if (path.endsWith("/dashboard/partials/tasks") && method === "GET") {
+      return new Response(`<p class="hint">No queued tasks. Run compute workloads in Colab sessions.</p>`, {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
     }
 
     // ── Keys page ─────────────────────────────────────────────────
@@ -368,16 +433,33 @@ async function handleDashboard(request, env, _executionCtx) {
         }
         const name = String(form.name || "").trim();
         const expiresIn = String(form.expires_in || "7d");
-        const scopes = form.scopes || ["*"];
+        const rawScopes = form.scopes || ["*"];
+        const scopesStr = (Array.isArray(rawScopes) ? rawScopes : [rawScopes]).filter(Boolean).join(",") || "*";
+        let expiresAt = null;
+        if (expiresIn && expiresIn !== "never") {
+          const m = expiresIn.match(/^(\d+)([smhd])$/) || expiresIn.match(/^(\d+)$/);
+          if (m) {
+            const mult = { s: 1000, m: 60000, h: 3600000, d: 86400000 }[m[2] || "d"];
+            expiresAt = new Date(Date.now() + parseInt(m[1], 10) * mult).toISOString();
+          }
+        }
         try {
+          const randBytes = crypto.getRandomValues(new Uint8Array(24));
+          const raw = `sc_${Array.from(randBytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+          const hashBuf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+          const keyHash = Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, "0")).join("");
+          const keyEncrypted = await fernetEncrypt(raw, env.SECRET_KEY || "default-secret");
           const record = await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "api_keys", {
-            name,
-            scopes: Array.isArray(scopes) ? scopes : [scopes],
+            id: crypto.randomUUID(),
+            name: name || "API key",
+            prefix: raw.slice(0, 10),
+            key_hash: keyHash,
+            key_encrypted: keyEncrypted,
+            scopes: scopesStr,
             project_id: projectId,
-            expires_in,
+            expires_at: expiresAt,
             created_at: new Date().toISOString(),
           });
-          const raw = `sc_${crypto.randomUUID().replace(/-/g, "")}`;
           const html = await renderKeys({
             ...ctx,
             supabaseUrl: env.SUPABASE_URL,
@@ -665,6 +747,68 @@ async function handleDashboard(request, env, _executionCtx) {
         tools,
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
+    // ── Colab token aliases ───────────────────────────────────────
+    if ((path.endsWith("/colab/token") || path.endsWith("/dashboard/colab/token")) && method === "GET") {
+      return redirectWithSession(`${ctx.projectPrefix}/token-manager`, authSession, env);
+    }
+
+    // ── Google OAuth (native Supabase-backed) ─────────────────────
+    if ((path === "/auth/google/start" || /^\/[^/]+\/auth\/google\/start$/.test(path)) && method === "GET") {
+      return handleGoogleOAuthStart(request, env, authSession, projectId, ctx);
+    }
+    if ((path === "/auth/google/callback" || /^\/[^/]+\/auth\/google\/callback$/.test(path)) && method === "GET") {
+      return handleGoogleOAuthCallback(request, env, authSession, projectId, ctx);
+    }
+
+    // ── Retired workspace redirects (/sandboxes, /orchestration) ──
+    if (path.endsWith("/sandboxes") && method === "GET") {
+      flash(authSession, "Sandbox profiles were retired. Agents now run on Google Colab.", "info");
+      return redirectWithSession(`${ctx.projectPrefix}/colab`, authSession, env);
+    }
+    if (path.endsWith("/orchestration") && method === "GET") {
+      flash(authSession, "Sandbox orchestration was retired. Run work in Colab sessions instead.", "info");
+      return redirectWithSession(`${ctx.projectPrefix}/colab`, authSession, env);
+    }
+
+    // ── Workspace pages (/github, /universal-api, /packages) ──────
+    if (path.endsWith("/github") && method === "GET") {
+      const html = await renderWorkspacePage({ env, ctx, projectId, page: "github" });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (path.endsWith("/universal-api") && method === "GET") {
+      const html = await renderWorkspacePage({ env, ctx, projectId, page: "universal-api" });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (path.endsWith("/packages") && method === "GET") {
+      const html = await renderWorkspacePage({ env, ctx, projectId, page: "packages" });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
+    // ── Docs alias ────────────────────────────────────────────────
+    if (path === "/docs" && method === "GET") {
+      return redirectWithSession(`${ctx.projectPrefix}/developer`, authSession, env);
+    }
+
+    // ── AI Control Center (/ai, /ai/*) ────────────────────────────
+    if (path === "/ai" || path.startsWith("/ai/") || /^\/[^/]+\/ai(?:\/|$)/.test(path)) {
+      if (method === "POST") {
+        return handleAiAction(request, env, authSession, projectId, ctx, path);
+      }
+      if (method === "GET") {
+        const match = matchAiSection(path) || { section: "overview" };
+        const html = await renderAiPage({ env, ctx, projectId, section: match.section, subId: match.subId || null });
+        return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+    }
+
+    // ── Legacy /ui/* async endpoints ──────────────────────────────
+    if (path === "/ui" || path.startsWith("/ui/") || /^\/[^/]+\/ui\//.test(path)) {
+      return new Response(JSON.stringify({ ok: false, message: "Manage this resource directly from its Cloudflare dashboard page." }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
     }
 
     // ── 404 ───────────────────────────────────────────────────────

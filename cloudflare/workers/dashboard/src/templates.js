@@ -102,6 +102,8 @@ export function baseLayout({
       <div class="navbar-nav ms-auto">
         ${projectSelect}
         <a class="nav-link" href="${escapeHtml(projectPrefix)}/dashboard">Dashboard</a>
+        <a class="nav-link" href="${escapeHtml(projectPrefix)}/ai">AI</a>
+        <a class="nav-link" href="${escapeHtml(projectPrefix)}/colab">Colab</a>
         <a class="nav-link" href="${escapeHtml(projectPrefix)}/keys">Keys</a>
         <a class="nav-link" href="${escapeHtml(projectPrefix)}/mcp">MCP</a>
         <a class="nav-link" href="${escapeHtml(projectPrefix)}/files">Files</a>

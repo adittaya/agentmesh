@@ -4,7 +4,7 @@
 # `_worker.js` in advanced mode. Adding a Pages config makes these bindings
 # explicit so the edge can dual-write artifact metadata to D1 (Phase 3).
 #
-# Secrets (BACKEND_ORIGIN, LEGACY_ORIGINS, S3_*) are managed separately with
+# Secrets (LEGACY_ORIGINS, S3_*) are managed separately with
 # `wrangler pages secret put` and are never stored here.
 #
 # Deploy with:

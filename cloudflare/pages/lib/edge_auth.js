@@ -122,37 +122,8 @@ function cookieHeaderFromSetCookies(response) {
   return cookies.map((value) => String(value).split(';')[0].trim()).filter(Boolean).join('; ');
 }
 
-async function verifyWithLegacyBackend(env, email, password) {
-  const backend = String(env.BACKEND_ORIGIN || '').replace(/\/+$/, '');
-  if (!backend) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  try {
-    const page = await fetch(`${backend}/login`, { redirect: 'manual', signal: controller.signal });
-    const html = await page.text();
-    const match = html.match(/name=["']csrf_token["'][^>]*value=["']([^"']+)["']/i) ||
-      html.match(/value=["']([^"']+)["'][^>]*name=["']csrf_token["']/i);
-    if (!match) return false;
-    const cookie = cookieHeaderFromSetCookies(page);
-    const body = new URLSearchParams({ csrf_token: match[1], email, password });
-    const response = await fetch(`${backend}/login`, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: controller.signal,
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded',
-        accept: 'text/html',
-        ...(cookie ? { cookie } : {}),
-      },
-      body: body.toString(),
-    });
-    const location = response.headers.get('location') || '';
-    return response.status >= 300 && response.status < 400 && /\/account(?:$|[?#])/.test(location);
-  } catch (_) {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+async function verifyWithLegacyBackend() {
+  return false;
 }
 
 export async function createOwner(env, email, password) {

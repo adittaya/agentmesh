@@ -645,7 +645,7 @@ async function systemFixDiagnostics(env, url, projectId) {
     project: projectId || 'default',
     edge_worker: 'active',
     d1_bound: !!env.DB,
-    backend_proxy_configured: !!env.BACKEND_ORIGIN,
+    backend_proxy_configured: false,
     max_upload_bytes: parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10) || 2147483648,
     file_ttl_days: parseInt(String(env.FILE_TTL_DAYS || '7'), 10) || 7,
     storage: { configured: s3Configured(env), missing_vars: s3Missing(env) },
@@ -850,21 +850,7 @@ export async function handleMcp(request, env, url, projectId = 'default') {
   }
   if (method === 'ping') return mcpResult(id, {});
   if (method === 'tools/list') {
-    // Merge backend tools (if available) with artifact tools, preferring local artifact tools.
-    let backendTools = [];
-    if (env.BACKEND_ORIGIN) {
-      try {
-        const r = await fetch(new URL(url.pathname + url.search, env.BACKEND_ORIGIN), {
-          method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list', params: params || {} }),
-        });
-        const j = await r.json();
-        backendTools = (j?.result?.tools) || [];
-      } catch (_) {}
-    }
-    const names = new Set(ARTIFACT_TOOLS.map(t => t.name));
-    const merged = [...ARTIFACT_TOOLS, ...backendTools.filter(t => !names.has(t.name))];
-    return mcpResult(id, { tools: merged });
+    return mcpResult(id, { tools: ARTIFACT_TOOLS });
   }
   if (method === 'tools/call') {
     const name = params?.name;
@@ -1066,27 +1052,10 @@ export async function handleMcp(request, env, url, projectId = 'default') {
       if (name === 'system_fix_guide' || name === 'agentmesh_system_fix_guide') {
         return await handleSystemFixGuide(id, args, env, url, projectId);
       }
-      // Fall through to backend for non-artifact tools
-      if (env.BACKEND_ORIGIN) {
-        const r = await fetch(new URL(url.pathname + url.search, env.BACKEND_ORIGIN), {
-          method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const text = await r.text();
-        return new Response(text, { status: r.status, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
-      }
       return mcpError(id, -32601, `Unknown tool: ${name}`);
     } catch (err) {
       return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: String(err?.message || err) }) }], isError: true });
     }
-  }
-  // Default: proxy to backend if configured
-  if (env.BACKEND_ORIGIN) {
-    const r = await fetch(new URL(url.pathname + url.search, env.BACKEND_ORIGIN), {
-      method: 'POST', headers: { 'content-type': 'application/json', 'accept': 'application/json' }, body: JSON.stringify(body),
-    });
-    const text = await r.text();
-    return new Response(text, { status: r.status, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
   }
   return mcpError(id, -32601, `Method not found: ${method}`);
 }
@@ -1097,7 +1066,7 @@ export async function handleMcp(request, env, url, projectId = 'default') {
  * Matches both root-level routes (/dashboard, /keys, ...) and project-prefixed
  * routes (/{project_id}/dashboard, /{project_id}/keys, ...).
  */
-function isDashboardHtmlRoute(path) {
+export function isDashboardHtmlRoute(path) {
   const exactRoutes = new Set([
     "/",
     "/dashboard",
@@ -1105,9 +1074,13 @@ function isDashboardHtmlRoute(path) {
     "/signup",
     "/logout",
     "/account",
+    "/account/password",
     "/keys",
+    "/dashboard/keys",
     "/mcp",
+    "/dashboard/mcp",
     "/files",
+    "/dashboard/files/upload",
     "/agent-guide",
     "/agent.md",
     "/token-manager",
@@ -1115,27 +1088,51 @@ function isDashboardHtmlRoute(path) {
     "/security",
     "/integrations",
     "/connections",
+    "/dashboard/oauth/config",
+    "/dashboard/connections/github",
+    "/dashboard/google/token/refresh-token/start",
+    "/dashboard/google/token/access",
     "/projects",
+    "/projects/select",
     "/colab",
+    "/colab/token",
+    "/dashboard/colab/token",
+    "/sandboxes",
+    "/orchestration",
+    "/github",
+    "/universal-api",
+    "/packages",
+    "/docs",
     "/auth/verify",
     "/api/v1/auth/verify",
   ]);
   if (exactRoutes.has(path)) return true;
 
-  // Project-prefixed routes: /{project_id}/dashboard, /{project_id}/keys, etc.
+  // All AI Control Center pages & form actions (/ai, /ai/*)
+  if (path === "/ai" || path.startsWith("/ai/")) return true;
+  // Dashboard mutation routes (/dashboard/*)
+  if (path.startsWith("/dashboard/")) return true;
+  // Project action routes (/projects/:id/select|rename|delete)
+  if (path.startsWith("/projects/")) return true;
+  // UI async action endpoints (/ui/*)
+  if (path.startsWith("/ui/")) return true;
+  // Public AI instance MCP info/stub (/AI/:slug/MCP)
+  if (path.startsWith("/AI/")) return true;
+  // Google OAuth routes (served by Dashboard Worker natively via Supabase)
+  if (path === "/auth/google/start" || path === "/auth/google/callback" || /^\/[^/]+\/auth\/google\/(?:start|callback)$/.test(path)) return true;
+
+  // Project-prefixed routes: /{project_id}/dashboard, /{project_id}/keys, /{project_id}/ai/*, etc.
   const segments = path.split("/").filter(Boolean);
   if (segments.length >= 2) {
     const [first, second] = segments;
-    // Skip known API prefixes
-    if (first === "api" || first === "v1" || first === "v1beta" || first === "p" || first === "models") return false;
-    if (second === "dashboard" || second === "keys" || second === "mcp" || second === "files" || second === "account" || second === "agent-guide" || second === "connections" || second === "projects" || second === "integrations" || second === "token-manager" || second === "developer" || second === "security" || second === "colab") return true;
-    // /{project_id}/dashboard/sandbox/*, /{project_id}/dashboard/files/*, /{project_id}/dashboard/keys/*
-    if (second === "dashboard" && segments.length >= 3) {
-      const third = segments[2];
-      if (third === "sandbox" || third === "files" || third === "keys") return true;
-    }
-    // /agent.md (root-level, not project-prefixed)
-    if (segments.length === 1 && segments[0] === "agent.md") return true;
+    if (first === "api" || first === "v1" || first === "v1beta" || first === "p" || first === "models" || first === "static" || first === "console") return false;
+    const projectRoutes = new Set([
+      "dashboard", "keys", "mcp", "files", "account", "agent-guide", "agent.md",
+      "connections", "projects", "integrations", "token-manager", "developer",
+      "security", "colab", "ai", "sandboxes", "orchestration", "github",
+      "universal-api", "packages", "login", "signup", "logout", "ui",
+    ]);
+    if (projectRoutes.has(second)) return true;
   }
   return false;
 }
@@ -1144,6 +1141,22 @@ export default {
   async fetch(request, env) {
     const requestUrl = new URL(request.url);
     const path = requestUrl.pathname;
+
+    // ── Serve static assets (/static/*, /robots.txt, /favicon.*) BEFORE Workers ─
+    if (env.ASSETS && (request.method === 'GET' || request.method === 'HEAD') &&
+        (path.startsWith('/static/') || path === '/robots.txt' || path === '/favicon.ico' || path === '/favicon.svg')) {
+      try {
+        const asset = await env.ASSETS.fetch(request);
+        if (asset.status !== 404) return asset;
+      } catch { /* fall through */ }
+      if (path === '/favicon.ico') {
+        try {
+          const svgUrl = new URL('/static/favicon.svg', requestUrl.origin);
+          const svg = await env.ASSETS.fetch(new Request(svgUrl.toString(), { method: request.method }));
+          if (svg.status !== 404) return svg;
+        } catch { /* fall through */ }
+      }
+    }
 
     // ── Worker-native auth / control console (Phase 4) ──────────────────────
     try {
@@ -1156,8 +1169,8 @@ export default {
         const response = await handleConsoleApi(request, env, requestUrl);
         if (response) return response;
       }
-      // The console opts in with edge=1. The legacy dashboard's Google flow
-      // uses the same paths without the marker and must reach the backend.
+      // The console opts in with edge=1. Route /auth/google/* to Dashboard Worker
+      // when not handled by edge_console so Google OAuth never falls back to Render.
       if (request.method === 'GET' && path === '/auth/google/start' && requestUrl.searchParams.get('edge') === '1') {
         return await handleGoogleStart(request, env, requestUrl);
       }
@@ -1175,21 +1188,25 @@ export default {
       return json({ error: { code: 'edge_console_error', message: String(err?.message || err) } }, 500);
     }
 
-    // MCP endpoint handled at edge (artifact tools) with backend fallback.
+    // ── Route MCP endpoints to edge handler (artifact tools + D1/Supabase) ─
     // Project-prefixed URLs (/<project>/Collab/MCP, /<project>/MCP) keep the
     // project context so artifacts are indexed under the right project.
-    const mcpProject = mcpProjectForPath(path);
+    const isTopLevelMcpPost = (
+      path === '/MCP' || path === '/UniversalMCP' || path === '/Collab/MCP' ||
+      path === '/Sandbox/MCP' || path === '/Package/MCP' || path === '/GitHub/MCP' ||
+      path === '/Drive/MCP' || path === '/UniversalAPI/MCP'
+    );
+    const mcpIntegrationProjectMatch = path.match(/^\/([^/]+)\/(?:Sandbox|Package|GitHub|Drive|UniversalAPI|Universal)\/MCP$/);
+    const mcpProject = mcpProjectForPath(path) ||
+      (isTopLevelMcpPost ? 'default' : '') ||
+      (mcpIntegrationProjectMatch ? decodeURIComponent(mcpIntegrationProjectMatch[1]) : '');
     if (mcpProject && request.method === 'POST') {
       try { return await handleMcp(request, env, requestUrl, mcpProject); } catch (err) {
         return json({ jsonrpc: '2.0', error: { code: -32000, message: String(err?.message || err) }, id: null });
       }
     }
-    if ((path === '/Collab/MCP' || path === '/mcp') && request.method === 'GET') {
+    if ((isTopLevelMcpPost || path === '/mcp' || mcpIntegrationProjectMatch) && request.method === 'GET') {
       const accept = request.headers.get('accept') || '';
-      // Lowercase /mcp is also the dashboard page route in the backend.
-      // Browser navigations must fall through to the website (login/dashboard)
-      // instead of receiving this API status JSON. MCP clients send POST
-      // JSON-RPC (handled above) or non-HTML GETs and keep the JSON response.
       if (!(path === '/mcp' && accept.includes('text/html'))) {
         return json({ status: 'ok', name: 'AgentMesh Public MCP', version: '1.1.0', transport: 'streamable-http-stateless', endpoint: path });
       }
@@ -1496,53 +1513,29 @@ export default {
           init.duplex = 'half';
         }
         const upstream = await fetch(target, init);
+        const respHeaders = new Headers(upstream.headers);
+        const loc = respHeaders.get('location');
+        if (loc) {
+          try {
+            const locUrl = new URL(loc, target);
+            if (locUrl.origin === target.origin) {
+              respHeaders.set('location', `${requestUrl.origin}${locUrl.pathname}${locUrl.search}${locUrl.hash}`);
+            }
+          } catch {}
+        }
         return new Response(upstream.body, {
           status: upstream.status,
           statusText: upstream.statusText,
-          headers: upstream.headers,
+          headers: respHeaders,
         });
       } catch (err) {
         return json({ error: { code: 'dashboard_worker_error', message: String(err?.message || err) } }, 502);
       }
     }
 
-    // ── Serve static assets (dashboard HTML pages) ────────────────────────
-    // Serve static HTML/JS/CSS assets from the Pages build output for
-    // dashboard pages before falling back to the Render backend.
-    if (env.ASSETS && request.method === 'GET') {
-      try {
-        const asset = await env.ASSETS.fetch(request);
-        if (asset.status !== 404) return asset;
-      } catch {
-        /* fall through to backend */
-      }
-    }
-
-    if (!env.BACKEND_ORIGIN) {
-      // If backend not configured, still serve health for worker-handled routes.
-      if (path === '/healthz') return json({ status: 'ok', worker: true, backend: false });
-      return new Response('Backend origin is not configured.', { status: 500 });
-    }
-
-    const backend = new URL(env.BACKEND_ORIGIN);
-    const target = new URL(requestUrl.pathname + requestUrl.search, backend);
-    const aliases = aliasesFor(env, backend);
-
-    const headers = new Headers(request.headers);
-    headers.delete('host');
-    headers.set('x-forwarded-host', requestUrl.host);
-    headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-    const clientIp = request.headers.get('cf-connecting-ip');
-    if (clientIp) headers.set('x-forwarded-for', clientIp);
-    headers.set('accept-encoding', 'identity');
-
-    const init = { method: request.method, headers, redirect: 'manual' };
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      init.body = request.body;
-      init.duplex = 'half';
-    }
-
-    const upstream = await fetch(target, init);
-    return proxyResponse(upstream, requestUrl, aliases);
+    // Serve dashboard static assets from Pages build output (/static/*, /robots.txt, /favicon.*)
+    // (Already handled at the top of fetch() before Worker routing.)
+    if (path === '/healthz') return json({ status: 'ok', worker: true, backend: false });
+    return json({ error: { code: 'not_found', message: `No Cloudflare route matched ${request.method} ${path}.` } }, 404);
   },
 };

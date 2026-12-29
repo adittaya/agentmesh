@@ -1,6 +1,7 @@
 /** Keys page (port of app/routers/dashboard.py GET /keys). */
 
 import { baseLayout, escapeHtml } from "../templates.js";
+import { sbSelect } from "../supabase.js";
 
 export async function renderKeys({
   supabaseUrl,
@@ -14,9 +15,9 @@ export async function renderKeys({
   environment = "production",
   staticVersion = "0000000000",
 }) {
-  let keys = [];
+  let rows = [];
   try {
-    const rows = await supabaseSelect(
+    rows = await sbSelect(
       supabaseUrl,
       serviceRoleKey,
       "api_keys",
@@ -24,7 +25,7 @@ export async function renderKeys({
     );
   } catch (_) {}
   const now = new Date().toISOString();
-  keys = (Array.isArray(rows) ? rows : []).map((k) => ({
+  const keys = (Array.isArray(rows) ? rows : []).map((k) => ({
     ...k,
     status: k.revoked_at || (k.expires_at && k.expires_at <= now) ? "revoked" : "active",
   }));

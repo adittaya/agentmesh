@@ -1,8 +1,8 @@
 /** Files page (port of app/routers/dashboard.py GET /files, upload, delete). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
-import { validateCsrf, flash, setSessionCookie, getCsrfToken, popFlashes, encryptSession, clearSessionCookie } from "../auth.js";
-import { sbInsert, sbDelete, sbSelect } from "../supabase.js";
+import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
+import { sbInsert, sbDeleteWhere, sbSelect } from "../supabase.js";
 
 function filesizeformat(bytes) {
   if (!bytes && bytes !== 0) return "0 B";
@@ -18,8 +18,7 @@ function filesizeformat(bytes) {
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
   if (session) {
-    const token = await encryptSession(env.SECRET_KEY || "default-secret", session);
-    setSessionCookie(headers, token, 12 * 60 * 60);
+    await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, 12 * 60 * 60);
   } else {
     clearSessionCookie(headers);
   }
@@ -175,6 +174,7 @@ export async function handleFileUpload(request, env, authSession, projectId, ctx
     }
   }
 
+  const id = crypto.randomUUID();
   const originalName = String(file.name || "upload.bin").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 180);
   const token = crypto.randomUUID().replace(/-/g, "");
   const storedName = `${Date.now()}_${token}_${originalName}`;
@@ -189,10 +189,11 @@ export async function handleFileUpload(request, env, authSession, projectId, ctx
   }
 
   const hashBuffer = await crypto.subtle.digest("SHA-256", arrayBuffer);
-  const sha256 = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "")).join("");
+  const sha256 = Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
 
   try {
     await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agent_files", {
+      id,
       project_id: projectId,
       token,
       original_name: originalName,
@@ -201,6 +202,7 @@ export async function handleFileUpload(request, env, authSession, projectId, ctx
       size_bytes: sizeBytes,
       sha256,
       expires_at: expiresAt,
+      download_count: 0,
       created_at: new Date().toISOString(),
     });
   } catch (err) {
@@ -232,7 +234,10 @@ export async function handleFileDelete(request, env, authSession, projectId, ctx
     return new Response("Invalid CSRF token", { status: 403 });
   }
   try {
-    await sbDelete(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agent_files", token);
+    await sbDeleteWhere(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agent_files", {
+      token: `eq.${token}`,
+      project_id: `eq.${projectId}`,
+    });
     flash(authSession, "File removed.", "success");
   } catch (_) {
     flash(authSession, "Failed to delete file.", "error");
