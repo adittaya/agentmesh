@@ -85,6 +85,8 @@ async function presignV4(env, method, key, expiresIn = 3600, extraQuery = {}) {
 const REWRITABLE_TYPE =
   /^(?:text\/(?:html|plain|markdown|css)|application\/(?:json|javascript|xhtml\+xml|xml))/i;
 
+const MAX_REWRITE_BYTES = 2 * 1024 * 1024; // Never buffer >2 MiB responses in _worker.js
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -149,11 +151,14 @@ async function proxyResponse(response, requestUrl, aliases) {
   if (location) headers.set('location', rewriteLocation(location, aliases, frontendOrigin));
 
   const contentType = headers.get('content-type') || '';
+  const contentLength = parseInt(headers.get('content-length') || '0', 10) || 0;
   const canRewrite =
     response.body !== null &&
     response.status !== 204 &&
     response.status !== 304 &&
-    REWRITABLE_TYPE.test(contentType);
+    REWRITABLE_TYPE.test(contentType) &&
+    contentLength <= MAX_REWRITE_BYTES &&
+    aliases.some((alias) => alias && alias !== frontendOrigin);
 
   if (!canRewrite) {
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -368,6 +373,7 @@ async function handlePresign(request, env, url) {
   const filename = safeName(get('filename', 'upload.bin'));
   const contentType = safeContentType(get('content_type', 'application/octet-stream'));
   const sizeBytes = parseInt(String(get('size_bytes', '0') || '0'), 10) || 0;
+  const projectId = String(get('project_id', 'default') || 'default').slice(0, 120);
   const expiresAt = parseExpiresIn(get('expires_in', '7d'), 7);
   const maxBytes = parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10);
   if (sizeBytes > maxBytes) return json({ error: { code: 'file_too_large', message: `size_bytes exceeds ${maxBytes}` } }, 413);
@@ -377,18 +383,136 @@ async function handlePresign(request, env, url) {
   const uploadUrl = await presign(env, 'PUT', storedName, 3600, { 'content-type': contentType });
   const downloadUrl = `${publicOrigin(url)}/api/v1/agent/download/${t}`;
 
-  const record = { token: t, project_id: 'default', original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString() };
+  const record = { token: t, project_id: projectId, original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString() };
   await putMeta(env, record);
 
   return json({
     token: t,
     artifact_id: t,
+    stored_name: storedName,
+    project_id: projectId,
     upload: { provider: 's3', method: 'PUT', url: uploadUrl, headers: {}, expires_in_seconds: 3600 },
     download_url: downloadUrl,
     expires_at: expiresAt,
     max_bytes: maxBytes,
-    note: 'Upload bytes directly to upload.url via HTTP PUT from Colab (no Gemini curl, no backend proxy). Do not add extra headers unless required. Then call complete endpoint.',
+    note: 'Upload bytes directly to upload.url via HTTP PUT (zero Worker body buffering). Do not add extra headers unless required. Then call complete endpoint.',
   }, 201);
+}
+
+async function handleMultipartInit(request, env, url) {
+  if (!s3Configured(env)) {
+    return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
+  }
+  const body = await request.json().catch(() => ({}));
+  const filename = safeName(body.filename || 'upload.bin');
+  const contentType = safeContentType(body.content_type || 'application/octet-stream');
+  const sizeBytes = parseInt(String(body.size_bytes || '0'), 10) || 0;
+  const projectId = String(body.project_id || 'default').slice(0, 120);
+  const maxBytes = parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10);
+  if (sizeBytes > maxBytes) {
+    return json({ error: { code: 'file_too_large', message: `size_bytes exceeds ${maxBytes}` } }, 413);
+  }
+  const minPart = 5 * 1024 * 1024;
+  let partSize = parseInt(String(body.part_size_bytes || String(16 * 1024 * 1024)), 10) || 16 * 1024 * 1024;
+  if (partSize < minPart) partSize = minPart;
+  let partCount;
+  if (sizeBytes > 0) {
+    partCount = Math.ceil(sizeBytes / partSize);
+    if (partCount > 1000) {
+      partSize = Math.ceil(Math.ceil(sizeBytes / 1000) / (1024 * 1024)) * 1024 * 1024;
+      partCount = Math.ceil(sizeBytes / partSize);
+    }
+  } else {
+    partCount = Math.max(1, Math.min(parseInt(String(body.part_count || '1'), 10) || 1, 1000));
+  }
+  const t = token();
+  const storedName = `${Date.now()}_${t}_${filename}`;
+  const client = s3Client(env);
+  const createRes = await client.fetch(`${objectUrl(env, storedName)}?uploads`, {
+    method: 'POST', headers: { 'content-type': contentType },
+  });
+  const createText = await createRes.text();
+  const upMatch = createText.match(/<UploadId>([^<]+)<\/UploadId>/);
+  if (!createRes.ok || !upMatch) {
+    return json({ error: { code: 'multipart_init_failed', message: `Multipart init failed (${createRes.status})` } }, 502);
+  }
+  const uploadId = upMatch[1];
+  const expiresAt = parseExpiresIn(body.expires_in || '7d', 7);
+  const record = {
+    token: t,
+    project_id: projectId,
+    original_name: filename,
+    stored_name: storedName,
+    content_type: contentType,
+    size_bytes: sizeBytes,
+    sha256: '',
+    expires_at: expiresAt,
+    created_at: new Date().toISOString(),
+    upload_id: uploadId,
+  };
+  await putMeta(env, record);
+  const parts = [];
+  for (let n = 1; n <= partCount; n += 1) {
+    parts.push({ part_number: n, url: await presign(env, 'PUT', storedName, 3600, {}, { partNumber: String(n), uploadId }) });
+  }
+  return json({
+    token: t,
+    artifact_id: t,
+    upload_id: uploadId,
+    key: storedName,
+    stored_name: storedName,
+    filename,
+    part_size_bytes: partSize,
+    parts,
+    download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`,
+    expires_at: expiresAt,
+  }, 201);
+}
+
+async function handleMultipartComplete(request, env, url) {
+  if (!s3Configured(env)) {
+    return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
+  }
+  const body = await request.json().catch(() => ({}));
+  const t = String(body.token || '');
+  if (!t) return json({ error: { code: 'missing_token', message: 'token is required' } }, 400);
+  const row = await getMeta(env, t);
+  if (!row) return json({ error: { code: 'not_found', message: 'Upload not found.' } }, 404);
+  const uploadId = String(body.upload_id || row.upload_id || '');
+  if (!uploadId) return json({ error: { code: 'missing_upload_id', message: 'upload_id is required' } }, 400);
+  const rawParts = Array.isArray(body.parts) ? body.parts : [];
+  const parts = rawParts
+    .map((p) => ({ part_number: parseInt(String(p?.part_number ?? p?.PartNumber ?? '0'), 10) || 0, etag: String(p?.etag ?? p?.ETag ?? '') }))
+    .filter((p) => p.part_number >= 1 && p.etag)
+    .sort((a, b) => a.part_number - b.part_number);
+  if (!parts.length) return json({ error: { code: 'missing_parts', message: 'parts with part_number and etag are required' } }, 400);
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.part_number}</PartNumber><ETag>${esc(p.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`;
+  const client = s3Client(env);
+  const res = await client.fetch(`${objectUrl(env, row.stored_name)}?uploadId=${encodeURIComponent(uploadId)}`, {
+    method: 'POST', headers: { 'content-type': 'application/xml' }, body: xml,
+  });
+  const text = await res.text();
+  if (!res.ok || /<Error>/.test(text)) {
+    return json({ error: { code: 'multipart_complete_failed', message: `Multipart complete failed (${res.status})` } }, 502);
+  }
+  const patch = {};
+  const sizeBytes = parseInt(String(body.size_bytes || '0'), 10);
+  const sha256 = String(body.sha256 || '').slice(0, 64);
+  if (sizeBytes > 0) patch.size_bytes = sizeBytes;
+  if (sha256) patch.sha256 = sha256;
+  const updated = Object.keys(patch).length ? (await patchMeta(env, t, patch)) : row;
+  return json({
+    ok: true,
+    token: t,
+    artifact_id: t,
+    filename: updated.original_name,
+    stored_name: updated.stored_name,
+    size_bytes: updated.size_bytes || 0,
+    sha256: updated.sha256 || '',
+    download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`,
+    expires_at: updated.expires_at || '',
+  });
 }
 
 async function handleComplete(request, env, url) {
@@ -409,6 +533,7 @@ async function handleComplete(request, env, url) {
     ok: true,
     token: updated.token,
     artifact_id: updated.token,
+    stored_name: updated.stored_name,
     download_url: `${publicOrigin(url)}/api/v1/agent/download/${updated.token}`,
     filename: updated.original_name,
     size_bytes: updated.size_bytes || 0,
@@ -1081,6 +1206,7 @@ export function isDashboardHtmlRoute(path) {
     "/dashboard/mcp",
     "/files",
     "/dashboard/files/upload",
+    "/dashboard/files/complete",
     "/agent-guide",
     "/agent.md",
     "/token-manager",
@@ -1212,13 +1338,19 @@ export default {
       }
     }
 
-    // Direct-to-storage artifact endpoints (no Render byte proxy / no Render limits)
+    // Direct-to-storage artifact endpoints (no Render byte proxy / no Worker limits)
     try {
       if (request.method === 'POST' && path === '/api/v1/agent/uploads/init') {
         return await handlePresign(request, env, requestUrl);
       }
       if (request.method === 'POST' && path === '/api/v1/agent/uploads/complete') {
         return await handleComplete(request, env, requestUrl);
+      }
+      if (request.method === 'POST' && path === '/api/v1/agent/uploads/multipart/init') {
+        return await handleMultipartInit(request, env, requestUrl);
+      }
+      if (request.method === 'POST' && path === '/api/v1/agent/uploads/multipart/complete') {
+        return await handleMultipartComplete(request, env, requestUrl);
       }
       const dlMatch = path.match(/^\/api\/v1\/agent\/files\/([^/]+)\/download-url$/);
       if (request.method === 'GET' && dlMatch) {
@@ -1228,7 +1360,9 @@ export default {
       if (request.method === 'GET' && fileDl) {
         const r = await handleDirectDownload(env, decodeURIComponent(fileDl[1]));
         if (r) return r;
-        // fallthrough to backend if not found in D1
+        // Return clean 404 when not found in edge storage instead of falling
+        // through to the misconfigured agentmesh-files worker.
+        return json({ error: { code: 'not_found', message: 'File not found or expired.' } }, 404);
       }
     } catch (err) {
       return json({ error: { code: 'worker_artifact_error', message: String(err?.message || err) } }, 500);

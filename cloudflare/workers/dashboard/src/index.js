@@ -45,7 +45,7 @@ import { renderDashboard } from "./views/dashboard.js";
 import { renderKeys } from "./views/keys.js";
 import { renderAccount } from "./views/account.js";
 import { renderMcp } from "./views/mcp.js";
-import { renderFiles, handleFileUpload, handleFileDelete } from "./views/files.js";
+import { renderFiles, handleFileUpload, handleFileComplete, handleFileDelete } from "./views/files.js";
 import { renderAgentGuide, renderAgentMd } from "./views/agent_guide.js";
 import { renderConnections, handleConnectionAction } from "./views/connections.js";
 import { renderProjects, handleProjectAction } from "./views/projects.js";
@@ -606,7 +606,12 @@ async function handleDashboard(request, env, _executionCtx) {
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
-    // ── File upload ───────────────────────────────────────────────
+    // ── File upload (direct-to-storage metadata finalize) ─────────
+    if (path.endsWith("/dashboard/files/complete") && method === "POST") {
+      return handleFileComplete(request, env, authSession, projectId, ctx);
+    }
+
+    // ── File upload (legacy form POST fallback) ───────────────────
     if (path.endsWith("/dashboard/files/upload") && method === "POST") {
       return handleFileUpload(request, env, authSession, projectId, ctx);
     }
