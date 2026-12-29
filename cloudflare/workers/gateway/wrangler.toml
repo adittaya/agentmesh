@@ -2,7 +2,7 @@ name = "agentmesh-gateway"
 main = "src/index.js"
 compatibility_date = "2026-12-26"
 compatibility_flags = ["nodejs_compat"]
-account_id = "d002ed3dcf3b9c90a0f966639b939d65"
+account_id = "40adf5f43a83d5cb41d9afb9be672fb4"
 
 [vars]
 # Public frontend origin (Cloudflare Pages)
@@ -22,6 +22,10 @@ ENVIRONMENT = "production"
 #                              (provider credentials are encrypted with it)
 #   CONTROL_API_TOKEN        – static control-plane token
 #   SUPABASE_SERVICE_ROLE_KEY – Supabase REST access
+
+[[kv_namespaces]]
+binding = "SIGVAULT"
+id = "67b1fcb043e94709a58b915f08219bca"
 
 [observability]
 enabled = true

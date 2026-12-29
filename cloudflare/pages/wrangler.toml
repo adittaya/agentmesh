@@ -16,7 +16,7 @@ compatibility_date = "2026-11-20"
 
 [vars]
 # URL of the deployed Gateway Worker
-GATEWAY_WORKER_URL = "https://agentmesh-gateway.adityahalder829.workers.dev"
+GATEWAY_WORKER_URL = "https://agentmesh-gateway.adityazyrogami.workers.dev"
 # URL of the deployed Integrations Worker (GitHub, Google Drive, Universal API)
 INTEGRATIONS_WORKER_URL = "https://agentmesh-integrations.adityazyrogami.workers.dev"
 # URL of the deployed Files Worker (upload/download)
@@ -28,5 +28,5 @@ SANDBOX_WORKER_URL = "https://agentmesh-sandbox.adityazyrogami.workers.dev"
 # URL of the deployed Colab execution Worker (/colab/* routes)
 COLAB_WORKER_URL = "https://agentmesh-colab.adityazyrogami.workers.dev"
 # URL of the deployed Dashboard Worker (dashboard HTML pages + session auth)
-DASHBOARD_WORKER_URL = "https://agentmesh-dashboard.adityahalder829.workers.dev"
+DASHBOARD_WORKER_URL = "https://agentmesh-dashboard.adityazyrogami.workers.dev"
 
