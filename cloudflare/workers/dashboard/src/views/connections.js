@@ -21,16 +21,17 @@ export async function renderConnections({
   csrfToken = "",
   baseUrl = "",
   projectPrefix = "",
+  currentProject = null,
+  projectChoices = [],
   flashes = [],
   environment = "production",
   staticVersion = "0000000000",
 }) {
   let googleConnections = [];
   let githubConnections = [];
-  let integrations = [];
   let oauthConfig = { client_id: "", client_secret: "", redirect_uri: "", scopes: "", secret_configured: false, configured: false };
   let googleStatus = { tone: "warn", label: "Not configured", account: "", detail: "Save Google OAuth settings to connect." };
-  let githubStatus = { tone: "warn", label: "Not configured", account: "", detail: "" };
+  let githubStatus = { tone: "warn", label: "Not connected", account: "", detail: "Add a GitHub personal access token to enable repository tools." };
 
   try {
     const rows = await sbSelect(supabaseUrl, serviceRoleKey, "provider_connections", {
@@ -40,8 +41,8 @@ export async function renderConnections({
     });
     const now = new Date().toISOString();
     for (const c of Array.isArray(rows) ? rows : []) {
-      const entry = { ...c, is_active: c.is_enabled && (!c.expires_at || c.expires_at > now), is_enabled: !!c.is_enabled };
-      if (c.provider === "google") googleConnections.push(entry);
+      const entry = { ...c, is_active: Boolean(c.is_active && c.is_enabled && (!c.expires_at || c.expires_at > now)), is_enabled: !!c.is_enabled };
+      if (c.provider === "google" || c.provider === "colab") googleConnections.push(entry);
       else if (c.provider === "github") githubConnections.push(entry);
     }
   } catch (_) {}
@@ -63,6 +64,14 @@ export async function renderConnections({
     label: oauthConfig.configured ? (googleConnections.length > 0 ? "Configured" : "Not connected") : "Not configured",
     account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
     detail: oauthConfig.configured ? "Google OAuth client is configured." : "Save Google client ID and secret to enable connections.",
+  };
+
+  const activeGh = githubConnections.find((c) => c.is_active && c.is_enabled) || githubConnections.find((c) => c.is_enabled) || null;
+  githubStatus = {
+    tone: activeGh ? "ok" : "warn",
+    label: activeGh ? "Connected" : "Not connected",
+    account: activeGh?.account || "",
+    detail: activeGh ? "GitHub token is active and encrypted." : "Add a GitHub personal access token to enable repository tools.",
   };
 
   const body = `
@@ -89,12 +98,12 @@ export async function renderConnections({
           </div>
           <div class="field-group">
             <p class="field-group-title">OAuth client</p>
-            <div class="field"><label for="client_id">Client ID</label><div class="input-with-action"><textarea id="client_id" name="client_id" class="input mono" rows="2">${escapeHtml(oauthConfig.client_id || "")}</textarea><button type="button" class="btn btn-sm">Copy</button></div></div>
+        <div class="field"><label for="client_id">Client ID</label><div class="input-with-action"><textarea id="client_id" name="client_id" class="input mono" rows="2">${escapeHtml(oauthConfig.client_id || "")}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.client_id || "")}">Copy</button></div></div>
             <div class="field"><label for="client_secret">Client secret</label><div class="input-with-action"><input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="${oauthConfig.secret_configured ? "***configured***" : "Paste client secret"}"></div><p class="hint"><span class="status-label ${oauthConfig.secret_configured ? "status-ok" : ""}">${oauthConfig.secret_configured ? "Saved" : "Not set"}</span> Leave empty to keep the saved value.</p></div>
           </div>
           <div class="field-group">
             <p class="field-group-title">Redirect and permissions</p>
-            <div class="field"><label for="redirect_uri">Redirect address</label><div class="input-with-action"><textarea id="redirect_uri" name="redirect_uri" class="input mono" rows="2">${escapeHtml(oauthConfig.redirect_uri || "")}</textarea><button type="button" class="btn btn-sm">Copy</button></div></div>
+            <div class="field"><label for="redirect_uri">Redirect address</label><div class="input-with-action"><textarea id="redirect_uri" name="redirect_uri" class="input mono" rows="2">${escapeHtml(oauthConfig.redirect_uri || "")}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.redirect_uri || "")}">Copy</button></div></div>
             <div class="field"><label for="scopes">Permissions</label><div class="input-with-action"><textarea id="scopes" name="scopes" class="input mono" rows="3">${escapeHtml(oauthConfig.scopes || "")}</textarea></div><p class="hint">Separate scopes with spaces.</p></div>
           </div>
           <button type="submit" class="btn btn-primary">Save Google settings</button>
@@ -158,6 +167,8 @@ export async function renderConnections({
     csrfToken,
     baseUrl,
     projectPrefix,
+    currentProject,
+    projectChoices,
     body,
     environment,
     staticVersion,

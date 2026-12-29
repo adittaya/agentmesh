@@ -1,6 +1,6 @@
-/** Keys page (port of app/routers/dashboard.py GET /keys). */
+/** Access keys page (port of app/routers/dashboard.py GET /keys). */
 
-import { baseLayout, escapeHtml } from "../templates.js";
+import { baseLayout, escapeHtml, timeago } from "../templates.js";
 import { sbSelect } from "../supabase.js";
 
 export async function renderKeys({
@@ -10,11 +10,14 @@ export async function renderKeys({
   csrfToken = "",
   baseUrl = "",
   projectPrefix = "",
+  currentProject = null,
+  projectChoices = [],
   flashes = [],
   newKey = null,
   environment = "production",
   staticVersion = "0000000000",
 }) {
+  const pfx = projectPrefix || "";
   let rows = [];
   try {
     rows = await sbSelect(
@@ -29,114 +32,148 @@ export async function renderKeys({
     ...k,
     status: k.revoked_at || (k.expires_at && k.expires_at <= now) ? "revoked" : "active",
   }));
+  const activeCount = keys.filter((k) => k.status === "active").length;
 
-  const expiryOptions = ["1h", "24h", "7d", "30d", "90d", "never"];
-  const scopeOptions = ["*", "sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "admin"];
+  const expiryOptions = [
+    ["1h", "1 hour"],
+    ["24h", "24 hours"],
+    ["7d", "7 days"],
+    ["30d", "30 days"],
+    ["90d", "90 days"],
+    ["never", "Never expires"],
+  ];
+  const scopeOptions = ["*", "sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "ai_gateway", "admin"];
 
-  const keysHtml = keys
-    .map(
-      (k) => `
-      <tr>
-        <td>${escapeHtml(k.name)}</td>
-        <td><span class="badge bg-${k.status === "active" ? "success" : "danger"}">${escapeHtml(k.status)}</span></td>
-        <td>${escapeHtml(k.scopes || "*")}</td>
-        <td>${escapeHtml(k.expires_at || "never")}</td>
-        <td>${timeago(k.created_at)}</td>
-        <td>
-          <form method="POST" action="${projectPrefix}/dashboard/keys/${escapeHtml(k.id)}/revoke" class="d-inline" onsubmit="return confirm('Revoke this key?')">
+  const keysHtml = keys.map((k) => `
+    <tr>
+      <td data-label="Name"><strong>${escapeHtml(k.name)}</strong><br><code>${escapeHtml(k.prefix || "sc_…")}</code></td>
+      <td data-label="Status"><span class="status-label ${k.status === "active" ? "status-ok" : "status-bad"}">${escapeHtml(k.status)}</span></td>
+      <td data-label="Scopes"><code>${escapeHtml(k.scopes || "*")}</code></td>
+      <td data-label="Expires">${k.expires_at ? escapeHtml(k.expires_at.slice(0, 19).replace("T", " ")) : "never"}</td>
+      <td data-label="Created">${escapeHtml(timeago(k.created_at))}</td>
+      <td data-label="Actions">
+        ${k.status === "active" ? `
+          <form method="post" action="${escapeHtml(pfx)}/dashboard/keys/${encodeURIComponent(k.id)}/revoke" onsubmit="return confirm('Revoke this key?')">
             <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
             <button type="submit" class="btn btn-sm btn-danger">Revoke</button>
           </form>
-        </td>
-      </tr>
-    `
-    )
-    .join("");
+        ` : `<span class="hint">—</span>`}
+      </td>
+    </tr>
+  `).join("");
 
-  let newKeyHtml = "";
-  if (newKey) {
-    newKeyHtml = `
-      <div class="alert alert-success" role="alert">
-        <strong>New key created:</strong> <code class="text-break">${escapeHtml(newKey.raw)}</code><br>
-        <small>MCP URL: <code>${escapeHtml(newKey.mcpUrl || "")}</code></small>
+  const newKeyHtml = newKey ? `
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>New key created</h2>
+          <p>Copy this secret now — it will not be displayed again.</p>
+        </div>
+        <span class="status-label status-ok">Active</span>
       </div>
-    `;
-  }
+      <div class="card-body stack">
+        <div class="field">
+          <span class="field-label">Access key</span>
+          <div class="copy-field">
+            <code>${escapeHtml(newKey.raw)}</code>
+            <button type="button" class="btn btn-sm" data-copy="${escapeHtml(newKey.raw)}">Copy</button>
+          </div>
+        </div>
+        ${newKey.mcpUrl ? `
+        <div class="field">
+          <span class="field-label">MCP capability URL</span>
+          <div class="copy-field">
+            <code>${escapeHtml(newKey.mcpUrl)}</code>
+            <button type="button" class="btn btn-sm" data-copy="${escapeHtml(newKey.mcpUrl)}">Copy</button>
+          </div>
+        </div>
+        ` : ""}
+      </div>
+    </section>
+  ` : "";
 
   const body = `
+    <header class="page-head">
+      <div>
+        <p class="eyebrow">Agent &amp; API</p>
+        <h1>Access keys</h1>
+        <p class="page-subtitle">Least-privilege bearer credentials and MCP capability links for <code>${escapeHtml(projectId)}</code>.</p>
+        <p class="status-summary">
+          <span class="status-label status-ok">${activeCount} active</span>
+          <span class="status-label">${keys.length} total</span>
+        </p>
+      </div>
+      <div class="action-row">
+        <a class="btn btn-sm" href="${escapeHtml(pfx)}/mcp">MCP setup</a>
+        <a class="btn btn-sm btn-ghost" href="${escapeHtml(pfx)}/security">Security</a>
+      </div>
+    </header>
+
     ${newKeyHtml}
-    <h2>Access Keys</h2>
-    <form method="POST" action="${projectPrefix}/dashboard/keys">
-      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
-      <div class="row mb-3">
-        <div class="col-md-4">
-          <input type="text" name="name" class="form-control" placeholder="Key name" required>
-        </div>
-        <div class="col-md-3">
-          <select name="expires_in" class="form-select">
-            ${expiryOptions.map((e) => `<option value="${escapeHtml(e)}">${escapeHtml(e)}</option>`).join("")}
-          </select>
-        </div>
-        <div class="col-md-4">
-          <select name="scopes" class="form-select" multiple>
-            ${scopeOptions.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("")}
-          </select>
-        </div>
-        <div class="col-md-1">
-          <button type="submit" class="btn btn-primary w-100">Create</button>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Create access key</h2>
+          <p>Keys are SHA-256 hashed in Supabase and can be revoked immediately.</p>
         </div>
       </div>
-    </form>
-    <div class="table-responsive mt-3">
-      <table class="table">
-        <thead><tr><th>Name</th><th>Status</th><th>Scopes</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead>
-        <tbody>${keysHtml || "<tr><td colspan='6'>No keys yet.</td></tr>"}</tbody>
-      </table>
-    </div>
+      <div class="card-body">
+        <form method="post" action="${escapeHtml(pfx)}/keys" class="form">
+          <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+          <div class="form-grid">
+            <div class="field">
+              <label for="key-name">Key name</label>
+              <input id="key-name" type="text" name="name" class="input" placeholder="e.g. Claude Code / Codex" required>
+            </div>
+            <div class="field">
+              <label for="key-expiry">Expiration</label>
+              <select id="key-expiry" name="expires_in" class="input">
+                ${expiryOptions.map(([val, label]) => `<option value="${escapeHtml(val)}"${val === "30d" ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="key-scopes">Scopes</label>
+              <select id="key-scopes" name="scopes" class="input" multiple>
+                ${scopeOptions.map((s) => `<option value="${escapeHtml(s)}"${s === "*" ? " selected" : ""}>${escapeHtml(s)}</option>`).join("")}
+              </select>
+              <p class="hint">Hold Ctrl/Cmd to pick multiple scopes, or leave <code>*</code> for full project access.</p>
+            </div>
+          </div>
+          <div class="action-row mt-3">
+            <button type="submit" class="btn btn-primary">Create key</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Issued keys</h2>
+          <p>Revoking a key blocks API and MCP access immediately.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Name</th><th>Status</th><th>Scopes</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead>
+          <tbody>${keysHtml || '<tr><td colspan="6">No keys yet. Create one above.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
   `;
 
   return baseLayout({
-    title: "Access Keys",
+    title: "Access keys",
     currentPage: "keys",
     flashes,
     csrfToken,
     baseUrl,
-    projectPrefix,
+    projectPrefix: pfx,
+    currentProject,
+    projectChoices,
     body,
     environment,
     staticVersion,
   });
-}
-
-function timeago(value) {
-  if (!value) return "-";
-  const d = new Date(value);
-  if (isNaN(d.getTime())) return "-";
-  const seconds = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (seconds < 45) return "just now";
-  if (seconds < 3600) return Math.floor(seconds / 60) + "m ago";
-  if (seconds < 86400) return Math.floor(seconds / 3600) + "h ago";
-  if (seconds < 86400 * 30) return Math.floor(seconds / 86400) + "d ago";
-  return d.toLocaleDateString();
-}
-
-async function supabaseSelect(supabaseUrl, serviceRoleKey, table, opts = {}) {
-  const { select = "*", filters = {}, order = null, limit = null } = opts;
-  const params = { select };
-  for (const [k, v] of Object.entries(filters)) params[k] = v;
-  if (order) params.order = order;
-  if (limit) params.limit = String(limit);
-  const base = supabaseUrl.replace(/\/+$/, "") + "/rest/v1/" + table;
-  const url = new URL(base);
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
-  const resp = await fetch(url.toString(), {
-    headers: {
-      apikey: serviceRoleKey,
-      Authorization: "Bearer " + serviceRoleKey,
-      Accept: "application/json",
-      Prefer: "return=representation",
-    },
-  });
-  if (!resp.ok) return [];
-  return resp.json();
 }

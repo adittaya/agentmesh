@@ -23,6 +23,7 @@ export async function renderProjects({
   projectPrefix = "",
   flashes = [],
   currentProject = null,
+  projectChoices = [],
   environment = "production",
   staticVersion = "0000000000",
 }) {
@@ -47,9 +48,12 @@ export async function renderProjects({
 
   const projectsHtml = projects.map((p) => {
     const active = p.id === selectedProject;
-    const endpointsHtml = mcpEndpoints.map((ep) => `
-      <div class="copy-field"><code>${escapeHtml(`${baseUrl}${projectPrefix ? "/" + projectPrefix : ""}/${p.id}/${ep.path}`)}</code><span class="badge">${escapeHtml(ep.label)}</span><button type="button" class="btn btn-sm" data-copy="${escapeHtml(`${baseUrl}${projectPrefix ? "/" + projectPrefix : ""}/${p.id}/${ep.path}`)}">Copy</button></div>
-    `).join("");
+    const endpointsHtml = mcpEndpoints.map((ep) => {
+      const url = `${baseUrl}/${encodeURIComponent(p.id)}/${ep.path}`;
+      return `
+      <div class="copy-field"><code>${escapeHtml(url)}</code><span class="badge">${escapeHtml(ep.label)}</span><button type="button" class="btn btn-sm" data-copy="${escapeHtml(url)}">Copy</button></div>
+    `;
+    }).join("");
 
     return `
     <article class="list-item" data-search-row data-category="${active ? "active" : "ready"}" data-search-text="${escapeHtml(p.name)} ${escapeHtml(p.id)}">
@@ -105,6 +109,8 @@ export async function renderProjects({
     csrfToken,
     baseUrl,
     projectPrefix,
+    currentProject,
+    projectChoices,
     body,
     environment,
     staticVersion,
@@ -118,7 +124,7 @@ export async function handleProjectAction(request, env, authSession, projectId, 
   }
   try {
     switch (action) {
-      case "create": {
+          case "create": {
         const name = String(form.get("name") || "").trim();
         const project_id = String(form.get("project_id") || "").trim() || name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
         await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", {
@@ -127,17 +133,17 @@ export async function handleProjectAction(request, env, authSession, projectId, 
           is_default: false,
           created_at: new Date().toISOString(),
         });
-        flash(authSession, `Project "${escapeHtml(name)}" created.`, "success");
+        flash(authSession, `Project "${name}" created.`, "success");
         return redirectWithSession(`${ctx.projectPrefix}/projects`, authSession, env);
       }
       case "select":
-        // Store selected project in session
+        // Store selected project in session and redirect to the dashboard root
         authSession.project_id = id;
-        return redirectWithSession(`${ctx.projectPrefix}/dashboard`, authSession, env);
+        return redirectWithSession(`/dashboard`, authSession, env);
       case "rename": {
         const name = String(form.get("name") || "").trim();
         await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", id, { name });
-        flash(authSession, `Project renamed to "${escapeHtml(name)}".`, "success");
+        flash(authSession, `Project renamed to "${name}".`, "success");
         break;
       }
       case "delete":

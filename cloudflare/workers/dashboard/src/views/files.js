@@ -32,6 +32,8 @@ export async function renderFiles({
   csrfToken = "",
   baseUrl = "",
   projectPrefix = "",
+  currentProject = null,
+  projectChoices = [],
   flashes = [],
   newFile = null,
   maxUploadBytes = 2147483648,
@@ -105,7 +107,7 @@ export async function renderFiles({
         <h1>Files</h1>
         <p class="page-subtitle">Upload files and share expiring download links.</p>
       </div>
-      <div class="action-row"><button type="button" class="btn" data-copy="File list">Copy list</button></div>
+      <div class="action-row"><a class="btn btn-sm" href="${escapeHtml(projectPrefix)}/mcp">MCP setup</a></div>
     </header>
     <section class="card" aria-labelledby="file-upload-title">
       <div class="card-head"><div><h2 id="file-upload-title">Upload a file</h2><p>Up to ${filesizeformat(maxUploadBytes)} per file in this project.</p></div><span class="tier-label">Basic</span></div>
@@ -149,6 +151,8 @@ export async function renderFiles({
     csrfToken,
     baseUrl,
     projectPrefix,
+    currentProject,
+    projectChoices,
     body,
     environment,
     staticVersion,

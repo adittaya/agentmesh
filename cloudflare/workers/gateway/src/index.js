@@ -5057,8 +5057,45 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
   if (!body) return jsonResponse(anthropicErrorBody(400, "Request body must be valid JSON.", "invalid_request_error"), 400);
   const streaming = !!body.stream;
   const forwardHeaders = anthropicForwardHeaders(request);
+  const executionMode = extractExecutionMode(request);
+  const idempotencyKey = extractIdempotencyKey(request);
+  const requestId = extractRequestId(request);
+  const trackSupervisor = Boolean(idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB || env?.SUPERVISOR_DO);
+  let sup = null;
+  let supCtx = null;
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    if (trackSupervisor) {
+      sup = createSupervisorForEnv(env);
+      const started = await sup.recovery.beginRequest({
+        requestId,
+        projectId: profileRoute?.[0] || DEFAULT_PROJECT,
+        idempotencyKey,
+        executionMode,
+        protocol: "anthropic_messages",
+        requestedModel: String(body.model || ""),
+        providerKey: ctx.candidates?.[0]?.provider_key || "",
+      });
+      if (started.duplicate) {
+        return buildReplayResponse(started.record, started.backend);
+      }
+      if (started.ambiguous) {
+        return jsonResponse(anthropicErrorBody(503, "Supervisor state write had an ambiguous outcome. Automatic execution halted to prevent duplicate billing.", "api_error"), 503, supervisorHeaders({ requestId, backend: started.backend, executionMode }));
+      }
+      supCtx = {
+        requestId: started.record?.request_id || requestId,
+        backend: started.backend,
+        fencingToken: started.record?.fencing_token || 1,
+        executionMode,
+      };
+      if (idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB) {
+        await sup.recovery.markRunning(supCtx.requestId, {
+          fencingToken: supCtx.fencingToken,
+          providerKey: ctx.candidates?.[0]?.provider_key || "",
+        }).catch(() => {});
+      }
+    }
+    const reqHeaders = supervisorHeaders(supCtx);
     const specs = [];
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const rawUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "anthropic");
@@ -5080,20 +5117,44 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       return await callProviderChat(spec, apiKey, model, internal, baseUrl);
     };
 
+    const execOpts = {
+      candidates: ctx.candidates,
+      profile: ctx.profile,
+      invoke,
+      preserveUpstreamStatus: true,
+      estimatedTokens: estimateTokens(internal),
+      affinity,
+    };
+
+    const finalizeNonStream = async (finishReason, usage, resultText = null, resultJson = null) => {
+      if (!supCtx || !sup) return;
+      const fin = await sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: PROVIDER_STATUS.COMPLETED,
+        resultText,
+        resultJson,
+        finishReason: finishReason || "end_turn",
+        usage: usage || null,
+        totalMs: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+        deliveryStatus: DELIVERY_STATUS.DELIVERED,
+      });
+      if (fin?.record) {
+        reqHeaders["x-provider-status"] = fin.record.provider_status;
+        reqHeaders["x-persistence-status"] = fin.record.persistence_status;
+        reqHeaders["x-delivery-status"] = fin.record.delivery_status;
+      }
+    };
+
     let result;
     try {
       if (streaming && !rawUpstream) {
         return generatorToResponse(streamToAnthropicSSE(
-          async () => (await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
-          })).result,
+          async () => (await executeWithRotation(env, execOpts)).result,
           ctx.responseModel,
-        ));
+        ), reqHeaders);
       }
 
-      const { result: r, model: served } = await executeWithRotation(env, {
-        candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: estimateTokens(internal), affinity,
-      });
+      const { result: r } = await executeWithRotation(env, execOpts);
       result = r;
 
     } catch (err) {
@@ -5105,15 +5166,11 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
           execOpts.estimatedTokens = estimateTokens(internal);
           if (streaming && !rawUpstream) {
             return generatorToResponse(streamToAnthropicSSE(
-              async () => (await executeWithRotation(env, {
-                candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: execOpts.estimatedTokens, affinity,
-              })).result,
+              async () => (await executeWithRotation(env, execOpts)).result,
               ctx.responseModel,
-            ));
+            ), reqHeaders);
           }
-          const { result: r2 } = await executeWithRotation(env, {
-            candidates: ctx.candidates, profile: ctx.profile, invoke, preserveUpstreamStatus: true, estimatedTokens: execOpts.estimatedTokens, affinity,
-          });
+          const { result: r2 } = await executeWithRotation(env, execOpts);
           result = r2;
         } else {
           throw err;
@@ -5127,16 +5184,31 @@ async function handleAnthropicMessages(request, env, principal, profileRoute) {
       if (rawUpstream) {
         return new Response(result.resp.body, {
           status: 200,
-          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...reqHeaders },
         });
       }
-      return generatorToResponse(streamToAnthropicSSE(result, ctx.responseModel));
+      return generatorToResponse(streamToAnthropicSSE(result, ctx.responseModel), reqHeaders);
     }
     if (rawUpstream) {
-      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*", ...result.headers } });
+      let parsed = null;
+      try { parsed = JSON.parse(result.text); } catch {}
+      await finalizeNonStream(parsed?.stop_reason, parsed?.usage, null, parsed);
+      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*", ...result.headers, ...reqHeaders } });
     }
-    return jsonResponse(anthropicResponseObject(ctx.responseModel, result));
+    const respObj = anthropicResponseObject(ctx.responseModel, result);
+    await finalizeNonStream(respObj?.stop_reason, respObj?.usage, null, respObj);
+    return jsonResponse(respObj, 200, reqHeaders);
   } catch (err) {
+    if (supCtx && sup) {
+      const ambiguous = err?.code === "timeout" || err?.code === "provider_unavailable";
+      track(sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: ambiguous ? PROVIDER_STATUS.UNKNOWN : PROVIDER_STATUS.FAILED,
+        errorCode: err?.code || "server_error",
+        errorMessage: String(err?.message || err).slice(0, 500),
+        deliveryStatus: DELIVERY_STATUS.FAILED,
+      }));
+    }
     return anthropicError(env, err);
   }
 }
@@ -5162,8 +5234,50 @@ async function handleResponses(request, env, principal, profileRoute) {
   const body = await readJsonBody(request);
   if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
   const streaming = !!body.stream;
+  const executionMode = extractExecutionMode(request);
+  const idempotencyKey = extractIdempotencyKey(request);
+  const requestId = extractRequestId(request);
+  const trackSupervisor = Boolean(idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB || env?.SUPERVISOR_DO);
+  let sup = null;
+  let supCtx = null;
   try {
     const ctx = await resolveGatewayContext(env, principal, String(body.model || ""), profileRoute);
+    if (trackSupervisor) {
+      sup = createSupervisorForEnv(env);
+      const started = await sup.recovery.beginRequest({
+        requestId,
+        projectId: profileRoute?.[0] || DEFAULT_PROJECT,
+        idempotencyKey,
+        executionMode,
+        protocol: "openai_responses",
+        requestedModel: String(body.model || ""),
+        providerKey: ctx.candidates?.[0]?.provider_key || "",
+      });
+      if (started.duplicate) return buildReplayResponse(started.record, started.backend);
+      if (started.ambiguous) {
+        return jsonResponse({
+          error: {
+            message: "Supervisor state write had an ambiguous outcome. Automatic execution halted to prevent duplicate billing.",
+            type: "server_error",
+            code: "supervisor_outcome_unknown",
+            request_id: requestId,
+          },
+        }, 503, supervisorHeaders({ requestId, backend: started.backend, executionMode }));
+      }
+      supCtx = {
+        requestId: started.record?.request_id || requestId,
+        backend: started.backend,
+        fencingToken: started.record?.fencing_token || 1,
+        executionMode,
+      };
+      if (idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB) {
+        await sup.recovery.markRunning(supCtx.requestId, {
+          fencingToken: supCtx.fencingToken,
+          providerKey: ctx.candidates?.[0]?.provider_key || "",
+        }).catch(() => {});
+      }
+    }
+    const reqHeaders = supervisorHeaders(supCtx);
     const internal = responsesToInternal(body);
     const affinity = await affinityForRequest(request, principal, ctx.profile, ctx.candidates?.[0], internal.messages);
     const invoke = async (spec, apiKey, model, baseUrl) => {
@@ -5179,7 +5293,7 @@ async function handleResponses(request, env, principal, profileRoute) {
             candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
           })).result,
           ctx.responseModel,
-        ));
+        ), reqHeaders);
       }
       const { result: r } = await executeWithRotation(env, {
         candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
@@ -5196,7 +5310,7 @@ async function handleResponses(request, env, principal, profileRoute) {
                 candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
               })).result,
               ctx.responseModel,
-            ));
+            ), reqHeaders);
           }
           const { result: r2 } = await executeWithRotation(env, {
             candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity,
@@ -5210,8 +5324,35 @@ async function handleResponses(request, env, principal, profileRoute) {
       }
     }
 
-    return jsonResponse(responsesFromInternal(result, ctx.responseModel));
+    const respObj = responsesFromInternal(result, ctx.responseModel);
+    if (supCtx && sup) {
+      const fin = await sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: PROVIDER_STATUS.COMPLETED,
+        resultJson: respObj,
+        finishReason: respObj?.status || "completed",
+        usage: respObj?.usage || null,
+        totalMs: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+        deliveryStatus: DELIVERY_STATUS.DELIVERED,
+      });
+      if (fin?.record) {
+        reqHeaders["x-provider-status"] = fin.record.provider_status;
+        reqHeaders["x-persistence-status"] = fin.record.persistence_status;
+        reqHeaders["x-delivery-status"] = fin.record.delivery_status;
+      }
+    }
+    return jsonResponse(respObj, 200, reqHeaders);
   } catch (err) {
+    if (supCtx && sup) {
+      const ambiguous = err?.code === "timeout" || err?.code === "provider_unavailable";
+      track(sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: ambiguous ? PROVIDER_STATUS.UNKNOWN : PROVIDER_STATUS.FAILED,
+        errorCode: err?.code || "server_error",
+        errorMessage: String(err?.message || err).slice(0, 500),
+        deliveryStatus: DELIVERY_STATUS.FAILED,
+      }));
+    }
     return openAIError(env, err);
   }
 }
@@ -5220,8 +5361,50 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
   const body = await readJsonBody(request);
   if (!body) return jsonResponse({ error: { message: "Request body must be valid JSON.", type: "invalid_request_error", code: "invalid_request_error" } }, 400);
   const streaming = operation === "streamGenerateContent";
+  const executionMode = extractExecutionMode(request);
+  const idempotencyKey = extractIdempotencyKey(request);
+  const requestId = extractRequestId(request);
+  const trackSupervisor = Boolean(idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB || env?.SUPERVISOR_DO);
+  let sup = null;
+  let supCtx = null;
   try {
     const ctx = await resolveGatewayContext(env, principal, String(modelId || ""), profileRoute);
+    if (trackSupervisor) {
+      sup = createSupervisorForEnv(env);
+      const started = await sup.recovery.beginRequest({
+        requestId,
+        projectId: profileRoute?.[0] || DEFAULT_PROJECT,
+        idempotencyKey,
+        executionMode,
+        protocol: "gemini_native",
+        requestedModel: String(modelId || ""),
+        providerKey: ctx.candidates?.[0]?.provider_key || "",
+      });
+      if (started.duplicate) return buildReplayResponse(started.record, started.backend);
+      if (started.ambiguous) {
+        return jsonResponse({
+          error: {
+            message: "Supervisor state write had an ambiguous outcome. Automatic execution halted to prevent duplicate billing.",
+            type: "server_error",
+            code: "supervisor_outcome_unknown",
+            request_id: requestId,
+          },
+        }, 503, supervisorHeaders({ requestId, backend: started.backend, executionMode }));
+      }
+      supCtx = {
+        requestId: started.record?.request_id || requestId,
+        backend: started.backend,
+        fencingToken: started.record?.fencing_token || 1,
+        executionMode,
+      };
+      if (idempotencyKey || executionMode === EXECUTION_MODE.RECOVERABLE_JOB) {
+        await sup.recovery.markRunning(supCtx.requestId, {
+          fencingToken: supCtx.fencingToken,
+          providerKey: ctx.candidates?.[0]?.provider_key || "",
+        }).catch(() => {});
+      }
+    }
+    const reqHeaders = supervisorHeaders(supCtx);
     const specs = [];
     for (const c of ctx.candidates) specs.push(await resolveProvider(env, c.provider_key));
     const nativeUpstream = ctx.candidates.length > 0 && specs.every((s) => s && s.adapter === "gemini");
@@ -5247,7 +5430,7 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
       return generatorToResponse(streamToGeminiSSE(
         async () => (await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity })).result,
         ctx.responseModel,
-      ));
+      ), reqHeaders);
     }
 
     const { result } = await executeWithRotation(env, { candidates: ctx.candidates, profile: ctx.profile, invoke, estimatedTokens: estimateTokens(internal), affinity });
@@ -5255,16 +5438,60 @@ async function handleGeminiNative(request, env, principal, modelId, operation, p
       if (nativeUpstream) {
         return new Response(result.resp.body, {
           status: 200,
-          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*" },
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-accel-buffering": "no", "access-control-allow-origin": "*", ...reqHeaders },
         });
       }
-      return generatorToResponse(streamToGeminiSSE(result, ctx.responseModel));
+      return generatorToResponse(streamToGeminiSSE(result, ctx.responseModel), reqHeaders);
     }
     if (nativeUpstream) {
-      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" } });
+      if (supCtx && sup) {
+        let parsed = null;
+        try { parsed = JSON.parse(result.text); } catch {}
+        const fin = await sup.recovery.finalizeSafely(supCtx.requestId, {
+          fencingToken: supCtx.fencingToken,
+          providerStatus: PROVIDER_STATUS.COMPLETED,
+          resultJson: parsed,
+          finishReason: parsed?.candidates?.[0]?.finishReason || "STOP",
+          usage: parsed?.usageMetadata ? { total_tokens: parsed.usageMetadata.totalTokenCount, prompt_tokens: parsed.usageMetadata.promptTokenCount, completion_tokens: parsed.usageMetadata.candidatesTokenCount } : null,
+          totalMs: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+          deliveryStatus: DELIVERY_STATUS.DELIVERED,
+        });
+        if (fin?.record) {
+          reqHeaders["x-provider-status"] = fin.record.provider_status;
+          reqHeaders["x-persistence-status"] = fin.record.persistence_status;
+          reqHeaders["x-delivery-status"] = fin.record.delivery_status;
+        }
+      }
+      return new Response(result.text, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*", ...reqHeaders } });
     }
-    return jsonResponse(geminiNativeFromInternal(result, ctx.responseModel));
+    const respObj = geminiNativeFromInternal(result, ctx.responseModel);
+    if (supCtx && sup) {
+      const fin = await sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: PROVIDER_STATUS.COMPLETED,
+        resultJson: respObj,
+        finishReason: respObj?.candidates?.[0]?.finishReason || "STOP",
+        totalMs: requestStartedAt() ? Date.now() - requestStartedAt() : null,
+        deliveryStatus: DELIVERY_STATUS.DELIVERED,
+      });
+      if (fin?.record) {
+        reqHeaders["x-provider-status"] = fin.record.provider_status;
+        reqHeaders["x-persistence-status"] = fin.record.persistence_status;
+        reqHeaders["x-delivery-status"] = fin.record.delivery_status;
+      }
+    }
+    return jsonResponse(respObj, 200, reqHeaders);
   } catch (err) {
+    if (supCtx && sup) {
+      const ambiguous = err?.code === "timeout" || err?.code === "provider_unavailable";
+      track(sup.recovery.finalizeSafely(supCtx.requestId, {
+        fencingToken: supCtx.fencingToken,
+        providerStatus: ambiguous ? PROVIDER_STATUS.UNKNOWN : PROVIDER_STATUS.FAILED,
+        errorCode: err?.code || "server_error",
+        errorMessage: String(err?.message || err).slice(0, 500),
+        deliveryStatus: DELIVERY_STATUS.FAILED,
+      }));
+    }
     return openAIError(env, err);
   }
 }

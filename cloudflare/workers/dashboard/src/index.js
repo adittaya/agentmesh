@@ -106,11 +106,30 @@ async function buildContext(request, env, session, path, extra = {}) {
   if (session) sessionByRequest.set(request, session);
   const csrfToken = session ? getCsrfToken(session) : "";
   const flashes = session ? popFlashes(session) : [];
+  let projectChoices = [];
+  let currentProject = null;
+  if (session && session.user_id && env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "agentmesh_projects", {
+        select: "id,name,is_default",
+        order: "is_default.desc,created_at.asc",
+        limit: 50,
+      });
+      const list = Array.isArray(rows) ? rows : [];
+      projectChoices = list.map((p) => ({ ...p, active: p.id === projectId }));
+      currentProject = projectChoices.find((p) => p.active) || { id: projectId, name: projectId };
+    } catch (_) {
+      currentProject = { id: projectId, name: projectId };
+    }
+  }
   return {
     csrfToken,
     baseUrl,
     projectPrefix,
     projectId,
+    currentProject,
+    projectChoices,
+    activePath: path,
     flashes,
     environment: env.ENVIRONMENT || "production",
     staticVersion: env.STATIC_VERSION || "0000000000",
@@ -405,12 +424,46 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Dashboard partials (tasks / system-status) ────────────────
     if (path.endsWith("/dashboard/partials/system-status") && method === "GET") {
-      return new Response(`<div class="health-grid"><div class="health-row"><span class="status-dot status-active"></span><div><strong>Cloudflare Edge</strong><small>Native Workers + Supabase + Durable Objects</small></div></div></div>`, {
+      const pf = { project_id: `eq.${projectId}` };
+      const [keys, conns, creds, supRows] = await Promise.all([
+        sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "api_keys", { select: "id,revoked_at,expires_at", filters: pf, limit: 200 }).catch(() => []),
+        sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", { select: "id,is_enabled,expires_at", filters: pf, limit: 100 }).catch(() => []),
+        sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "ai_provider_credentials", { select: "id,enabled,status,cooldown_until", filters: pf, limit: 500 }).catch(() => []),
+        sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "ai_supervisor_requests", { select: "request_id,provider_status,created_at", filters: pf, order: "created_at.desc", limit: 10 }).catch(() => []),
+      ]);
+      const now = new Date().toISOString();
+      const activeKeys = (Array.isArray(keys) ? keys : []).filter((k) => !k.revoked_at && (!k.expires_at || k.expires_at > now)).length;
+      const activeConns = (Array.isArray(conns) ? conns : []).filter((c) => c.is_enabled && (!c.expires_at || c.expires_at > now)).length;
+      const healthyCreds = (Array.isArray(creds) ? creds : []).filter((c) => c.enabled && (!c.cooldown_until || c.cooldown_until <= now)).length;
+      const recentSup = Array.isArray(supRows) ? supRows.length : 0;
+      return new Response(`<div class="health-grid">
+        <div class="health-row"><span class="status-dot status-active"></span><div><strong>Cloudflare Edge</strong><small>Workers + Supabase + SQLite Durable Objects</small></div></div>
+        <div class="health-row"><span class="status-dot ${activeKeys ? "status-active" : "status-warn"}"></span><div><strong>Access keys</strong><small>${activeKeys} active</small></div></div>
+        <div class="health-row"><span class="status-dot ${activeConns ? "status-active" : "status-warn"}"></span><div><strong>Connections</strong><small>${activeConns} active</small></div></div>
+        <div class="health-row"><span class="status-dot ${healthyCreds ? "status-active" : "status-warn"}"></span><div><strong>AI credentials</strong><small>${healthyCreds} healthy · ${recentSup} recent supervised calls</small></div></div>
+      </div>`, {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
     if (path.endsWith("/dashboard/partials/tasks") && method === "GET") {
-      return new Response(`<p class="hint">No queued tasks. Run compute workloads in Colab sessions.</p>`, {
+      const tasks = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "task_runs", {
+        select: "id,tool,status,created_at,error_message",
+        filters: { project_id: `eq.${projectId}` },
+        order: "created_at.desc",
+        limit: 15,
+      }).catch(() => []);
+      const list = Array.isArray(tasks) ? tasks : [];
+      if (!list.length) {
+        return new Response(`<p class="hint">No task runs recorded for this project yet.</p>`, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      const rows = list.map((t) => {
+        const st = String(t.status || "unknown").toLowerCase();
+        const dot = st === "completed" || st === "succeeded" ? "status-active" : st === "running" || st === "queued" ? "status-sleeping" : "status-error";
+        return `<article class="list-item"><div class="list-main"><span class="status-dot ${dot}"></span><div><strong>${escapeHtml(t.tool || "Task")}</strong><div class="list-meta"><span>${escapeHtml(st)}</span><span>${escapeHtml(timeago(t.created_at))}</span></div>${t.error_message ? `<p class="hint text-danger">${escapeHtml(String(t.error_message).slice(0, 140))}</p>` : ""}</div></div></article>`;
+      }).join("");
+      return new Response(`<div class="list">${rows}</div>`, {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
@@ -598,8 +651,67 @@ async function handleDashboard(request, env, _executionCtx) {
       if (!validateCsrf(authSession, form.csrf_token)) {
         return new Response("Invalid CSRF token", { status: 403 });
       }
-      flash(authSession, "GitHub account added (placeholder).", "success");
-      return redirectWithSession(`${ctx.projectPrefix}/connections`, authSession, env);
+      const token = String(form.token || "").trim();
+      const label = String(form.label || "").trim();
+      if (!token) {
+        flash(authSession, "GitHub token is required.", "error");
+        return redirectWithSession(`${ctx.projectPrefix}/connections#github-config`, authSession, env);
+      }
+      try {
+        const ghResp = await fetch("https://api.github.com/user", {
+          headers: {
+            authorization: `Bearer ${token}`,
+            "user-agent": "AgentMesh-Cloudflare",
+            accept: "application/vnd.github+json",
+          },
+        });
+        if (!ghResp.ok) {
+          flash(authSession, `GitHub rejected that token (HTTP ${ghResp.status}). Check the token and try again.`, "error");
+          return redirectWithSession(`${ctx.projectPrefix}/connections#github-config`, authSession, env);
+        }
+        const ghUser = await ghResp.json().catch(() => ({}));
+        const account = String(ghUser.login || "").trim();
+        const encrypted = await fernetEncrypt(
+          JSON.stringify({ token, login: account, name: ghUser.name || "", verified_at: new Date().toISOString() }),
+          env.SECRET_KEY || "default-secret"
+        );
+        const now = new Date().toISOString();
+        const existing = account
+          ? await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", {
+              select: "id",
+              filters: { project_id: `eq.${projectId}`, provider: "eq.github", account: `eq.${account}` },
+              limit: 1,
+            }).catch(() => [])
+          : [];
+        if (Array.isArray(existing) && existing[0]) {
+          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", existing[0].id, {
+            label: label || account || "GitHub account",
+            credential_encrypted: encrypted,
+            is_enabled: true,
+            is_active: true,
+            status: "connected",
+            updated_at: now,
+          });
+        } else {
+          await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", {
+            id: crypto.randomUUID(),
+            project_id: projectId,
+            provider: "github",
+            label: label || account || "GitHub account",
+            account,
+            credential_encrypted: encrypted,
+            is_enabled: true,
+            is_active: true,
+            status: "connected",
+            created_at: now,
+            updated_at: now,
+          });
+        }
+        flash(authSession, account ? `Connected GitHub account ${account}.` : "GitHub account connected.", "success");
+      } catch (err) {
+        flash(authSession, `Failed to connect GitHub account: ${String(err?.message || err)}`, "error");
+      }
+      return redirectWithSession(`${ctx.projectPrefix}/connections#github-config`, authSession, env);
     }
 
     // ── OAuth config ──────────────────────────────────────────────
@@ -694,8 +806,9 @@ async function handleDashboard(request, env, _executionCtx) {
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
+        secretKey: env.SECRET_KEY || "",
       });
-      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }
 
     // ── Token manager actions ─────────────────────────────────────
@@ -725,7 +838,23 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Developer page ────────────────────────────────────────────
     if (path.endsWith("/developer") && method === "GET") {
-      const integrations = [];
+      let integrations = [];
+      try {
+        const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", {
+          select: "id,key,name,description,enabled,status,permissions_json",
+          filters: { project_id: `eq.${projectId}` },
+          order: "key.asc",
+          limit: 100,
+        });
+        integrations = (Array.isArray(rows) ? rows : []).map((row) => {
+          let tools = [];
+          try {
+            const perms = row.permissions_json ? JSON.parse(row.permissions_json) : {};
+            if (Array.isArray(perms.tools)) tools = perms.tools;
+          } catch (_) {}
+          return { ...row, tools };
+        });
+      } catch (_) {}
       const html = renderDeveloper({
         ...ctx,
         baseUrl: ctx.baseUrl,
@@ -737,8 +866,49 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Colab page ────────────────────────────────────────────────
     if (path.endsWith("/colab") && method === "GET") {
-      const integration = null;
-      const tools = [];
+      let integration = null;
+      let tools = [];
+      try {
+        const [intRows, permRows, connRows] = await Promise.all([
+          sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "integrations", {
+            select: "id,key,name,description,enabled,status,config_encrypted,last_error,permissions_json",
+            filters: { project_id: `eq.${projectId}`, key: `in.(colab_gpu,colab_mcp,colab)` },
+            limit: 1,
+          }).catch(() => []),
+          sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "tool_permissions", {
+            select: "tool_name,enabled",
+            filters: { project_id: `eq.${projectId}`, integration_key: `in.(colab_gpu,colab_mcp,colab)` },
+            limit: 100,
+          }).catch(() => []),
+          sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", {
+            select: "id,is_enabled,status",
+            filters: { project_id: `eq.${projectId}`, provider: `in.(google,colab)`, is_enabled: "eq.true" },
+            limit: 1,
+          }).catch(() => []),
+        ]);
+        const row = Array.isArray(intRows) && intRows[0] ? intRows[0] : null;
+        const hasGoogleConn = Array.isArray(connRows) && connRows.length > 0;
+        const permList = Array.isArray(permRows) ? permRows : [];
+        const defaultColabTools = [
+          { name: "colab_list_runtimes", description: "List available Colab runtimes", enabled: true },
+          { name: "colab_list_sessions", description: "List active Colab sessions", enabled: true },
+          { name: "colab_check_gpu", description: "Check GPU availability", enabled: true },
+          { name: "colab_get_subscription", description: "Check Colab subscription status", enabled: true },
+          { name: "colab_execute_code", description: "Execute Python code in Colab", enabled: true },
+        ];
+        if (permList.length) {
+          tools = permList.map((p) => ({ name: p.tool_name, enabled: p.enabled !== false }));
+        } else {
+          tools = defaultColabTools;
+        }
+        integration = {
+          enabled: row ? Boolean(row.enabled) : true,
+          configured: Boolean(row?.config_encrypted || hasGoogleConn),
+          description: row?.description || "Run Python and GPU workloads on Google Colab via MCP.",
+          last_error: row?.last_error || null,
+          tools,
+        };
+      } catch (_) {}
       const html = renderColab({
         ...ctx,
         baseUrl: ctx.baseUrl,
@@ -800,6 +970,61 @@ async function handleDashboard(request, env, _executionCtx) {
         const match = matchAiSection(path) || { section: "overview" };
         const html = await renderAiPage({ env, ctx, projectId, section: match.section, subId: match.subId || null });
         return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+    }
+
+    // ── /ui/colab/call — forward authenticated UI tool calls to /Collab/MCP ──
+    if ((path === "/ui/colab/call" || /^\/[^/]+\/ui\/colab\/call$/.test(path)) && method === "POST") {
+      const contentType = (request.headers.get("content-type") || "").toLowerCase();
+      let csrfSupplied = request.headers.get("x-csrf-token") || "";
+      let toolName = "";
+      let args = {};
+      if (contentType.includes("application/json")) {
+        const body = await request.json().catch(() => ({}));
+        toolName = String(body.tool || "").trim();
+        args = body.arguments && typeof body.arguments === "object" ? body.arguments : {};
+        if (!csrfSupplied && body.csrf_token) csrfSupplied = String(body.csrf_token);
+      } else {
+        const form = await parseForm(request);
+        csrfSupplied = String(form.csrf_token || csrfSupplied);
+        toolName = String(form.tool || "").trim();
+        const rawArgs = String(form["raw-json:arguments"] || form.arguments || "{}").trim();
+        if (rawArgs) {
+          try { args = JSON.parse(rawArgs); } catch {
+            return new Response(JSON.stringify({ ok: false, message: "Arguments must be valid JSON." }), {
+              status: 400, headers: { "content-type": "application/json" },
+            });
+          }
+        }
+      }
+      if (!validateCsrf(authSession, csrfSupplied)) {
+        return new Response(JSON.stringify({ ok: false, message: "Invalid CSRF token." }), {
+          status: 403, headers: { "content-type": "application/json" },
+        });
+      }
+      if (!toolName) {
+        return new Response(JSON.stringify({ ok: false, message: "Tool name is required." }), {
+          status: 400, headers: { "content-type": "application/json" },
+        });
+      }
+      try {
+        const mcpUrl = `${ctx.baseUrl}${ctx.projectPrefix}/Collab/MCP`;
+        const rpcHeaders = { "content-type": "application/json" };
+        if (env.CONTROL_API_TOKEN) rpcHeaders.authorization = `Bearer ${env.CONTROL_API_TOKEN}`;
+        const rpcResp = await fetch(mcpUrl, {
+          method: "POST",
+          headers: rpcHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: toolName, arguments: args } }),
+        });
+        const rpcData = await rpcResp.json().catch(() => ({}));
+        return new Response(JSON.stringify({ ok: rpcResp.ok && !rpcData.error, result: rpcData.result || rpcData.error || rpcData }), {
+          status: rpcResp.ok ? 200 : rpcResp.status,
+          headers: { "content-type": "application/json" },
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ ok: false, message: String(err?.message || err) }), {
+          status: 502, headers: { "content-type": "application/json" },
+        });
       }
     }
 

@@ -81,7 +81,7 @@ async function fetchAiSnapshot(env, projectId) {
 }
 
 export async function renderAiPage({ env, ctx, projectId, section, subId = null }) {
-  const { projectPrefix, baseUrl, csrfToken, flashes, environment, staticVersion } = ctx;
+  const { projectPrefix, baseUrl, csrfToken, flashes, environment, staticVersion, currentProject, projectChoices, activePath } = ctx;
   const snap = await fetchAiSnapshot(env, projectId);
   const now = new Date().toISOString();
 
@@ -117,11 +117,11 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
         </div>
       </header>
       ${renderAiSubnav(pfx, "overview")}
-      <div class="grid-4 mb-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;">
-        <div class="card"><div class="card-body"><p class="eyebrow">Providers</p><h2>${providerKeys.length}</h2><small>${snap.customProviders.length} custom</small></div></div>
-        <div class="card"><div class="card-body"><p class="eyebrow">Credentials</p><h2>${healthyCreds.length} / ${snap.credentials.length}</h2><small>healthy / total</small></div></div>
-        <div class="card"><div class="card-body"><p class="eyebrow">Models</p><h2>${enabledModels.length} / ${snap.models.length}</h2><small>enabled / catalog</small></div></div>
-        <div class="card"><div class="card-body"><p class="eyebrow">Profiles</p><h2>${enabledProfiles.length} / ${snap.profiles.length}</h2><small>${snap.tokens.length} bearer tokens</small></div></div>
+      <div class="stat-grid mb-4">
+        <div class="metric-card"><span class="metric-label">Providers</span><strong class="metric-value">${providerKeys.length}</strong><span class="metric-note">${snap.customProviders.length} custom</span></div>
+        <div class="metric-card"><span class="metric-label">Credentials</span><strong class="metric-value">${healthyCreds.length} / ${snap.credentials.length}</strong><span class="metric-note">healthy / total</span></div>
+        <div class="metric-card"><span class="metric-label">Models</span><strong class="metric-value">${enabledModels.length} / ${snap.models.length}</strong><span class="metric-note">enabled / catalog</span></div>
+        <div class="metric-card"><span class="metric-label">Profiles</span><strong class="metric-value">${enabledProfiles.length} / ${snap.profiles.length}</strong><span class="metric-note">${snap.tokens.length} bearer tokens</span></div>
       </div>
       <section class="card mb-4">
         <div class="card-head"><div><h2>Gateway endpoints</h2><p>Direct Cloudflare edge routes (no Render hop).</p></div></div>
@@ -133,8 +133,8 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       </section>
       <section class="card">
         <div class="card-head"><div><h2>Recent supervised requests</h2><p>${snap.supRequests.length} most recent records from Supabase ledger</p></div></div>
-        <div class="table-responsive">
-          <table class="table">
+        <div class="table-wrap">
+          <table class="data-table">
             <thead><tr><th>Request ID</th><th>Model</th><th>Backend</th><th>Provider</th><th>Persistence</th><th>Delivery</th><th>Tokens</th><th>Latency</th><th>When</th></tr></thead>
             <tbody>
               ${snap.supRequests.slice(0, 15).map((r) => `
@@ -177,21 +177,61 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
     }).join("");
     const focusCreds = focusKey ? snap.credentials.filter((c) => c.provider_key === focusKey) : [];
     body = `
-      <header class="page-head"><div><p class="eyebrow">AI Gateway</p><h1>${escapeHtml(title)}</h1><p class="page-subtitle">Manage provider credentials, endpoints, and routing health.</p></div></header>
+      <header class="page-head"><div><p class="eyebrow">AI Gateway</p><h1>${escapeHtml(title)}</h1><p class="page-subtitle">Manage provider credentials, endpoints, custom providers, and routing health.</p></div></header>
       ${renderAiSubnav(pfx, "providers")}
       <section class="card mb-4">
-        <div class="table-responsive">
-          <table class="table">
+        <div class="table-wrap">
+          <table class="data-table">
             <thead><tr><th>Provider</th><th>Type</th><th>Healthy Creds</th><th>Models</th><th>Profiles</th><th>Base URL</th></tr></thead>
             <tbody>${rows || `<tr><td colspan="6">No providers configured yet.</td></tr>`}</tbody>
           </table>
         </div>
       </section>
-      ${focusKey ? `
+      ${!focusKey ? `
+      <section class="card mb-4">
+        <details class="panel panel--full">
+          <summary>Register custom OpenAI/Anthropic/Gemini provider</summary>
+          <div class="details-body">
+            <form method="post" action="${escapeHtml(pfx)}/ai/providers/custom" class="stack">
+              <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+              <div class="form-grid">
+                <div class="field"><label>Provider key</label><input class="input mono" name="provider_key" placeholder="my-provider" required></div>
+                <div class="field"><label>Display name</label><input class="input" name="name" placeholder="My Provider" required></div>
+                <div class="field"><label>Adapter</label><select class="input" name="adapter"><option value="openai_compatible">openai_compatible</option><option value="anthropic">anthropic</option><option value="gemini">gemini</option></select></div>
+                <div class="field"><label>Base URL</label><input class="input mono" name="base_url" placeholder="https://api.example.com/v1" required></div>
+                <div class="field"><label>Models path</label><input class="input mono" name="models_path" value="/models"></div>
+                <div class="field"><label>Notes</label><input class="input" name="notes" placeholder="Optional notes"></div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Save custom provider</button>
+            </form>
+          </div>
+        </details>
+      </section>
+      ` : ""}
+      ${focusKey ? (() => {
+        const focusCfg = snap.providers.find((p) => p.provider_key === focusKey) || {};
+        return `
+        <section class="card mb-4">
+          <div class="card-head"><div><h2>Provider settings</h2><p>Optional endpoint override and discovery URL for ${escapeHtml(focusKey)}.</p></div></div>
+          <div class="card-body">
+            <form method="post" action="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(focusKey)}/config" class="stack">
+              <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+              <div class="form-grid">
+                <div class="field"><label>Base URL override</label><input class="input mono" name="base_url" value="${escapeHtml(focusCfg.base_url || "")}" placeholder="Leave blank for default"></div>
+                <div class="field"><label>Discovery URL</label><input class="input mono" name="discovery_url" value="${escapeHtml(focusCfg.discovery_url || "")}" placeholder="Optional /models URL"></div>
+                <div class="field"><label>Notes</label><input class="input" name="notes" value="${escapeHtml(focusCfg.notes || "")}"></div>
+              </div>
+              <div class="action-row">
+                <button type="submit" class="btn btn-primary btn-sm">Save provider config</button>
+                <button type="submit" formaction="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(focusKey)}/discover" class="btn btn-sm">Discover models</button>
+              </div>
+            </form>
+          </div>
+        </section>
         <section class="card mb-4">
           <div class="card-head"><div><h2>Add credential for ${escapeHtml(focusKey)}</h2><p>Encrypted with Fernet using the shared SECRET_KEY.</p></div></div>
           <div class="card-body">
-            <form method="POST" action="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(focusKey)}/credentials" class="stack">
+            <form method="post" action="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(focusKey)}/credentials" class="stack">
               <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
               <div class="form-grid">
                 <div class="field"><label>Label</label><input class="input" name="label" placeholder="Account name" required></div>
@@ -208,7 +248,8 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             ${focusCreds.map((c) => renderCredRow(pfx, csrfToken, c)).join("") || `<div class="empty"><p>No credentials for this provider.</p></div>`}
           </div>
         </section>
-      ` : ""}
+      `;
+      })() : ""}
     `;
   } else if (section === "credentials" || section === "credential_detail") {
     const focusCred = subId ? snap.credentials.find((c) => c.id === subId) : null;
@@ -224,19 +265,32 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       </section>
       ${focusCred ? `
         <section class="card mt-4">
-          <div class="card-head"><div><h2>Model quotas</h2></div></div>
-          <div class="table-responsive">
-            <table class="table">
+          <div class="card-head"><div><h2>Model quotas</h2><p>Edit RPM, RPD, TPM, or concurrency limits per model.</p></div></div>
+          <div class="card-body">
+            <form method="post" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(focusCred.id)}/quotas" class="stack mb-3">
+              <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+              <div class="form-grid">
+                <div class="field"><label>Model ID</label><input class="input mono" name="model_id" placeholder="gemini-2.5-flash" required></div>
+                <div class="field"><label>RPM limit</label><input class="input" type="number" name="rpm_limit" placeholder="e.g. 15"></div>
+                <div class="field"><label>RPD limit</label><input class="input" type="number" name="rpd_limit" placeholder="e.g. 1500"></div>
+                <div class="field"><label>TPM limit</label><input class="input" type="number" name="tpm_limit" placeholder="e.g. 250000"></div>
+                <div class="field"><label>Concurrency</label><input class="input" type="number" name="concurrency_limit" placeholder="e.g. 2"></div>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">Save quota</button>
+            </form>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
               <thead><tr><th>Model</th><th>RPM</th><th>RPD</th><th>TPM</th><th>Concurrency</th><th>Mode</th></tr></thead>
               <tbody>
                 ${snap.quotas.filter((q) => q.credential_id === focusCred.id).map((q) => `
                   <tr>
-                    <td><code>${escapeHtml(q.model_id)}</code></td>
-                    <td>${q.rpm_usage ?? 0} / ${q.rpm_limit ?? "∞"}</td>
-                    <td>${q.rpd_usage ?? 0} / ${q.rpd_limit ?? "∞"}</td>
-                    <td>${q.tpm_usage ?? 0} / ${q.tpm_limit ?? "∞"}</td>
-                    <td>${q.concurrency_limit ?? "∞"}</td>
-                    <td>${escapeHtml(q.quota_mode || "auto")}</td>
+                    <td data-label="Model"><code>${escapeHtml(q.model_id)}</code></td>
+                    <td data-label="RPM">${q.rpm_usage ?? 0} / ${q.rpm_limit ?? "∞"}</td>
+                    <td data-label="RPD">${q.rpd_usage ?? 0} / ${q.rpd_limit ?? "∞"}</td>
+                    <td data-label="TPM">${q.tpm_usage ?? 0} / ${q.tpm_limit ?? "∞"}</td>
+                    <td data-label="Concurrency">${q.concurrency_limit ?? "∞"}</td>
+                    <td data-label="Mode">${escapeHtml(q.quota_mode || "auto")}</td>
                   </tr>
                 `).join("") || `<tr><td colspan="6">No quota rows for this credential.</td></tr>`}
               </tbody>
@@ -253,8 +307,8 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       <header class="page-head"><div><p class="eyebrow">AI Gateway</p><h1>${escapeHtml(title)}</h1><p class="page-subtitle">${enabledModels.length} enabled / ${snap.models.length} total models in Supabase catalog.</p></div></header>
       ${renderAiSubnav(pfx, "catalog")}
       <section class="card">
-        <div class="table-responsive">
-          <table class="table">
+        <div class="table-wrap">
+          <table class="data-table">
             <thead><tr><th>Provider</th><th>Model ID</th><th>Display Name</th><th>Context</th><th>Max Out</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>
               ${list.map((m) => `
@@ -266,7 +320,7 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
                   <td>${m.max_output_tokens ? Number(m.max_output_tokens).toLocaleString() : "—"}</td>
                   <td><span class="status-label ${m.enabled ? "status-ok" : "status-warn"}">${m.enabled ? "Enabled" : "Disabled"}</span></td>
                   <td>
-                    <form method="POST" action="${escapeHtml(pfx)}/ai/models/${encodeURIComponent(m.id)}/toggle" class="d-inline">
+                    <form method="POST" action="${escapeHtml(pfx)}/ai/models/${encodeURIComponent(m.id)}/toggle" class="inline-form">
                       <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
                       <button type="submit" class="btn btn-sm btn-ghost">${m.enabled ? "Disable" : "Enable"}</button>
                     </form>
@@ -286,6 +340,27 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       <header class="page-head"><div><p class="eyebrow">AI Gateway</p><h1>${escapeHtml(title)}</h1><p class="page-subtitle">Profile routes map <code>/p/{project}/{slug}/v1</code> to provider credentials and models.</p></div></header>
       ${renderAiSubnav(pfx, "profiles")}
       <div class="stack">
+        ${!focusProfile ? `
+        <section class="card mb-3">
+          <details class="panel panel--full">
+            <summary>Create model profile</summary>
+            <div class="details-body">
+              <form method="post" action="${escapeHtml(pfx)}/ai/profiles" class="stack">
+                <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+                <div class="form-grid">
+                  <div class="field"><label>Name</label><input class="input" name="name" placeholder="Fast Coding" required></div>
+                  <div class="field"><label>Slug</label><input class="input mono" name="slug" placeholder="fast-coding" required></div>
+                  <div class="field"><label>Provider key</label><input class="input mono" name="provider_key" placeholder="gemini" list="ai-provider-keys" required><datalist id="ai-provider-keys">${providerKeys.map((k) => `<option value="${escapeHtml(k)}"></option>`).join("")}</datalist></div>
+                  <div class="field"><label>Model ID</label><input class="input mono" name="model_id" placeholder="gemini-2.5-flash" required></div>
+                  <div class="field"><label>Rotation</label><select class="input" name="credential_rotation"><option value="lru">lru</option><option value="round_robin">round_robin</option><option value="priority">priority</option></select></div>
+                  <div class="field"><label>Priority</label><input class="input" type="number" name="priority" value="100"></div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Create profile</button>
+              </form>
+            </div>
+          </details>
+        </section>
+        ` : ""}
         ${list.map((p) => {
           const profileTokens = snap.tokens.filter((t) => t.profile_id === p.id);
           const profileBase = `${baseUrl}/p/${encodeURIComponent(projectId)}/${encodeURIComponent(p.slug)}/v1`;
@@ -298,7 +373,7 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
                 </div>
                 <div class="list-actions">
                   <span class="status-label ${p.enabled ? "status-ok" : "status-warn"}">${p.enabled ? "Enabled" : "Disabled"}</span>
-                  <form method="POST" action="${escapeHtml(pfx)}/ai/profiles/${encodeURIComponent(p.id)}/toggle" class="d-inline">
+                  <form method="POST" action="${escapeHtml(pfx)}/ai/profiles/${encodeURIComponent(p.id)}/toggle" class="inline-form">
                     <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
                     <button type="submit" class="btn btn-sm btn-ghost">${p.enabled ? "Disable" : "Enable"}</button>
                   </form>
@@ -312,7 +387,7 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
                     ${profileTokens.map((t) => `
                       <div class="list-item">
                         <div><strong>${escapeHtml(t.name || "Token")}</strong> <code>${escapeHtml(t.prefix || "am_pt_")}…</code> <small class="muted">${timeago(t.created_at)}</small></div>
-                        <form method="POST" action="${escapeHtml(pfx)}/ai/profiles/${encodeURIComponent(p.id)}/tokens/${encodeURIComponent(t.id)}/delete" class="d-inline">
+                        <form method="POST" action="${escapeHtml(pfx)}/ai/profiles/${encodeURIComponent(p.id)}/tokens/${encodeURIComponent(t.id)}/delete" class="inline-form">
                           <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
                           <button type="submit" class="btn btn-sm btn-danger">Revoke</button>
                         </form>
@@ -337,8 +412,8 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       <header class="page-head"><div><p class="eyebrow">AI Gateway</p><h1>Error Logs</h1><p class="page-subtitle">Most recent ${snap.errors.length} upstream/gateway error records.</p></div></header>
       ${renderAiSubnav(pfx, "errors")}
       <section class="card">
-        <div class="table-responsive">
-          <table class="table">
+        <div class="table-wrap">
+          <table class="data-table">
             <thead><tr><th>Provider</th><th>Model</th><th>Stage</th><th>Code</th><th>HTTP</th><th>Count</th><th>Message</th><th>Updated</th></tr></thead>
             <tbody>
               ${snap.errors.map((e) => `
@@ -381,8 +456,8 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       </section>
       <section class="card">
         <div class="card-head"><div><h2>Supervised requests (${snap.supRequests.length})</h2></div></div>
-        <div class="table-responsive">
-          <table class="table">
+        <div class="table-wrap">
+          <table class="data-table">
             <thead><tr><th>Request ID</th><th>Mode</th><th>Model</th><th>Backend</th><th>Provider</th><th>Persistence</th><th>Delivery</th><th>Tokens</th><th>Error</th><th>When</th></tr></thead>
             <tbody>
               ${snap.supRequests.map((r) => `
@@ -413,6 +488,9 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
     csrfToken,
     baseUrl,
     projectPrefix: pfx,
+    currentProject,
+    projectChoices,
+    activePath,
     body,
     environment,
     staticVersion,
@@ -437,11 +515,11 @@ function renderCredRow(pfx, csrfToken, c) {
         </div>
       </div>
       <div class="list-actions">
-        <form method="POST" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}/toggle" class="d-inline">
+        <form method="POST" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}/toggle" class="inline-form">
           <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
           <button type="submit" class="btn btn-sm btn-ghost">${c.enabled ? "Disable" : "Enable"}</button>
         </form>
-        <form method="POST" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}/delete" class="d-inline">
+        <form method="POST" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}/delete" class="inline-form">
           <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
           <button type="submit" class="btn btn-sm btn-danger">Delete</button>
         </form>
@@ -565,7 +643,214 @@ export async function handleAiAction(request, env, authSession, projectId, ctx, 
       return redirectWithSession(`${pfx}/ai/profiles/detail/${encodeURIComponent(decodeURIComponent(tokenDelete[1]))}`, authSession, env);
     }
 
-    flash(authSession, "Action is not yet supported on the edge console.", "info");
+    // Create custom provider
+    if (path.endsWith("/ai/providers/custom")) {
+      const providerKey = String(form.get("provider_key") || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+      const name = String(form.get("name") || providerKey).trim();
+      const adapter = String(form.get("adapter") || "openai_compatible").trim();
+      const baseUrlVal = String(form.get("base_url") || "").trim();
+      const modelsPath = String(form.get("models_path") || "/models").trim() || "/models";
+      const notes = String(form.get("notes") || "").trim();
+      if (!providerKey || !baseUrlVal) {
+        flash(authSession, "Provider key and base URL are required.", "error");
+        return redirectWithSession(`${pfx}/ai/providers`, authSession, env);
+      }
+      const now = new Date().toISOString();
+      const existing = await sbSelect(sbUrl, srk, "ai_custom_providers", {
+        select: "id",
+        filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` },
+        limit: 1,
+      }).catch(() => []);
+      const record = {
+        project_id: projectId,
+        provider_key: providerKey,
+        name,
+        adapter,
+        base_url: baseUrlVal,
+        models_path: modelsPath,
+        streaming: true,
+        enabled: true,
+        notes,
+        updated_at: now,
+      };
+      if (Array.isArray(existing) && existing[0]) {
+        await sbUpdate(sbUrl, srk, "ai_custom_providers", existing[0].id, record);
+      } else {
+        await sbInsert(sbUrl, srk, "ai_custom_providers", { id: crypto.randomUUID(), ...record, created_at: now });
+      }
+      flash(authSession, `Custom provider "${providerKey}" saved.`, "success");
+      return redirectWithSession(`${pfx}/ai/providers/${encodeURIComponent(providerKey)}`, authSession, env);
+    }
+
+    // Save provider config override
+    const provConfig = path.match(/\/ai\/providers\/([^/]+)\/config$/);
+    if (provConfig) {
+      const providerKey = decodeURIComponent(provConfig[1]);
+      const baseUrlVal = String(form.get("base_url") || "").trim() || null;
+      const discoveryUrl = String(form.get("discovery_url") || "").trim() || null;
+      const notes = String(form.get("notes") || "").trim() || null;
+      const now = new Date().toISOString();
+      const existing = await sbSelect(sbUrl, srk, "ai_provider_configs", {
+        select: "id",
+        filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` },
+        limit: 1,
+      }).catch(() => []);
+      const patch = { base_url: baseUrlVal, discovery_url: discoveryUrl, notes, enabled: true, updated_at: now };
+      if (Array.isArray(existing) && existing[0]) {
+        await sbUpdate(sbUrl, srk, "ai_provider_configs", existing[0].id, patch);
+      } else {
+        await sbInsert(sbUrl, srk, "ai_provider_configs", { id: crypto.randomUUID(), project_id: projectId, provider_key: providerKey, ...patch });
+      }
+      flash(authSession, `Configuration saved for ${providerKey}.`, "success");
+      return redirectWithSession(`${pfx}/ai/providers/${encodeURIComponent(providerKey)}`, authSession, env);
+    }
+
+    // Discover models for a provider
+    const provDiscover = path.match(/\/ai\/providers\/([^/]+)\/discover$/);
+    if (provDiscover) {
+      const providerKey = decodeURIComponent(provDiscover[1]);
+      const [cfgRows, customRows, credRows] = await Promise.all([
+        sbSelect(sbUrl, srk, "ai_provider_configs", { select: "base_url,discovery_url", filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` }, limit: 1 }).catch(() => []),
+        sbSelect(sbUrl, srk, "ai_custom_providers", { select: "base_url,models_path,adapter", filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` }, limit: 1 }).catch(() => []),
+        sbSelect(sbUrl, srk, "ai_provider_credentials", { select: "secret_encrypted", filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}`, enabled: "eq.true" }, order: "priority.asc", limit: 1 }).catch(() => []),
+      ]);
+      const cfg = Array.isArray(cfgRows) && cfgRows[0] ? cfgRows[0] : {};
+      const custom = Array.isArray(customRows) && customRows[0] ? customRows[0] : {};
+      const defaultBases = {
+        openai: "https://api.openai.com/v1",
+        groq: "https://api.groq.com/openai/v1",
+        openrouter: "https://openrouter.ai/api/v1",
+        gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+        mistral: "https://api.mistral.ai/v1",
+        cerebras: "https://api.cerebras.ai/v1",
+        deepseek: "https://api.deepseek.com/v1",
+      };
+      const base = (cfg.discovery_url || cfg.base_url || custom.base_url || defaultBases[providerKey] || "").replace(/\/+$/, "");
+      if (!base) {
+        flash(authSession, `Set a Base URL or Discovery URL for ${providerKey} first.`, "error");
+        return redirectWithSession(`${pfx}/ai/providers/${encodeURIComponent(providerKey)}`, authSession, env);
+      }
+      const modelsUrl = cfg.discovery_url ? base : `${base}${custom.models_path || "/models"}`;
+      const headers = { accept: "application/json" };
+      if (Array.isArray(credRows) && credRows[0]?.secret_encrypted) {
+        const { fernetDecrypt } = await import("../auth.js");
+        try {
+          const apiKey = await fernetDecrypt(credRows[0].secret_encrypted, env.SECRET_KEY || "default-secret");
+          headers.authorization = `Bearer ${apiKey}`;
+        } catch (_) {}
+      }
+      const resp = await fetch(modelsUrl, { headers });
+      if (!resp.ok) {
+        flash(authSession, `Model discovery failed for ${providerKey} (HTTP ${resp.status}).`, "error");
+        return redirectWithSession(`${pfx}/ai/providers/${encodeURIComponent(providerKey)}`, authSession, env);
+      }
+      const data = await resp.json().catch(() => ({}));
+      const list = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
+      const existingModels = await sbSelect(sbUrl, srk, "ai_models", {
+        select: "provider_model_id",
+        filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` },
+        limit: 500,
+      }).catch(() => []);
+      const existingIds = new Set((Array.isArray(existingModels) ? existingModels : []).map((m) => m.provider_model_id));
+      const now = new Date().toISOString();
+      let added = 0;
+      for (const m of list.slice(0, 100)) {
+        const id = String(m.id || m.name || "").trim();
+        if (!id || existingIds.has(id)) continue;
+        await sbInsert(sbUrl, srk, "ai_models", {
+          id: crypto.randomUUID(),
+          project_id: projectId,
+          provider_key: providerKey,
+          provider_model_id: id,
+          display_name: String(m.display_name || m.name || id),
+          enabled: true,
+          source: "discovered",
+          discovered_at: now,
+          updated_at: now,
+        }).catch(() => {});
+        added++;
+      }
+      flash(authSession, `Discovered ${list.length} models for ${providerKey} (${added} new).`, "success");
+      return redirectWithSession(`${pfx}/ai/providers/${encodeURIComponent(providerKey)}`, authSession, env);
+    }
+
+    // Save credential model quota
+    const credQuota = path.match(/\/ai\/credentials\/([^/]+)\/quotas$/);
+    if (credQuota) {
+      const credId = decodeURIComponent(credQuota[1]);
+      const modelId = String(form.get("model_id") || "").trim();
+      const numOrNull = (v) => {
+        const s = String(v || "").trim();
+        if (!s) return null;
+        const n = parseInt(s, 10);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      if (!modelId) {
+        flash(authSession, "Model ID is required.", "error");
+        return redirectWithSession(`${pfx}/ai/credentials/${encodeURIComponent(credId)}`, authSession, env);
+      }
+      const credRows = await sbSelect(sbUrl, srk, "ai_provider_credentials", { select: "provider_key", filters: { id: `eq.${credId}` }, limit: 1 });
+      const providerKey = credRows?.[0]?.provider_key || "";
+      const existing = await sbSelect(sbUrl, srk, "ai_credential_model_quotas", {
+        select: "id",
+        filters: { project_id: `eq.${projectId}`, credential_id: `eq.${credId}`, model_id: `eq.${modelId}` },
+        limit: 1,
+      }).catch(() => []);
+      const patch = {
+        rpm_limit: numOrNull(form.get("rpm_limit")),
+        rpd_limit: numOrNull(form.get("rpd_limit")),
+        tpm_limit: numOrNull(form.get("tpm_limit")),
+        concurrency_limit: numOrNull(form.get("concurrency_limit")),
+        enabled: true,
+        quota_mode: "manual",
+      };
+      if (Array.isArray(existing) && existing[0]) {
+        await sbUpdate(sbUrl, srk, "ai_credential_model_quotas", existing[0].id, patch);
+      } else {
+        await sbInsert(sbUrl, srk, "ai_credential_model_quotas", {
+          id: crypto.randomUUID(),
+          project_id: projectId,
+          provider_key: providerKey,
+          credential_id: credId,
+          model_id: modelId,
+          ...patch,
+        });
+      }
+      flash(authSession, `Quota saved for ${modelId}.`, "success");
+      return redirectWithSession(`${pfx}/ai/credentials/${encodeURIComponent(credId)}`, authSession, env);
+    }
+
+    // Create model profile
+    if (path.endsWith("/ai/profiles")) {
+      const name = String(form.get("name") || "").trim();
+      const slug = String(form.get("slug") || name).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+      const providerKey = String(form.get("provider_key") || "").trim();
+      const modelId = String(form.get("model_id") || "").trim();
+      const rotation = String(form.get("credential_rotation") || "lru").trim();
+      const priority = parseInt(String(form.get("priority") || "100"), 10) || 100;
+      if (!name || !slug || !providerKey || !modelId) {
+        flash(authSession, "Name, slug, provider key, and model ID are required.", "error");
+        return redirectWithSession(`${pfx}/ai/profiles`, authSession, env);
+      }
+      const now = new Date().toISOString();
+      const created = await sbInsert(sbUrl, srk, "ai_model_profiles", {
+        id: crypto.randomUUID(),
+        project_id: projectId,
+        provider_key: providerKey,
+        slug,
+        name,
+        model_id: modelId,
+        credential_rotation: rotation,
+        priority,
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+      });
+      flash(authSession, `Profile "${name}" created.`, "success");
+      return redirectWithSession(`${pfx}/ai/profiles/detail/${encodeURIComponent(created?.id || "")}`, authSession, env);
+    }
+
+    flash(authSession, "Unsupported AI action.", "error");
     return redirectWithSession(`${pfx}/ai`, authSession, env);
   } catch (err) {
     flash(authSession, `Operation failed: ${String(err?.message || err)}`, "error");

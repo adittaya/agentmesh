@@ -95,14 +95,16 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
   const targetProject = authSession.oauth_project_id || projectId;
   const redirectUri = authSession.oauth_redirect_uri || defaultRedirectUri(ctx.baseUrl, pfx);
 
+  const returnPath = authSession.oauth_return_path || `${pfx}/connections`;
   delete authSession.oauth_state;
   delete authSession.oauth_project_id;
   delete authSession.oauth_redirect_uri;
   delete authSession.oauth_created_at;
+  delete authSession.oauth_return_path;
 
   if (!code || !state || !expectedState || state !== expectedState || (Date.now() - createdAt > 10 * 60 * 1000)) {
     flash(authSession, "Invalid or expired Google OAuth state. Please try again.", "error");
-    return redirectWithSession(`${pfx}/connections`, authSession, env);
+    return redirectWithSession(returnPath, authSession, env);
   }
 
   try {
@@ -162,7 +164,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
     const existing = account
       ? await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", {
           select: "id",
-          filters: { project_id: `eq.${targetProject}`, provider: "eq.google", account: `eq.${account}` },
+          filters: { project_id: `eq.${targetProject}`, provider: "in.(google,colab)", account: `eq.${account}` },
           limit: 1,
         }).catch(() => [])
       : [];
@@ -198,5 +200,5 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
   } catch (err) {
     flash(authSession, `Google callback failed: ${String(err?.message || err)}`, "error");
   }
-  return redirectWithSession(`${pfx}/connections`, authSession, env);
+  return redirectWithSession(returnPath, authSession, env);
 }

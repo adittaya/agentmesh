@@ -10,6 +10,8 @@ export async function renderAgentGuide({
   csrfToken = "",
   baseUrl = "",
   projectPrefix = "",
+  currentProject = null,
+  projectChoices = [],
   flashes = [],
   environment = "production",
   staticVersion = "0000000000",
@@ -17,7 +19,7 @@ export async function renderAgentGuide({
   let keys = [];
   try {
     const rows = await sbSelect(supabaseUrl, serviceRoleKey, "api_keys", {
-      select: "*",
+      select: "id,name,prefix,scopes,expires_at,revoked_at",
       filters: { project_id: `eq.${projectId}`, revoked_at: "is.null" },
       order: "created_at.desc",
     });
@@ -28,40 +30,57 @@ export async function renderAgentGuide({
   } catch (_) {}
 
   const activeKey = keys[0];
-  const agentPrompt = `AgentMesh agent setup for project "${escapeHtml(projectId)}".
+  const keyPlaceholder = activeKey ? `${activeKey.prefix || "sc_"}...YOUR_KEY` : "YOUR_KEY";
+  const mcpUrl = `${baseUrl}${projectPrefix}/MCP`;
+  const keysUrl = `${baseUrl}${projectPrefix}/keys`;
+  const agentPrompt = `AgentMesh agent setup for project "${projectId}".
 
-Connection URL: ${baseUrl}${projectPrefix}/MCP
-Access key: ${activeKey ? `sc_...${activeKey.id.slice(-8)}` : "none - create one at ${baseUrl}${projectPrefix}/keys"}
+Connection URL: ${mcpUrl}
+Access key: ${activeKey ? `${keyPlaceholder} (active key "${activeKey.name || "API key"}" — paste the secret saved when you created it, or create a new one at ${keysUrl})` : `none — create one at ${keysUrl}`}
 
-To connect an agent, use the MCP endpoint above with your access key as a Bearer token, or use the connection link from your active key.
-`;
+To connect an agent:
+1. Send Authorization: Bearer <YOUR_KEY> to ${mcpUrl}
+2. Or pass ?token=<YOUR_KEY> on ${mcpUrl}?token=<YOUR_KEY>
+3. For AI gateway requests, set base URL to ${baseUrl}/v1`;
 
   const agentMdPath = `${projectPrefix}/agent.md`;
 
   const body = `
+    <header class="page-head">
+      <div>
+        <p class="eyebrow">Agent &amp; API</p>
+        <h1>Agent setup</h1>
+        <p class="page-subtitle">Connect any MCP-capable coding agent to project <code>${escapeHtml(projectId)}</code>.</p>
+      </div>
+      <div class="action-row">
+        <a class="btn btn-sm" href="${escapeHtml(projectPrefix)}/keys">Access keys</a>
+        <a class="btn btn-sm btn-ghost" href="${escapeHtml(projectPrefix)}/mcp">MCP endpoints</a>
+      </div>
+    </header>
+
     <section class="card" aria-label="MCP connection">
       <div class="card-head"><div><h2>Path 1 · Connection link</h2><p>One URL for agents that accept a connection string</p></div></div>
       <div class="card-body">
         ${activeKey ? `
-        <div class="copy-field"><code>${escapeHtml(`${baseUrl}${projectPrefix}/MCP?token=${activeKey.id}`)}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(`${baseUrl}${projectPrefix}/MCP?token=${activeKey.id}`)}">Copy</button></div>
+        <div class="copy-field"><code>${escapeHtml(`${mcpUrl}?token=YOUR_KEY`)}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(`${mcpUrl}?token=YOUR_KEY`)}">Copy</button></div>
         <div class="list-actions mt-3">
-          <a class="btn btn-sm" href="${escapeHtml(`${baseUrl}${projectPrefix}/MCP?token=${activeKey.id}`)}" target="_blank" rel="noreferrer">Open connection</a>
-          <a class="btn btn-sm btn-ghost" href="${projectPrefix}/mcp">Manage connections</a>
+          <a class="btn btn-sm" href="${escapeHtml(projectPrefix)}/keys">Create or copy key</a>
+          <a class="btn btn-sm btn-ghost" href="${escapeHtml(projectPrefix)}/mcp">Manage connections</a>
         </div>
-        <p class="hint mt-2">Anyone with this link can use it until the key expires or is revoked. The key is already in the URL, so do not send an Authorization header.</p>
+        <p class="hint mt-2">Active key: <strong>${escapeHtml(activeKey.name || "API key")}</strong> (<code>${escapeHtml(activeKey.prefix || "sc_…")}</code>). Full secrets are shown once at creation time for security; replace <code>YOUR_KEY</code> with your saved secret.</p>
         ` : `
-        <p class="hint">No access key yet. <a href="${projectPrefix}/keys">Create an access key</a> to get a connection link.</p>
+        <p class="hint">No access key yet. <a href="${escapeHtml(projectPrefix)}/keys">Create an access key</a> to get a connection link.</p>
         `}
       </div>
     </section>
 
     <section class="card">
       <div class="card-head"><div><h2>Path 2 · Agent prompt</h2><p>Alternative to the connection link — paste into a new agent session</p></div>
-      <button type="button" class="btn btn-sm" data-copy="Agent prompt">Copy</button>
+      <button type="button" class="btn btn-sm" data-copy="${escapeHtml(agentPrompt)}">Copy</button>
       </div>
       <div class="card-body">
         <pre class="code-block large">${escapeHtml(agentPrompt)}</pre>
-        <p class="hint mt-2">This text contains a live key, so treat it like a password.</p>
+        <p class="hint mt-2">Replace <code>YOUR_KEY</code> with your active bearer secret before pasting.</p>
       </div>
     </section>
 
@@ -72,9 +91,9 @@ To connect an agent, use the MCP endpoint above with your access key as a Bearer
           <div class="list-actions">
             <a class="btn btn-sm" href="${escapeHtml(agentMdPath)}" target="_blank" rel="noreferrer">agent.md</a>
             <a class="btn btn-sm btn-ghost" href="/docs" target="_blank" rel="noreferrer">API docs</a>
-            <a class="btn btn-sm btn-ghost" href="${projectPrefix}/developer">Developer tools</a>
+            <a class="btn btn-sm btn-ghost" href="${escapeHtml(projectPrefix)}/developer">Developer tools</a>
           </div>
-          <p class="hint mt-3">Public MCP URLs such as <code>${escapeHtml(baseUrl)}/MCP</code> are controlled by the switches in <a href="${projectPrefix}/connections">Connected accounts</a> and need no Authorization header.</p>
+          <p class="hint mt-3">Public MCP URLs such as <code>${escapeHtml(baseUrl)}/MCP</code> require a valid access key via <code>Authorization: Bearer YOUR_KEY</code> or <code>?token=YOUR_KEY</code>.</p>
         </div>
       </details>
     </section>
@@ -87,6 +106,8 @@ To connect an agent, use the MCP endpoint above with your access key as a Bearer
     csrfToken,
     baseUrl,
     projectPrefix,
+    currentProject,
+    projectChoices,
     body,
     environment,
     staticVersion,
