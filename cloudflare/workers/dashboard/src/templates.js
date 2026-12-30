@@ -186,6 +186,8 @@ export function authLayout({
   </main>
 
   <footer class="auth-footer">
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
     <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
     <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a>
   </footer>
@@ -326,6 +328,8 @@ export function baseLayout({
   </main>
 
   <footer class="footer">
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
     <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
     <a href="/agent.md" target="_blank" rel="noreferrer">agent.md</a>
   </footer>

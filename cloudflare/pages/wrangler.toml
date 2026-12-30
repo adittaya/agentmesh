@@ -4,8 +4,10 @@
 # `_worker.js` in advanced mode. Adding a Pages config makes these bindings
 # explicit so the edge can dual-write artifact metadata to D1 (Phase 3).
 #
-# Secrets (LEGACY_ORIGINS, S3_*) are managed separately with
-# `wrangler pages secret put` and are never stored here.
+# Secrets (LEGACY_ORIGINS, S3_*, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET) are
+# managed separately with `wrangler pages secret put` and are never stored here.
+# The shared Google OAuth client is configured once in Cloudflare Worker secrets;
+# no project-level client ID or secret is stored in the database.
 #
 # Deploy with:
 #   cd cloudflare && npm install

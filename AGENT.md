@@ -432,22 +432,31 @@ by-token download public.
 
 ## 7. Website control plane
 
-- Legacy dashboard (Render): `/dashboard`, `/keys`, `/files`, `/mcp`,
-  `/connections`, `/agent-guide`.
+- Cloudflare Dashboard Worker: `/`, `/dashboard`, `/keys`, `/files`, `/mcp`,
+  `/connections`, `/agent-guide`, `/privacy`, `/terms`. Public `/`, `/privacy`,
+  and `/terms` pages are available without a session for Google OAuth
+  verification; signed-in `/` redirects to `/dashboard`.
 - Edge-native console (Pages/D1): `/console` and `/api/console/*`.
-- `/console` manages the owner account, Google OAuth client id/secret and
-  redirect URI, Google connections, and MCP endpoint URLs. Secrets are stored
-  AES-256-GCM encrypted (`v1:` prefix) with `AUTH_SECRET`; the browser never
-  receives them back.
+- Google OAuth uses one deployment-wide Web client configured in Cloudflare
+  Worker secrets (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`). There are no
+  per-project OAuth client IDs or secrets in the UI or database. Every project
+  uses the same client and has its own redirect URI
+  (`/{project}/auth/google/callback`) and encrypted provider tokens.
+- `/console` manages the owner account, Google connections, and MCP endpoint
+  URLs. Provider credentials are stored AES-256-GCM encrypted (`v1:` prefix)
+  with `AUTH_SECRET`; the browser never receives them back.
 - Edge sessions: opaque random tokens stored only as SHA-256 hashes in D1
   (`edge_sessions`), cookie `agentmesh_edge_session`, HttpOnly/Secure/SameSite=Lax,
   12h. PBKDF2-SHA256 uses 100k iterations (Cloudflare WebCrypto cap); legacy
   240k Python hashes are verified once through the backend and rehashed to 100k.
 - OAuth flow: `/auth/google/start` → Google → `/auth/google/callback` (or
   `/{project}/auth/google/callback`). Edge console starts use `?edge=1` so the
-  legacy dashboard's Connect button is not intercepted.
+  dashboard's Connect button is not intercepted.
+- OAuth scopes are fixed to `openid`, `userinfo.email`, `colaboratory`,
+  `drive.readonly`, and `drive.file`. Full `auth/drive` is never requested.
 - Migrated Python/Fernet provider tokens cannot be decrypted at the edge:
-  re-enter the Google client secret and reconnect Google once in `/console`.
+  reconnect the affected Google/GitHub account once in Connected accounts or
+  `/console`. The OAuth client itself is re-read from Cloudflare Worker secrets.
 - **Connections** chooses the active Colab/GitHub/Drive account; only one
   connection per provider is active, others remain standby. **MCP tool access**
   toggles apply to both dedicated and all-in-one MCP paths and to REST tool
@@ -470,19 +479,24 @@ npx --yes wrangler@4 d1 migrations apply agentmesh-db --remote \
 # Set secrets (read from stdin; never commit)
 openssl rand -base64 48 | \
   npx wrangler@4 pages secret put AUTH_SECRET --project-name agentmesh
-npx wrangler@4 pages secret put BACKEND_ORIGIN --project-name agentmesh
+npx wrangler@4 pages secret put GOOGLE_CLIENT_ID --project-name agentmesh
+npx wrangler@4 pages secret put GOOGLE_CLIENT_SECRET --project-name agentmesh
 # S3_ENDPOINT_URL, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
 # S3_REGION, S3_FORCE_PATH_STYLE likewise
 
-# Deploy the Pages worker + frontend
+# Set the shared Google OAuth client on the Dashboard Worker too
+npx wrangler@4 secret put GOOGLE_CLIENT_ID --config cloudflare/workers/dashboard/wrangler.toml
+npx wrangler@4 secret put GOOGLE_CLIENT_SECRET --config cloudflare/workers/dashboard/wrangler.toml
+
+# Deploy the Pages worker + frontend and Dashboard Worker
 npx wrangler@4 pages deploy cloudflare/pages \
   --project-name agentmesh --branch main
+npx wrangler@4 deploy --config cloudflare/workers/dashboard/wrangler.toml
 ```
 
-Render is configured to auto-deploy from `main`; pushing the backend commit
-starts its deploy. Keep disposable build output and caches under `/tmp` to
-preserve workspace disk space. Keep source and configuration changes in the
-repository.
+The live website is Cloudflare-native and has no Render auto-deploy or runtime
+fallback. Keep disposable build output and caches under `/tmp` to preserve
+workspace disk space. Keep source and configuration changes in the repository.
 
 Useful `make` targets: `test`, `node-test`, `lint`, `mcp-e2e`, `d1-export`,
 `d1-migrate`, `d1-migrations`, `https`.
@@ -527,7 +541,8 @@ Live checks:
 | `S3_REGION` | Usually `auto` |
 | `S3_FORCE_PATH_STYLE` | Usually `true` |
 | `S3_PUBLIC_URL` | Optional public object base |
-| `AUTH_SECRET` | Edge AES-256-GCM key for D1 edge-console OAuth secrets |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Deployment-wide Google OAuth Web client shared by all projects (Cloudflare Worker secrets on Dashboard Worker and Pages) |
+| `AUTH_SECRET` | Edge AES-256-GCM key for D1 edge-console provider credentials |
 | `BACKEND_ORIGIN` | Retired; no Render fallback exists |
 | `BRIDGE_*` | Retired; ignore |
 

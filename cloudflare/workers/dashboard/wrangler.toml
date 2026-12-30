@@ -22,6 +22,8 @@ DASHBOARD_AUTH_ENABLED = "false"
 #   SUPABASE_SERVICE_ROLE_KEY – Supabase REST access (service role)
 #   CONTROL_API_TOKEN        – static control-plane token for /auth/verify
 #   DASHBOARD_SECRET         – cookie signing secret
+#   GOOGLE_CLIENT_ID         – deployment-wide Google OAuth Web client ID
+#   GOOGLE_CLIENT_SECRET     – deployment-wide Google OAuth Web client secret
 
 [observability]
 enabled = true

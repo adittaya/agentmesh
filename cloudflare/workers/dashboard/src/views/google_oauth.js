@@ -3,22 +3,18 @@
  * Cloudflare-native /auth/google/start and /auth/google/callback routes.
  */
 
-import { fernetDecrypt, fernetEncrypt, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
+import { fernetEncrypt, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate } from "../supabase.js";
+import {
+  defaultGoogleRedirectUri,
+  getSharedGoogleClient,
+  GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE,
+  GOOGLE_SCOPE_STRING,
+} from "../google_config.js";
 
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
-const OAUTH_SECRET_REENTRY_MESSAGE =
-  "Stored Google OAuth client secret could not be decrypted with the current server key. Re-enter the Client secret in Connected accounts and save it again.";
-
-const DEFAULT_SCOPES = [
-  "openid",
-  "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/userinfo.profile",
-  "https://www.googleapis.com/auth/drive",
-  "https://www.googleapis.com/auth/colaboratory",
-];
 
 function googleAccountIdFromIdToken(idToken) {
   const parts = String(idToken || "").split(".");
@@ -46,52 +42,27 @@ async function redirectWithSession(url, session, env, status = 303) {
   return new Response(null, { status, headers });
 }
 
-function mergeScopes(raw) {
-  const set = new Set(DEFAULT_SCOPES);
-  for (const part of String(raw || "").split(/[\s,]+/)) {
-    const s = part.trim();
-    if (s) set.add(s);
-  }
-  return [...set].join(" ");
-}
-
-function defaultRedirectUri(baseUrl, projectPrefix) {
-  return `${baseUrl}${projectPrefix || ""}/auth/google/callback`;
-}
-
 export async function handleGoogleOAuthStart(request, env, authSession, projectId, ctx) {
   const pfx = ctx.projectPrefix || "";
   try {
-    const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
-      select: "id,client_id,client_secret_encrypted,redirect_uri,scopes",
-      filters: { project_id: `eq.${projectId}` },
-      limit: 1,
-    });
-    const cfg = Array.isArray(rows) ? rows[0] : null;
-    if (!cfg || !cfg.client_id || !cfg.client_secret_encrypted) {
-      flash(authSession, "Save your Google OAuth client ID and client secret first.", "error");
-      return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
-    }
-
-    try {
-      await fernetDecrypt(cfg.client_secret_encrypted, env.SECRET_KEY || "default-secret");
-    } catch (_) {
-      flash(authSession, OAUTH_SECRET_REENTRY_MESSAGE, "error");
+    const shared = getSharedGoogleClient(env);
+    if (!shared) {
+      flash(authSession, GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE, "error");
       return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
     }
 
     const state = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
-    const redirectUri = (cfg.redirect_uri || "").trim() || defaultRedirectUri(ctx.baseUrl, pfx);
+    const redirectUri = defaultGoogleRedirectUri(ctx.baseUrl, pfx);
     authSession.oauth_state = state;
     authSession.oauth_project_id = projectId;
     authSession.oauth_redirect_uri = redirectUri;
     authSession.oauth_created_at = Date.now();
 
     const params = new URLSearchParams({
-      client_id: cfg.client_id.trim(),
+      client_id: shared.clientId,
       redirect_uri: redirectUri,
       response_type: "code",
-      scope: mergeScopes(cfg.scopes),
+      scope: GOOGLE_SCOPE_STRING,
       access_type: "offline",
       prompt: "consent",
       include_granted_scopes: "true",
@@ -118,7 +89,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
   const expectedState = authSession.oauth_state || "";
   const createdAt = Number(authSession.oauth_created_at || 0);
   const targetProject = authSession.oauth_project_id || projectId;
-  const redirectUri = authSession.oauth_redirect_uri || defaultRedirectUri(ctx.baseUrl, pfx);
+  const redirectUri = authSession.oauth_redirect_uri || defaultGoogleRedirectUri(ctx.baseUrl, pfx);
 
   const returnPath = authSession.oauth_return_path || `${pfx}/connections`;
   delete authSession.oauth_state;
@@ -133,32 +104,20 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
   }
 
   try {
-    const rows = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
-      select: "client_id,client_secret_encrypted,redirect_uri",
-      filters: { project_id: `eq.${targetProject}` },
-      limit: 1,
-    });
-    const cfg = Array.isArray(rows) ? rows[0] : null;
-    if (!cfg || !cfg.client_id || !cfg.client_secret_encrypted) {
-      flash(authSession, "Google OAuth client configuration is missing.", "error");
-      return redirectWithSession(`${pfx}/connections`, authSession, env);
+    const shared = getSharedGoogleClient(env);
+    if (!shared) {
+      flash(authSession, GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE, "error");
+      return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
     }
 
     const secretKey = env.SECRET_KEY || "default-secret";
-    let clientSecret;
-    try {
-      clientSecret = await fernetDecrypt(cfg.client_secret_encrypted, secretKey);
-    } catch (_) {
-      flash(authSession, OAUTH_SECRET_REENTRY_MESSAGE, "error");
-      return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
-    }
     const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         code,
-        client_id: cfg.client_id.trim(),
-        client_secret: clientSecret,
+        client_id: shared.clientId,
+        client_secret: shared.clientSecret,
         redirect_uri: redirectUri,
         grant_type: "authorization_code",
       }).toString(),
@@ -169,7 +128,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
       if (oauthError === "invalid_client") {
         flash(
           authSession,
-          "Google rejected this OAuth client (invalid_client). Re-enter the current Client ID and Client secret in Connected accounts and save them again.",
+          "Google rejected this OAuth client (invalid_client). Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Cloudflare Worker secrets.",
           "error"
         );
         return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
@@ -177,7 +136,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
       if (oauthError === "redirect_uri_mismatch") {
         flash(
           authSession,
-          "Google rejected the redirect address. Copy the exact redirect URI from Connected accounts into your Google Cloud OAuth client.",
+          "Google rejected the redirect address. Copy the exact redirect URI from Connected accounts into the shared Google Cloud OAuth client.",
           "error"
         );
         return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
@@ -287,7 +246,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
     console.error("Google OAuth callback failed:", err?.message || err);
     flash(
       authSession,
-      "Google sign-in failed while finishing the connection. Check your OAuth Client ID and secret in Connected accounts and try again.",
+      "Google sign-in failed while finishing the connection. Check the Google OAuth Worker secrets and try again.",
       "error"
     );
   }

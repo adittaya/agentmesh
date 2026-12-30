@@ -15,6 +15,8 @@ import {
 import {
   buildAuthorizeUrl,
   defaultRedirectUri,
+  getOAuthConfig,
+  getOAuthSecret,
   mergeGoogleScopes,
   oauthStateValid,
   readCookie,
@@ -83,12 +85,40 @@ test('cookies are parsed and scoped securely', () => {
   assert.match(clearSessionCookie(), /Max-Age=0/);
 });
 
-test('Google scopes always include the required Colab scopes', () => {
-  const merged = mergeGoogleScopes('https://www.googleapis.com/auth/drive.readonly');
+test('Google scopes are fixed and never request full Drive access', () => {
+  const merged = mergeGoogleScopes('https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive');
   for (const scope of DEFAULT_GOOGLE_SCOPES.split(' ')) {
     assert.ok(merged.split(' ').includes(scope), `missing ${scope}`);
   }
-  assert.equal(mergeGoogleScopes(''), DEFAULT_GOOGLE_SCOPES);
+  assert.equal(merged, DEFAULT_GOOGLE_SCOPES);
+  assert.ok(DEFAULT_GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/colaboratory'));
+  assert.ok(DEFAULT_GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/drive.readonly'));
+  assert.ok(DEFAULT_GOOGLE_SCOPES.includes('https://www.googleapis.com/auth/drive.file'));
+  assert.ok(!DEFAULT_GOOGLE_SCOPES.split(' ').includes('https://www.googleapis.com/auth/drive'));
+});
+
+test('shared Google OAuth client comes from Worker secrets and ignores project rows', () => {
+  const sharedEnv = {
+    ...env,
+    GOOGLE_CLIENT_ID: 'shared-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'shared-client-secret',
+  };
+  const config = getOAuthConfig(sharedEnv, 'project-a', 'agentmesh.example');
+  assert.equal(config.client_id, 'shared-client.apps.googleusercontent.com');
+  assert.equal(config.configured, true);
+  assert.equal(config.secret_configured, true);
+  assert.equal(config.shared, true);
+  assert.equal(config.scopes, DEFAULT_GOOGLE_SCOPES);
+  assert.equal(
+    config.redirect_uri,
+    'https://agentmesh.example/project-a/auth/google/callback',
+  );
+  assert.equal(getOAuthSecret(sharedEnv), 'shared-client-secret');
+
+  const missing = getOAuthConfig(env, 'project-a', 'agentmesh.example');
+  assert.equal(missing.configured, false);
+  assert.equal(missing.client_id, '');
+  assert.throws(() => getOAuthSecret(env), /GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET/);
 });
 
 test('OAuth state is bound to the session and expires', () => {

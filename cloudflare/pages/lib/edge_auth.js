@@ -37,7 +37,8 @@ const DRIVE_SCOPES = [
 ];
 
 export const DEFAULT_GOOGLE_SCOPES = [...BASE_SCOPES, ...DRIVE_SCOPES].join(' ');
-const OPTIONAL_DRIVE_SCOPES = new Set(DRIVE_SCOPES);
+export const GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE =
+  'Google OAuth is not configured on the server. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as Cloudflare Worker secrets, then try again.';
 
 export function db(env) {
   if (!env || !env.DB) {
@@ -296,10 +297,11 @@ export function normalizeClientId(value) {
   return cleaned.replace(/\/+$/, '').trim();
 }
 
-export function mergeGoogleScopes(saved) {
-  const scopes = String(saved || '').split(/\s+/).filter(Boolean);
-  for (const scope of [...BASE_SCOPES, ...DRIVE_SCOPES]) if (!scopes.includes(scope)) scopes.push(scope);
-  return [...new Set(scopes)].join(' ');
+export function mergeGoogleScopes(_saved) {
+  // The app requests this fixed scope set for every project so it matches the
+  // Google OAuth verification request. Saved project-level scopes cannot widen
+  // or narrow it (in particular, full auth/drive is never requested).
+  return DEFAULT_GOOGLE_SCOPES;
 }
 
 export function defaultRedirectUri(host, projectId) {
@@ -308,77 +310,30 @@ export function defaultRedirectUri(host, projectId) {
   return `${root}/auth/google/callback`;
 }
 
-export async function getOAuthConfig(env, projectId, host = '') {
-  const row = await db(env).prepare('SELECT * FROM oauth_client_configs WHERE project_id = ?').bind(projectId).first();
-  const storedScopes = row ? row.scopes : '';
+export function getOAuthConfig(env, projectId, host = '') {
+  const clientId = normalizeClientId(env && env.GOOGLE_CLIENT_ID);
+  const clientSecret = String((env && env.GOOGLE_CLIENT_SECRET) || '').trim();
   return {
-    id: row ? row.id : '',
+    id: '',
     project_id: projectId,
-    client_id: row ? normalizeClientId(row.client_id) : '',
-    redirect_uri: (row && row.redirect_uri) || defaultRedirectUri(host || 'agentmesh-aoq.pages.dev', projectId),
-    scopes: mergeGoogleScopes(storedScopes),
-    secret_configured: !!(row && row.client_secret_encrypted),
-    secret_is_edge: !!(row && String(row.client_secret_encrypted).startsWith('v1:')),
-    configured: !!(row && row.client_id && row.client_secret_encrypted && String(row.client_secret_encrypted).startsWith('v1:')),
+    client_id: clientId,
+    redirect_uri: defaultRedirectUri(host || 'agentmesh-aoq.pages.dev', projectId),
+    scopes: DEFAULT_GOOGLE_SCOPES,
+    secret_configured: !!clientSecret,
+    secret_is_edge: true,
+    configured: !!(clientId && clientSecret),
+    shared: true,
   };
 }
 
-export async function getOAuthSecret(env, projectId) {
-  const row = await db(env).prepare('SELECT client_secret_encrypted FROM oauth_client_configs WHERE project_id = ?').bind(projectId).first();
-  if (!row || !row.client_secret_encrypted) {
-    const error = new Error('Google OAuth client is not configured for this project.');
+export function getOAuthSecret(env) {
+  const clientSecret = String((env && env.GOOGLE_CLIENT_SECRET) || '').trim();
+  if (!clientSecret) {
+    const error = new Error(GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE);
     error.code = 'google_oauth_not_configured';
     throw error;
   }
-  try {
-    return await decryptSecret(env, row.client_secret_encrypted);
-  } catch (err) {
-    const error = new Error('Re-enter the Google OAuth client secret in the edge console (the migrated secret uses the legacy Python key).');
-    error.code = 'google_secret_reentry_required';
-    throw error;
-  }
-}
-
-export async function saveOAuthConfig(env, projectId, fields) {
-  const clientId = normalizeClientId(fields.client_id);
-  const clientSecret = String(fields.client_secret || '').trim();
-  const redirectUri = String(fields.redirect_uri || '').trim();
-  const scopes = mergeGoogleScopes(fields.scopes || DEFAULT_GOOGLE_SCOPES);
-  if (!clientId || !redirectUri) {
-    const error = new Error('Client ID and redirect URI are required.');
-    error.code = 'oauth_config_incomplete';
-    throw error;
-  }
-  const existing = await db(env).prepare('SELECT * FROM oauth_client_configs WHERE project_id = ?').bind(projectId).first();
-  let encrypted = existing ? existing.client_secret_encrypted : '';
-  if (clientSecret) {
-    if (clientSecret.startsWith('GOCSPX-') === false && clientSecret.length < 10) {
-      const error = new Error('Client secret looks too short.');
-      error.code = 'oauth_config_invalid_secret';
-      throw error;
-    }
-    encrypted = await encryptSecret(env, clientSecret);
-  } else if (!encrypted || !String(encrypted).startsWith('v1:')) {
-    const error = new Error('A client secret is required for the first save.');
-    error.code = 'oauth_secret_required';
-    throw error;
-  }
-  const id = (existing && existing.id) || crypto.randomUUID();
-  const now = nowIso();
-  await db(env)
-    .prepare(
-      `INSERT INTO oauth_client_configs (id, project_id, client_id, client_secret_encrypted, redirect_uri, scopes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (project_id) DO UPDATE SET
-         client_id = excluded.client_id,
-         client_secret_encrypted = excluded.client_secret_encrypted,
-         redirect_uri = excluded.redirect_uri,
-         scopes = excluded.scopes,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(id, projectId, clientId, encrypted, redirectUri, scopes, now)
-    .run();
-  return getOAuthConfig(env, projectId, new URL(redirectUri).host);
+  return clientSecret;
 }
 
 // ── Google OAuth flow ───────────────────────────────────────────────────────
@@ -419,8 +374,8 @@ async function tokenRequest(body) {
 }
 
 export async function exchangeGoogleCode(env, projectId, code, redirectUri) {
-  const config = await getOAuthConfig(env, projectId);
-  const clientSecret = await getOAuthSecret(env, projectId);
+  const config = getOAuthConfig(env, projectId);
+  const clientSecret = getOAuthSecret(env);
   return tokenRequest({
     code,
     client_id: config.client_id,
@@ -604,8 +559,8 @@ export async function refreshGoogleToken(env, projectId, connection, storedInput
     error.code = 'google_reconnect_required';
     throw error;
   }
-  const config = await getOAuthConfig(env, projectId);
-  const clientSecret = await getOAuthSecret(env, projectId);
+  const config = getOAuthConfig(env, projectId);
+  const clientSecret = getOAuthSecret(env);
   const data = await tokenRequest({
     client_id: config.client_id,
     client_secret: clientSecret,

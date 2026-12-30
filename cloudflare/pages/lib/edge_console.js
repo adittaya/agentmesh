@@ -14,6 +14,7 @@ import {
   createOwner,
   createSession,
   currentSession,
+  defaultRedirectUri,
   deleteConnection,
   destroySession,
   exchangeGoogleCode,
@@ -23,7 +24,6 @@ import {
   nowIso,
   oauthStateValid,
   projectExists,
-  saveOAuthConfig,
   sessionCookie,
   setActiveConnection,
   setOAuthState,
@@ -120,7 +120,16 @@ export async function handleConsoleApi(request, env, url) {
       return await selectProject(request, env);
     }
     if (request.method === 'POST' && path === '/api/console/oauth-config') {
-      return await saveOAuth(request, env);
+      return json(
+        {
+          error: {
+            code: 'oauth_managed_in_worker_secrets',
+            message:
+              'Google OAuth is configured once with GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET Cloudflare Worker secrets. Per-project OAuth client settings are not stored.',
+          },
+        },
+        410,
+      );
     }
     const activate = path.match(/^\/api\/console\/connections\/([^/]+)\/activate$/);
     if (request.method === 'POST' && activate) {
@@ -245,33 +254,6 @@ async function selectProject(request, env) {
   return json({ ok: true, project_id: projectId });
 }
 
-async function saveOAuth(request, env) {
-  const session = await currentSession(env, request);
-  if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
-  const body = await readJson(request);
-  const projectId = String(body.project_id || session.projectId || 'default');
-  if (!(await projectExists(env, projectId))) {
-    return json({ error: { code: 'unknown_project', message: 'Unknown project.' } }, 404);
-  }
-  // Prefer the website store (MCP reads it); keep D1 as the offline fallback.
-  const synced = await backendJson(
-    request,
-    env,
-    `/${encodeURIComponent(projectId)}/api/v1/console/oauth-config`,
-    'POST',
-    body,
-  );
-  if (synced) {
-    if (!synced.ok) return json(synced.data, synced.status);
-    return json({
-      ok: true,
-      oauth: { ...(synced.data.oauth || {}), source: 'backend', secret_is_edge: true },
-    });
-  }
-  const oauth = await saveOAuthConfig(env, projectId, body);
-  return json({ ok: true, oauth });
-}
-
 async function activateConnection(request, env, url, id) {
   const session = await currentSession(env, request);
   if (!session) return json({ error: { code: 'unauthorized', message: 'Sign in first.' } }, 401);
@@ -314,8 +296,8 @@ export async function handleGoogleStart(request, env, url) {
   if (!session) return redirect('/console?login=1');
   const requested = String(url.searchParams.get('project') || session.projectId || 'default');
   const projectId = (await projectExists(env, requested)) ? requested : 'default';
-  const config = await getOAuthConfig(env, projectId, url.host);
-  if (!config.client_id || !config.secret_configured || !config.secret_is_edge) {
+  const config = getOAuthConfig(env, projectId, url.host);
+  if (!config.configured) {
     return redirect(`/console?oauth=config&project=${encodeURIComponent(projectId)}`);
   }
   const state = await setOAuthState(env, session.id, projectId, 'connect');
@@ -342,7 +324,8 @@ export async function handleGoogleCallback(request, env, url) {
   const code = url.searchParams.get('code') || '';
   if (!code) return redirect(`${back}&oauth=error&reason=code`);
   try {
-    const tokenData = await exchangeGoogleCode(env, projectId, code, '');
+    const redirectUri = defaultRedirectUri(url.host, projectId);
+    const tokenData = await exchangeGoogleCode(env, projectId, code, redirectUri);
     await storeGoogleConnection(env, projectId, tokenData);
     return redirect(`${back}&oauth=ok`);
   } catch (err) {
@@ -410,18 +393,15 @@ export function consoleHtml() {
 
     <section class="card">
       <h2>Google OAuth client</h2>
-      <p class="muted">Create an OAuth client in Google Cloud, then paste it here. Add the redirect URI below to <strong>Authorized redirect URIs</strong> in Google Cloud.</p>
-      <form id="oauth-form" class="stack">
-        <label>Client ID <input id="client_id" autocomplete="off" spellcheck="false" required></label>
-        <label>Client secret <input id="client_secret" type="password" autocomplete="new-password" spellcheck="false" placeholder="Leave blank to keep the saved secret"></label>
-        <label>Redirect URI <input id="redirect_uri" spellcheck="false" required></label>
-        <label>Scopes <input id="scopes" spellcheck="false"></label>
+      <p class="muted">Google OAuth is configured once for the whole deployment with Cloudflare Worker secrets <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code>. No project-level client ID or secret is stored here. Add the redirect URI below to <strong>Authorized redirect URIs</strong> in Google Cloud.</p>
+      <div class="stack">
         <div class="statusline">Status: <span id="oauth-status">not configured</span></div>
+        <label>Redirect URI <input id="redirect_uri" spellcheck="false" readonly></label>
+        <label>Required scopes <input id="scopes" spellcheck="false" readonly></label>
         <div class="actions">
-          <button type="submit">Save OAuth client</button>
           <a id="connect" class="button secondary" href="#">Connect Google</a>
         </div>
-      </form>
+      </div>
     </section>
 
     <section class="card">
@@ -632,15 +612,11 @@ function render() {
     return '<option value="' + esc(project.id) + '"' + selected + '>' + esc(project.name) + '</option>';
   }).join('');
   var oauth = state.oauth || {};
-  $('client_id').value = oauth.client_id || '';
-  $('client_secret').value = '';
   $('redirect_uri').value = oauth.redirect_uri || '';
   $('scopes').value = oauth.scopes || '';
   var status = $('oauth-status');
-  if (oauth.configured && oauth.source === 'backend') { status.textContent = 'configured (website / MCP)'; status.className = 'ok'; }
-  else if (oauth.configured) { status.textContent = 'configured (edge-encrypted)'; status.className = 'ok'; }
-  else if (oauth.client_id && oauth.secret_configured && !oauth.secret_is_edge) { status.textContent = 'secret needs re-entry (migrated key)'; status.className = 'warn'; }
-  else { status.textContent = 'not configured'; status.className = ''; }
+  if (oauth.configured) { status.textContent = 'configured (Cloudflare Worker secrets)'; status.className = 'ok'; }
+  else { status.textContent = 'not configured — add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to Cloudflare Worker secrets'; status.className = 'warn'; }
   var connectProject = encodeURIComponent(state.project_id);
   $('connect').href = state.backend_available
     ? '/auth/google/start?project=' + connectProject + '&next=' + encodeURIComponent('/console?project=' + state.project_id)
@@ -778,21 +754,6 @@ function wire() {
       await load();
     } catch (err) { notice($('auth-notice'), err.message, 'error'); }
   });
-  $('oauth-form').addEventListener('submit', async function (event) {
-    event.preventDefault();
-    notice($('app-notice'), '', '');
-    try {
-      await api('/api/console/oauth-config', 'POST', {
-        project_id: state.project_id,
-        client_id: $('client_id').value,
-        client_secret: $('client_secret').value,
-        redirect_uri: $('redirect_uri').value,
-        scopes: $('scopes').value
-      });
-      await load(state.project_id);
-      notice($('app-notice'), 'OAuth client saved.', 'ok');
-    } catch (err) { notice($('app-notice'), err.message, 'error'); }
-  });
   $('project').addEventListener('change', function () { refresh($('project').value); });
   $('refresh').addEventListener('click', function () { refresh(); });
   $('logout').addEventListener('click', async function () {
@@ -869,7 +830,7 @@ function wire() {
     await load(queryParam('project'));
     if (oauth === 'ok') notice($('app-notice'), 'Google account connected.', 'ok');
     else if (oauth === 'cancelled') notice($('app-notice'), 'Google authorization was cancelled.', 'error');
-    else if (oauth === 'config') notice($('app-notice'), 'Save a Google OAuth client before connecting.', 'error');
+    else if (oauth === 'config') notice($('app-notice'), 'Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to Cloudflare Worker secrets before connecting.', 'error');
     else if (oauth === 'error') notice($('app-notice'), 'Google connection failed (' + (queryParam('reason') || 'error') + ').', 'error');
   } catch (err) {
     notice($('auth-notice'), err.message, 'error');

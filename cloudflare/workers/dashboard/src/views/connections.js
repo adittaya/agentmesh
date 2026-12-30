@@ -3,6 +3,7 @@
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
 import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie, fernetDecrypt } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
+import { GOOGLE_SCOPE_STRING } from "../google_config.js";
 
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
@@ -27,19 +28,16 @@ export async function renderConnections({
   environment = "production",
   staticVersion = "0000000000",
   secretKey = "",
+  sharedOAuthConfigured = false,
+  sharedOAuthClientId = "",
 }) {
   let googleConnections = [];
   let githubConnections = [];
-  let oauthConfig = {
-    client_id: "",
-    client_secret: "",
-    redirect_uri: "",
-    scopes: "",
-    secret_configured: false,
-    secret_stored: false,
-    secret_readable: false,
-    needs_reentry: false,
-    configured: false,
+  const oauthConfig = {
+    configured: Boolean(sharedOAuthConfigured),
+    client_id: sharedOAuthClientId || "",
+    redirect_uri: `${baseUrl}${projectPrefix || ""}/auth/google/callback`,
+    scopes: GOOGLE_SCOPE_STRING,
   };
 
   try {
@@ -68,49 +66,21 @@ export async function renderConnections({
     }
   } catch (_) {}
 
-  try {
-    const rows = await sbSelect(supabaseUrl, serviceRoleKey, "oauth_client_configs", {
-      select: "*", filters: { project_id: `eq.${projectId}` }, limit: 1,
-    });
-    if (Array.isArray(rows) && rows[0]) {
-      oauthConfig = rows[0];
-      oauthConfig.secret_stored = Boolean(oauthConfig.client_secret_encrypted);
-      let secretReadable = false;
-      if (oauthConfig.secret_stored) {
-        try {
-          await fernetDecrypt(oauthConfig.client_secret_encrypted, secretKey);
-          secretReadable = true;
-        } catch (_) {}
-      }
-      oauthConfig.secret_readable = secretReadable;
-      oauthConfig.needs_reentry = oauthConfig.secret_stored && !secretReadable;
-      oauthConfig.secret_configured = secretReadable;
-      oauthConfig.configured = Boolean(oauthConfig.client_id && secretReadable);
-    }
-  } catch (_) {}
-
   let googleStatus;
   const googleNeedsReconnect = googleConnections.some((c) => c.needs_reconnect);
-  if (oauthConfig.needs_reentry) {
-    googleStatus = {
-      tone: "warn",
-      label: "Needs secret re-entry",
-      account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
-      detail: "The saved Google Client secret can't be decrypted with the current server key. Paste it again below and save it.",
-    };
-  } else if (!oauthConfig.configured) {
+  if (!oauthConfig.configured) {
     googleStatus = {
       tone: "warn",
       label: "Not configured",
       account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
-      detail: "Save Google client ID and secret to enable connections.",
+      detail: "Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET as Cloudflare Worker secrets for the Dashboard Worker, then reload this page.",
     };
   } else if (googleConnections.length === 0) {
     googleStatus = {
       tone: "warn",
       label: "Not connected",
       account: "",
-      detail: "Google OAuth client is configured. Connect a Google account.",
+      detail: "Google OAuth is configured on the server. Connect a Google account.",
     };
   } else if (googleNeedsReconnect) {
     googleStatus = {
@@ -124,7 +94,7 @@ export async function renderConnections({
       tone: "ok",
       label: "Configured",
       account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
-      detail: "Google OAuth client is configured.",
+      detail: "Using the shared Google OAuth client configured in Cloudflare Worker secrets.",
     };
   }
 
@@ -177,26 +147,21 @@ export async function renderConnections({
           ${googleStatus.account ? `<p class="status-line">✅ <span>Connected as <strong>${escapeHtml(googleStatus.account)}</strong></span></p>` : ""}
           <p class="hint">${escapeHtml(googleStatus.detail)}</p>
         </div>
-        <form method="POST" action="${projectPrefix}/dashboard/oauth/config">
-          <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
-          <div class="connections-context">
-            <div class="connections-context-head"><span class="badge badge-active">Editing: ${projectId}</span><a href="${projectPrefix}/projects" class="btn btn-sm btn-ghost">Switch project</a></div>
-            <p class="hint">Project ID: <code>${escapeHtml(projectId)}</code>. These values are loaded from this project only.</p>
-          </div>
-          <div class="field-group">
-            <p class="field-group-title">OAuth client</p>
-        <div class="field"><label for="client_id">Client ID</label><div class="input-with-action"><textarea id="client_id" name="client_id" class="input mono" rows="2">${escapeHtml(oauthConfig.client_id || "")}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.client_id || "")}">Copy</button></div></div>
-            <div class="field"><label for="client_secret">Client secret</label><div class="input-with-action"><input id="client_secret" name="client_secret" type="password" class="input mono" autocomplete="new-password" ${oauthConfig.secret_configured ? "" : "required"} placeholder="${oauthConfig.secret_configured ? "***configured***" : oauthConfig.needs_reentry ? "Paste client secret again" : "Paste client secret"}"></div><p class="hint"><span class="status-label ${oauthConfig.secret_configured ? "status-ok" : oauthConfig.needs_reentry ? "status-bad" : ""}">${oauthConfig.secret_configured ? "Saved" : oauthConfig.needs_reentry ? "Needs re-entry" : "Not set"}</span> ${oauthConfig.needs_reentry ? "The saved secret can't be decrypted with the current server key. Paste it again to re-encrypt it." : "Leave empty to keep the saved value."}</p></div>
-          </div>
-          <div class="field-group">
-            <p class="field-group-title">Redirect and permissions</p>
-            <div class="field"><label for="redirect_uri">Redirect address</label><div class="input-with-action"><textarea id="redirect_uri" name="redirect_uri" class="input mono" rows="2">${escapeHtml(oauthConfig.redirect_uri || "")}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.redirect_uri || "")}">Copy</button></div></div>
-            <div class="field"><label for="scopes">Permissions</label><div class="input-with-action"><textarea id="scopes" name="scopes" class="input mono" rows="3">${escapeHtml(oauthConfig.scopes || "")}</textarea></div><p class="hint">Separate scopes with spaces.</p></div>
-          </div>
-          <button type="submit" class="btn btn-primary">Save Google settings</button>
-        </form>
+        <div class="connections-context">
+          <div class="connections-context-head"><span class="badge badge-active">Project: ${escapeHtml(projectId)}</span><a href="${projectPrefix}/projects" class="btn btn-sm btn-ghost">Switch project</a></div>
+          <p class="hint">Project ID: <code>${escapeHtml(projectId)}</code>. One Google OAuth client is configured for the whole deployment in Cloudflare Worker secrets. No project-level client ID or secret is needed.</p>
+        </div>
+        <div class="field-group">
+          <p class="field-group-title">Shared OAuth client</p>
+          <p class="hint">Client ID and Client secret are stored once as <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in Cloudflare Worker secrets.</p>
+        </div>
+        <div class="field-group">
+          <p class="field-group-title">Redirect and permissions</p>
+          <div class="field"><label for="redirect_uri">Authorized redirect URI</label><div class="input-with-action"><textarea id="redirect_uri" class="input mono" rows="2" readonly>${escapeHtml(oauthConfig.redirect_uri)}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.redirect_uri)}">Copy</button></div><p class="hint">Add this exact URI to the shared Google Cloud OAuth client's Authorized redirect URIs.</p></div>
+          <div class="field"><span class="field-label">Required scopes</span><div class="input-with-action"><textarea id="scopes" class="input mono" rows="3" readonly>${escapeHtml(oauthConfig.scopes)}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.scopes)}">Copy</button></div><p class="hint">These fixed scopes match the app's Google verification request.</p></div>
+        </div>
         <div class="list-actions mt-3">
-          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">${oauthConfig.needs_reentry ? "Re-enter the Google Client secret above to enable Google sign-in." : "Save a Google client ID and client secret above."}</p>`}
+          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">Add <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> to Cloudflare Worker secrets to enable Google sign-in.</p>`}
         </div>
       </div>
     </section>

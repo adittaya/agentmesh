@@ -1135,6 +1135,8 @@ export function isDashboardHtmlRoute(path) {
     "/login",
     "/signup",
     "/logout",
+    "/privacy",
+    "/terms",
     "/account",
     "/account/password",
     "/keys",

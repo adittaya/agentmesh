@@ -36,7 +36,6 @@ import {
   verifyPassword,
   setEncryptedSessionCookie,
   fernetEncrypt,
-  fernetDecrypt,
 } from "./auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete, sbGetById, sbCount } from "./supabase.js";
 import { baseLayout, APP_NAME, CURRENT_YEAR, escapeHtml, timeago } from "./templates.js";
@@ -56,6 +55,8 @@ import { renderSecurity, renderDeveloper, renderColab } from "./views/security_d
 import { renderAiPage, handleAiAction, matchAiSection } from "./views/ai.js";
 import { renderWorkspacePage } from "./views/workspace.js";
 import { handleGoogleOAuthStart, handleGoogleOAuthCallback } from "./views/google_oauth.js";
+import { renderPublicHome, renderPrivacyPolicy, renderTermsOfService } from "./views/public_pages.js";
+import { getSharedGoogleClient } from "./google_config.js";
 
 const SESSION_COOKIE_NAME = "agentmesh_session";
 const SESSION_TTL_SECONDS = 12 * 60 * 60;
@@ -67,6 +68,7 @@ const RESERVED_ROOT_SEGMENTS = new Set([
   "projects", "integrations", "token-manager", "developer", "security",
   "colab", "sandboxes", "orchestration", "github", "universal-api",
   "packages", "login", "signup", "logout", "static", "console", "docs",
+  "privacy", "terms",
 ]);
 
 function getProjectId(path, session) {
@@ -189,6 +191,23 @@ async function handleDashboard(request, env, _executionCtx) {
     // ── Session ───────────────────────────────────────────────────
     const session = await getSession(request, env.SECRET_KEY || "default-secret");
 
+    // ── Public pages required for Google OAuth verification ───────
+    if (method === "GET" && (path === "/privacy" || path === "/terms")) {
+      const staticVersion = env.STATIC_VERSION || "0000000000";
+      const html = path === "/privacy"
+        ? renderPrivacyPolicy({ staticVersion })
+        : renderTermsOfService({ staticVersion });
+      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (path === "/" && method === "GET") {
+      if (session && session.user_id) {
+        return Response.redirect(`${getBaseUrl(request)}/dashboard`, 303);
+      }
+      return new Response(renderPublicHome({ staticVersion: env.STATIC_VERSION || "0000000000" }), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+
     // ── /auth/verify — machine-facing API token verification ──────
     if (path === "/auth/verify" || path === "/api/v1/auth/verify") {
       if (method !== "POST") {
@@ -308,7 +327,7 @@ async function handleDashboard(request, env, _executionCtx) {
     };
     if ((path === "/login" || path.endsWith("/login")) && !path.includes("/dashboard/")) {
       if (method === "GET") {
-        const next = url.searchParams.get("next") || "/";
+        const next = url.searchParams.get("next") || "/dashboard";
         const anon = ensureAnonSession();
         return new Response(renderLogin({ ...(await buildContext(request, env, anon, path)), next }), {
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -321,8 +340,8 @@ async function handleDashboard(request, env, _executionCtx) {
         }
         const email = String(form.email || "").trim().toLowerCase();
         const password = String(form.password || "");
-        const nextPath = String(form.next || "/");
-        const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/";
+        const nextPath = String(form.next || "/dashboard");
+        const safeNext = nextPath.startsWith("/") && !nextPath.startsWith("//") && nextPath !== "/" ? nextPath : "/dashboard";
         let user = null;
         let dbErr = "";
         try {
@@ -428,11 +447,6 @@ async function handleDashboard(request, env, _executionCtx) {
     if (authResult.redirect) return authResult.redirect;
     const { session: authSession, projectId } = authResult;
     const ctx = await buildContext(request, env, authSession, path);
-
-    // ── Root redirect to dashboard ────────────────────────────────
-    if (path === "/" && method === "GET") {
-      return Response.redirect(`${ctx.baseUrl}${ctx.projectPrefix}/dashboard`, 303);
-    }
 
     // ── Dashboard index ───────────────────────────────────────────
     if (path.endsWith("/dashboard") && method === "GET") {
@@ -658,12 +672,15 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Connections page ──────────────────────────────────────────
     if (path.endsWith("/connections") && method === "GET") {
+      const sharedOAuth = getSharedGoogleClient(env);
       const html = await renderConnections({
         ...ctx,
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
         secretKey: env.SECRET_KEY || "default-secret",
+        sharedOAuthConfigured: Boolean(sharedOAuth),
+        sharedOAuthClientId: sharedOAuth?.clientId || "",
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
@@ -743,72 +760,18 @@ async function handleDashboard(request, env, _executionCtx) {
       return redirectWithSession(`${ctx.projectPrefix}/connections#github-config`, authSession, env);
     }
 
-    // ── OAuth config ──────────────────────────────────────────────
+    // ── OAuth config (deprecated: managed in Worker secrets) ──────
     if (path.endsWith("/dashboard/oauth/config") && method === "POST") {
       const form = await parseForm(request);
       if (!validateCsrf(authSession, form.csrf_token)) {
         return new Response("Invalid CSRF token", { status: 403 });
       }
-      try {
-        const secretKey = env.SECRET_KEY || "default-secret";
-        const existing = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
-          select: "id,client_secret_encrypted",
-          filters: { project_id: `eq.${projectId}` },
-          limit: 1,
-        });
-        const existingRow = Array.isArray(existing) && existing[0] ? existing[0] : null;
-        const secretInput = String(form.client_secret || "").trim();
-
-        // Never silently succeed with an empty secret field when the stored
-        // ciphertext cannot be read or no secret has been stored yet.
-        if (!secretInput) {
-          if (!existingRow || !existingRow.client_secret_encrypted) {
-            flash(authSession, "Google Client secret is required. Paste it to save the Google OAuth settings.", "error");
-            return redirectWithSession(`${ctx.projectPrefix}/connections#google-config`, authSession, env);
-          }
-          try {
-            await fernetDecrypt(existingRow.client_secret_encrypted, secretKey);
-          } catch (_) {
-            flash(
-              authSession,
-              "Google Client secret was not updated. Paste the Client secret again to re-encrypt it with the current server key.",
-              "error"
-            );
-            return redirectWithSession(`${ctx.projectPrefix}/connections#google-config`, authSession, env);
-          }
-        }
-
-        const now = new Date().toISOString();
-        const patch = {
-          client_id: String(form.client_id || ""),
-          redirect_uri: String(form.redirect_uri || ""),
-          scopes: String(form.scopes || ""),
-          updated_at: now,
-        };
-        if (secretInput) {
-          patch.client_secret_encrypted = await fernetEncrypt(secretInput, secretKey);
-        }
-        if (existingRow) {
-          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", existingRow.id, patch);
-        } else {
-          await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
-            id: crypto.randomUUID(),
-            ...patch,
-            client_secret_encrypted: patch.client_secret_encrypted || null,
-            project_id: projectId,
-          });
-        }
-        flash(
-          authSession,
-          secretInput
-            ? "Google OAuth settings saved. The client secret is now encrypted with the current server key."
-            : "Google OAuth settings saved.",
-          "success"
-        );
-      } catch (err) {
-        flash(authSession, `Failed to save OAuth settings: ${String(err?.message || err)}`, "error");
-      }
-      return redirectWithSession(`${ctx.projectPrefix}/connections`, authSession, env);
+      flash(
+        authSession,
+        "Google OAuth is managed in Cloudflare Worker secrets (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). No project-level client settings are needed.",
+        "info"
+      );
+      return redirectWithSession(`${ctx.projectPrefix}/connections#google-config`, authSession, env);
     }
 
     // ── Projects page ─────────────────────────────────────────────
@@ -859,12 +822,15 @@ async function handleDashboard(request, env, _executionCtx) {
 
     // ── Token manager ─────────────────────────────────────────────
     if (path.endsWith("/token-manager") && method === "GET") {
+      const sharedOAuth = getSharedGoogleClient(env);
       const html = await renderTokenManager({
         ...ctx,
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
         secretKey: env.SECRET_KEY || "default-secret",
+        sharedOAuthConfigured: Boolean(sharedOAuth),
+        sharedOAuthClientId: sharedOAuth?.clientId || "",
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }

@@ -1951,6 +1951,72 @@ body.auth-body {
   color: var(--accent-strong);
 }
 
+/* Public home, privacy and terms pages (Google OAuth verification). */
+.public-body .auth-header,
+.public-body .auth-main,
+.public-body .auth-footer {
+  max-width: 860px;
+}
+
+.public-body .auth-main {
+  padding-top: 32px;
+}
+
+.public-doc {
+  text-align: left;
+}
+
+.public-doc .auth-card-head {
+  text-align: left;
+}
+
+.public-doc .auth-card-body {
+  line-height: 1.65;
+}
+
+.public-doc h2 {
+  margin: 26px 0 8px;
+  font-size: 1.02rem;
+}
+
+.public-doc p,
+.public-doc li {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.public-doc ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.public-doc li {
+  margin: 5px 0;
+}
+
+.public-doc a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.public-home .auth-card-head h1 {
+  font-size: 1.8rem;
+}
+
+.public-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 12px;
+}
+
+.public-footer {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+
 @media (max-width: 380px) {
   .auth-card-head,
   .auth-card-body {
