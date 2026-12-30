@@ -6120,7 +6120,7 @@ async function handleBridge(request, env, principal, pathname, search) {
 
     let rotateKey = false;
     let stopKeys = false;
-    for (let attempt = 0; attempt < sameKeyAttempts; attempt += 1) {
+    for (let attemptIndex = 0; attemptIndex < sameKeyAttempts; attemptIndex += 1) {
       let resp;
       try {
         resp = await attempt(credential, apiKey);
@@ -6131,8 +6131,8 @@ async function handleBridge(request, env, principal, pathname, search) {
         // Temporary transport failures retry the SAME key; non-idempotent
         // requests and exhausted attempts surface the failure immediately.
         if (!BRIDGE_IDEMPOTENT.has(method) || isSinglePass) break;
-        if (attempt + 1 >= sameKeyAttempts || !decision.retryable) break;
-        await sleep(Math.min(50 * (attempt + 1), 500));
+        if (attemptIndex + 1 >= sameKeyAttempts || !decision.retryable) break;
+        await sleep(Math.min(50 * (attemptIndex + 1), 500));
         continue;
       }
 
@@ -6166,7 +6166,7 @@ async function handleBridge(request, env, principal, pathname, search) {
       }
       if (["rpm", "tpm"].includes(category)) {
         // Provider RPM/TPM throttle: wait on the SAME key only.
-        if (attempt + 1 >= sameKeyAttempts) break;
+        if (attemptIndex + 1 >= sameKeyAttempts) break;
         const retryAfter = retryAfterSeconds(resp.headers.get("retry-after"));
         const delayMs = Math.min(Math.max(Number(retryAfter ?? 1), 0.05), 60) * 1000;
         await sleep(delayMs);
@@ -6176,8 +6176,8 @@ async function handleBridge(request, env, principal, pathname, search) {
         // Temporary traffic/overload/server/timeout: retry the same key only
         // for requests that are safe to repeat.
         if (!BRIDGE_IDEMPOTENT.has(method) || isSinglePass) break;
-        if (attempt + 1 >= sameKeyAttempts) break;
-        await sleep(Math.min(50 * (attempt + 1), 500));
+        if (attemptIndex + 1 >= sameKeyAttempts) break;
+        await sleep(Math.min(50 * (attemptIndex + 1), 500));
         continue;
       }
       // Billing/credits and other non-rotating failures: return verbatim.
