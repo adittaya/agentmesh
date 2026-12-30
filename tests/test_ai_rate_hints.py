@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -175,15 +176,16 @@ def test_rotation_prefers_accounts_with_remaining_model_budget(client: TestClien
     first = client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
     second = client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
     model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
-    client.portal.call(lambda: _set_model_hints(model_id, 5, 20))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 2))
 
     async def _reserve(cred: str) -> None:
         async with AsyncSessionLocal() as db:
             ok, reason = await limits.reserve_quota(db, cred, model_id)
             assert (ok, reason) == (True, "")
 
-    # Account 1 exhausts its hinted 5 RPM; rotation must switch to Account 2.
-    for _ in range(5):
+    # Account 1 exhausts its hinted daily (RPD) budget; selection moves to
+    # Account 2 even though both accounts still have RPM headroom.
+    for _ in range(2):
         client.portal.call(lambda c=first: _reserve(c))
 
     async def _pick() -> str:
@@ -195,7 +197,7 @@ def test_rotation_prefers_accounts_with_remaining_model_budget(client: TestClien
 
     # Even when both accounts are past their hints, selection still succeeds:
     # AgentMesh does not synthesize a 429 and lets the provider respond.
-    for _ in range(6):
+    for _ in range(3):
         client.portal.call(lambda c=second: _reserve(c))
     assert client.portal.call(_pick) in {first, second}
 
@@ -207,7 +209,7 @@ def test_gateway_rotates_across_accounts_using_model_hints(
     client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
     client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
     model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
-    client.portal.call(lambda: _set_model_hints(model_id, 2, 20))
+    client.portal.call(lambda: _set_model_hints(model_id, 5, 2))
 
     seen_keys: list[str] = []
 
@@ -224,12 +226,13 @@ def test_gateway_rotates_across_accounts_using_model_hints(
 
     _mock_provider(monkeypatch, _handler)
     body = {"model": "gemini-helium", "messages": [{"role": "user", "content": "hi"}]}
-    for _ in range(4):
+    for _ in range(3):
         resp = client.post("/v1/chat/completions", json=body)
         assert resp.status_code == 200, resp.text
-    # Each hinted 2 RPM account serves two requests before rotation spreads to
-    # the other; no local 429 is synthesised once both are over the hint.
-    assert seen_keys.count("key-1") == 2 and seen_keys.count("key-2") == 2
+    # The same hinted account stays sticky until its daily/RPD hint is spent;
+    # only then does selection move to the other account. No local 429 is
+    # synthesised once both are over the hint.
+    assert seen_keys == ["key-1", "key-1", "key-2"]
 
 
 def test_provider_model_limits_form_and_one_step_duplicate_profile(
@@ -336,6 +339,23 @@ def _gemini_quota_429() -> httpx.Response:
     )
 
 
+def _gemini_daily_429() -> httpx.Response:
+    return httpx.Response(
+        429,
+        json={
+            "error": {
+                "code": 429,
+                "status": "RESOURCE_EXHAUSTED",
+                "message": (
+                    "Quota exceeded for metric: "
+                    "generativelanguage.googleapis.com/generate_content_requests_per_day, "
+                    "limit: 20, model: gemini-helium"
+                ),
+            }
+        },
+    )
+
+
 def _chat_ok() -> httpx.Response:
     return httpx.Response(
         200,
@@ -361,7 +381,7 @@ async def _credential_state(credential_id: str) -> tuple[str, str, Any, Any]:
         )
 
 
-def test_gateway_verifies_same_key_then_rotates_and_parks_until_daily_reset(
+def test_gateway_rotates_and_parks_until_daily_reset(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _signin(client)
@@ -375,7 +395,7 @@ def test_gateway_verifies_same_key_then_rotates_and_parks_until_daily_reset(
     def _handler(request: httpx.Request) -> httpx.Response:
         key = request.headers.get("x-goog-api-key") or ""
         seen.append(key)
-        return _gemini_quota_429() if key == "key-1" else _chat_ok()
+        return _gemini_daily_429() if key == "key-1" else _chat_ok()
 
     _mock_provider(monkeypatch, _handler)
     resp = client.post(
@@ -383,18 +403,18 @@ def test_gateway_verifies_same_key_then_rotates_and_parks_until_daily_reset(
         json={"model": "gemini-helium", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert resp.status_code == 200, resp.text
-    # One confirmation call on key-1 before rotating to key-2.
-    assert seen == ["key-1", "key-1", "key-2"]
+    # Daily/RPD exhaustion is the rotation trigger: no extra verification call.
+    assert seen == ["key-1", "key-2"]
 
     status, reason, cooldown, reset_at = client.portal.call(lambda: _credential_state(first))
-    expected = quota.next_utc_midnight()
+    expected = utcnow() + timedelta(hours=24)
     assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
-    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 5
-    assert reset_at is not None and abs((reset_at - expected).total_seconds()) < 5
+    assert reason == "daily"
+    assert cooldown is not None and abs((cooldown - expected).total_seconds()) < 10
+    assert reset_at is not None and abs((reset_at - expected).total_seconds()) < 10
 
 
-def test_gateway_verification_success_keeps_same_key_healthy(
+def test_gateway_retries_same_key_on_rpm_429_and_keeps_it_healthy(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _signin(client)
@@ -418,7 +438,7 @@ def test_gateway_verification_success_keeps_same_key_healthy(
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
     assert status == "healthy"
     assert cooldown is None
-    assert reason != "rpd_rotation"
+    assert reason == ""
 
 
 async def _create_routing_instance(provider: str, model_id: str) -> str:
@@ -437,7 +457,7 @@ async def _create_routing_instance(provider: str, model_id: str) -> str:
         return instance.id
 
 
-def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
+def test_mcp_routing_rotates_and_parks_on_daily_exhaustion(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _instant(_seconds: float) -> None:
@@ -460,8 +480,8 @@ def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
 
             raise ProviderCallError(
                 "Quota exceeded for metric: "
-                "generativelanguage.googleapis.com/generate_content_requests_per_minute, "
-                "limit: 5, model: gemini-helium",
+                "generativelanguage.googleapis.com/generate_content_requests_per_day, "
+                "limit: 20, model: gemini-helium",
                 code="http_429",
                 status_code=429,
             )
@@ -477,21 +497,15 @@ def test_mcp_routing_verifies_same_key_then_rotates_and_parks(
             assert instance is not None
             return await routing.execute(db, instance, "chat", {"prompt": "hi"})
 
-    # Without an active provider project, rotation IS allowed (backward compatible).
-    # key-1 gets 429, then key-2 is tried and succeeds.
+    # Daily/RPD exhaustion rotates immediately to key-2.
     result = client.portal.call(_run)
     assert result.response.text == "ok"
     assert result.credential_id != first
-    assert seen == ["key-1", "key-1", "key-2"]
+    assert seen == ["key-1", "key-2"]
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
     assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
-    assert cooldown is not None and cooldown > utcnow()
-
-    status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
-    assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
+    assert reason == "daily"
     assert cooldown is not None and cooldown > utcnow()
 
 
@@ -511,7 +525,7 @@ def test_gateway_honours_profile_pinned_key_then_rotates_to_pool(
     def _handler(request: httpx.Request) -> httpx.Response:
         key = request.headers.get("x-goog-api-key") or ""
         seen.append(key)
-        return _gemini_quota_429() if key == "key-1" else _chat_ok()
+        return _gemini_daily_429() if key == "key-1" else _chat_ok()
 
     _mock_provider(monkeypatch, _handler)
 
@@ -534,7 +548,7 @@ def test_gateway_honours_profile_pinned_key_then_rotates_to_pool(
     assert seen == ["key-1", "key-2"]
 
 
-def test_gateway_fails_over_across_key_pool_on_persistent_503(
+def test_gateway_retries_same_key_on_persistent_503_without_rotating(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _instant(_seconds: float) -> None:
@@ -544,7 +558,6 @@ def test_gateway_fails_over_across_key_pool_on_persistent_503(
     _signin(client)
     client.portal.call(lambda: _add_key("gemini", "key-1", "Account 1"))
     client.portal.call(lambda: _add_key("gemini", "key-2", "Account 2"))
-    client.portal.call(lambda: _add_key("gemini", "key-3", "Account 3"))
     model_id = client.portal.call(lambda: _add_model("gemini", "gemini-helium"))
 
     seen: list[str] = []
@@ -552,29 +565,34 @@ def test_gateway_fails_over_across_key_pool_on_persistent_503(
     def _handler(request: httpx.Request) -> httpx.Response:
         key = request.headers.get("x-goog-api-key") or ""
         seen.append(key)
-        if key in {"key-1", "key-2"}:
+        if key == "key-1":
             return httpx.Response(503, json={"error": "This model is currently experiencing high demand."})
         return _chat_ok()
 
     _mock_provider(monkeypatch, _handler)
 
     async def _run() -> Any:
-        from app.routers.ai_gateway import _route_and_call
+        from app.routers.ai_gateway import GatewayError, _route_and_call
 
         async with AsyncSessionLocal() as db:
             model = await catalog.get_model(db, model_id)
             assert model is not None
-            return await _route_and_call(
-                db, [model], {"messages": [{"role": "user", "content": "hi"}]}
-            )
+            try:
+                await _route_and_call(
+                    db, [model], {"messages": [{"role": "user", "content": "hi"}]}
+                )
+            except GatewayError as exc:
+                return exc
+            raise AssertionError("expected overload failure")
 
-    _, served = client.portal.call(_run)
-    assert served.id == model_id
-    assert seen[-1] == "key-3"
-    assert set(seen) == {"key-1", "key-2", "key-3"}
+    err = client.portal.call(_run)
+    assert err.status == 502 and err.code == "provider_unavailable"
+    # Temporary overload stays on the same key; key-2 is never rotated in.
+    assert set(seen) == {"key-1"}
+    assert len(seen) >= 2
 
 
-def test_mcp_routing_fails_over_across_key_pool_on_persistent_503(
+def test_mcp_routing_retries_same_key_on_persistent_503_without_rotating(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _instant(_seconds: float) -> None:
@@ -609,14 +627,20 @@ def test_mcp_routing_fails_over_across_key_pool_on_persistent_503(
         async with AsyncSessionLocal() as db:
             instance = await catalog.get_instance(db, instance_id)
             assert instance is not None
-            return await routing.execute(db, instance, "chat", {"prompt": "hi"})
+            try:
+                await routing.execute(db, instance, "chat", {"prompt": "hi"})
+            except routing.RoutingError as exc:
+                return exc
+            raise AssertionError("expected overload failure")
 
-    result = client.portal.call(_run)
-    assert result.response.text == "ok"
-    assert "key-1" in seen and "key-2" in seen
+    err = client.portal.call(_run)
+    assert "high demand" in err.message
+    # Temporary overload stays on the same key: key-2 is never rotated in.
+    assert set(seen) == {"key-1"}
+    assert len(seen) >= 2
 
 
-def test_bridge_verifies_same_key_then_rotates_and_parks(
+def test_bridge_rotates_and_parks_on_daily_exhaustion(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _signin(client)
@@ -630,19 +654,18 @@ def test_bridge_verifies_same_key_then_rotates_and_parks(
     def _handler(request: httpx.Request) -> httpx.Response:
         key = request.headers.get("x-goog-api-key") or ""
         seen.append(key)
-        return _gemini_quota_429() if key == "key-1" else httpx.Response(200, json={"ok": True})
+        return _gemini_daily_429() if key == "key-1" else httpx.Response(200, json={"ok": True})
 
     _mock_bridge(monkeypatch, _handler)
     resp = client.post(
         "/v1/bridge/gemini/v1beta/models/gemini-4-helium:generateContent",
         json={"contents": [{"parts": [{"text": "hi"}]}]},
     )
-    # Without an active provider project, rotation IS allowed (backward compatible).
-    # key-1 gets 429, same-key verification also fails, then key-2 succeeds.
+    # Daily/RPD exhaustion rotates immediately to key-2.
     assert resp.status_code == 200, resp.text
-    assert "key-1" in seen and "key-2" in seen
+    assert seen == ["key-1", "key-2"]
 
     status, reason, cooldown, _ = client.portal.call(lambda: _credential_state(first))
     assert status == "quota_exhausted"
-    assert reason == "rpd_rotation"
+    assert reason == "daily"
     assert cooldown is not None and cooldown > utcnow()

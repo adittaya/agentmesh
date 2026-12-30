@@ -14,9 +14,11 @@ Design rules baked in here (from provider docs and production practice):
 * Permanent failures are never retried: 400/404/413/422 and invalid keys.
 * A 429 is not automatically "wait and retry": credit/billing and spend-cap
   429s will not heal on their own and must not burn retries.
-* Key-scoped limits (RPM/TPM/daily/monthly on that key) are worth rotating to
-  another key. Account/project/org-wide limits are not — rotating keys would
-  just hit the same wall, so we surface it instead.
+* RPM/TPM throttles and temporary traffic/overload errors are waited out on
+  the same key — they are never a reason to rotate keys.
+* A key is rotated only when its successful RPD (daily) budget is exhausted (or
+  the provider rejects the key itself as invalid). Account/project/org-wide
+  limits are not rotated because another key would hit the same wall.
 * Invalid keys are flagged for an administrator and never auto-heal; only a
   manual re-validation can clear them.
 """
@@ -44,9 +46,10 @@ NETWORK = "network"  # connection-level failure
 PERMANENT = "permanent"  # 4xx that will fail identically on retry
 UNKNOWN = "unknown"
 
-# Categories whose limit applies to the individual key, so rotating to another
-# key of the same provider is a legitimate recovery.
-KEY_ROTATABLE = frozenset({RPM, TPM, DAILY, MONTHLY, CREDITS, INVALID})
+# Categories that explicitly trigger key rotation. RPM/TPM and transient
+# traffic/overload failures wait on the same key; only a daily (RPD) successful
+# budget exhaustion rotates. Invalid keys are handled separately as unserviceable.
+KEY_ROTATABLE = frozenset({DAILY, INVALID})
 # Transient categories that may succeed on a later attempt (same or new key).
 TRANSIENT = frozenset(
     {RPM, TPM, DAILY, MONTHLY, CREDITS, OVERLOAD, SERVER, TIMEOUT, NETWORK, UNKNOWN}
@@ -157,10 +160,10 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
         return QuotaDecision(
             category=CREDITS,
             scope="key",
-            retryable=True,
-            rotate=True,
-            status="quota_exhausted",
-            pause=timedelta(hours=6),
+            retryable=False,
+            rotate=False,
+            status="healthy",
+            pause=None,
             reset_at=None,
             detail=message or "The provider reports a billing or spend limit for this key.",
         )
@@ -182,11 +185,10 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
     if status == 429:
         account_wide = bool(_ACCOUNT_RE.search(message))
         if _CREDIT_RE.search(message):
-            category, reset = CREDITS, None
-            pause = timedelta(hours=6)  # credits need replenishment, not seconds
+            category, reset, pause = CREDITS, None, None
         elif _MONTHLY_RE.search(message):
             category, reset = MONTHLY, next_utc_month(now)
-            pause = timedelta(seconds=max(1.0, (reset - now).total_seconds()))
+            pause = None
         elif _DAILY_RE.search(message):
             category = DAILY
             reset = (
@@ -196,30 +198,33 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             )
             pause = timedelta(seconds=max(1.0, (reset - now).total_seconds()))
         elif _TPM_RE.search(message):
-            category, reset = TPM, None
-            pause = _pause_from_retry_after(error, floor=15.0, ceiling=86400.0)
+            category = TPM
+            wait = _pause_from_retry_after(error, floor=1.0, ceiling=60.0)
+            reset, pause = now + wait, None
         else:
-            category, reset = RPM, None
-            pause = _pause_from_retry_after(error, floor=15.0, ceiling=86400.0)
+            category = RPM
+            wait = _pause_from_retry_after(error, floor=1.0, ceiling=60.0)
+            reset, pause = now + wait, None
         if account_wide:
             # Rotating keys cannot get around a provider account/org limit.
+            # Wait on the same key when the throttle clears.
             return QuotaDecision(
                 category=ACCOUNT,
                 scope="account",
                 retryable=True,
                 rotate=False,
-                status="rate_limited",
-                pause=timedelta(seconds=60),
-                reset_at=None,
+                status="healthy",
+                pause=None,
+                reset_at=now + timedelta(seconds=60),
                 detail=message or "An account-wide rate limit was reached.",
             )
         return QuotaDecision(
             category=category,
             scope="key",
-            retryable=True,
+            retryable=category in TRANSIENT,
             rotate=category in KEY_ROTATABLE,
-            status="quota_exhausted" if category in (DAILY, MONTHLY, CREDITS) else "rate_limited",
-            pause=pause,
+            status="quota_exhausted" if category == DAILY else "healthy",
+            pause=pause if category == DAILY else None,
             reset_at=reset,
             detail=message or f"The provider rate-limited this key ({category}).",
         )
@@ -249,7 +254,7 @@ def classify_error(error: ProviderCallError) -> QuotaDecision:
             retryable=True,
             rotate=False,
             status="healthy",
-            pause=_pause_from_retry_after(error, floor=5.0, ceiling=300.0),
+            pause=None,
             reset_at=None,
             detail=message or "The provider is temporarily overloaded.",
         )

@@ -23,6 +23,10 @@ engine = create_async_engine(
     echo=False,
     future=True,
     pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=30,
+    pool_recycle=1800,
 )
 
 AsyncSessionLocal = async_sessionmaker(
@@ -80,17 +84,22 @@ async def _resolve_request_project(request: Request, session: AsyncSession) -> s
     # Every rendered page can offer the same project switcher without each
     # route re-querying the catalogue. The list is scoped to the signed-in
     # owner; project isolation is still enforced by set_project_id below.
-    from sqlalchemy import select
+    # Only fetch project choices on human-facing routes (not machine-facing
+    # MCP/API/agent routes) to avoid an unnecessary query on every request.
+    if not machine_route:
+        from sqlalchemy import select
 
-    projects = (await session.scalars(select(Project).order_by(Project.name))).all()
-    request.state.project_choices = [
-        {
-            "id": item.id,
-            "name": item.name,
-            "active": bool(project is not None and item.id == project.id),
-        }
-        for item in projects
-    ]
+        projects = (await session.scalars(select(Project).order_by(Project.name))).all()
+        request.state.project_choices = [
+            {
+                "id": item.id,
+                "name": item.name,
+                "active": bool(project is not None and item.id == project.id),
+            }
+            for item in projects
+        ]
+    else:
+        request.state.project_choices = []
 
     return set_project_id(session, project.id if project is not None else str(selected))
 
@@ -270,6 +279,9 @@ async def init_db() -> None:
 
     The project intentionally keeps deployment simple. For schema changes after
     launch, add Alembic migrations rather than dropping the SQLite database.
+    Runtime ALTERs (_ensure_schema_compat, _ensure_ai_schema) only run on
+    SQLite/local deployments. Supabase/Postgres deployments use the explicit
+    migration files in supabase/migrations/ instead.
     """
 
     # Import models so all metadata is registered before create_all.
@@ -289,11 +301,13 @@ async def init_db() -> None:
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
-    await _ensure_schema_compat()
-    await _seed_default_project()
+    dialect = engine.dialect.name
+    if dialect != "postgresql":
+        # SQLite/local: run best-effort schema compat ALTERs as a fallback.
+        await _ensure_schema_compat()
+        await _ensure_ai_schema()
 
-    # Additive AI column migrations, each in its own transaction.
-    await _ensure_ai_schema()
+    await _seed_default_project()
 
 
 async def _seed_default_project() -> None:

@@ -267,20 +267,23 @@ async def _earliest_quota_recovery_seconds(
     candidates: list[AIModel],
     est_tokens: int,
 ) -> float | None:
-    """Seconds until the earliest eligible project regains TPM headroom.
+    """Seconds until the earliest eligible key regains headroom on every limit.
 
-    Fail-fast companion to the Gateway Worker: this never sleeps. When no
-    key currently fits, callers raise 429 immediately with Retry-After so
-    the client controls retry timing (and can subscribe to Supabase
-    Realtime quota events) instead of waiting on a blocked request.
+    Fail-fast companion to the Gateway Worker: this never sleeps. Each quota
+    row is checked across RPM, RPD and TPM together; a key only counts as
+    available when all its configured windows have headroom. Otherwise the
+    row's recovery time is the maximum wait across its blocked windows, and
+    the caller receives the minimum across rows.
 
-    Returns None when no calculable TPM window exists.
+    Returns None when no calculable quota window exists.
     """
     if not candidates:
         return None
 
     now = utcnow()
     earliest: float | None = None
+    minute = timedelta(seconds=limits.MINUTE_SECONDS)
+    day = timedelta(days=1)
 
     for model in candidates:
         spec = await catalog.resolve_provider(db, model.provider_key)
@@ -291,19 +294,48 @@ async def _earliest_quota_recovery_seconds(
         except Exception:
             continue
         for row in rows:
-            if row.tpm_limit is None:
+            if row.advisory or not row.enabled:
                 continue
-            if limits.tpm_window_expired(row, now):
-                return 0.0
-            remaining = row.tpm_limit - (row.tpm_usage or 0) - (row.tpm_reserved or 0)
-            if remaining >= est_tokens:
-                return 0.0
-            if row.tpm_window_start:
-                time_until_reset = (row.tpm_window_start + timedelta(minutes=1) - now).total_seconds()
-                if time_until_reset > 0 and (earliest is None or time_until_reset < earliest):
-                    earliest = time_until_reset
-    return earliest
+            row_wait = 0.0
 
+            rpm_limit = limits.effective_rpm_limit(row)
+            if rpm_limit is not None and not limits.minute_window_expired(row, now):
+                if (row.rpm_usage or 0) >= rpm_limit:
+                    start = limits._as_utc(row.rpm_window_start)
+                    wait = (
+                        (start + minute - now).total_seconds()
+                        if start is not None
+                        else float(limits.MINUTE_SECONDS)
+                    )
+                    row_wait = max(row_wait, wait)
+
+            if row.rpd_limit is not None and not limits.day_window_expired(row, now):
+                if (row.rpd_usage or 0) >= row.rpd_limit:
+                    start = limits._as_utc(row.rpd_window_start)
+                    wait = (
+                        (start + day - now).total_seconds()
+                        if start is not None
+                        else float(24 * 3600)
+                    )
+                    row_wait = max(row_wait, wait)
+
+            eff_tpm = limits.effective_tpm_limit(row)
+            if eff_tpm is not None and not limits.tpm_window_expired(row, now):
+                remaining = eff_tpm - (row.tpm_usage or 0) - (row.tpm_reserved or 0)
+                if remaining < est_tokens:
+                    start = limits._as_utc(row.tpm_window_start)
+                    wait = (
+                        (start + minute - now).total_seconds()
+                        if start is not None
+                        else float(limits.MINUTE_SECONDS)
+                    )
+                    row_wait = max(row_wait, wait)
+
+            if row_wait <= 0:
+                return 0.0
+            if earliest is None or row_wait < earliest:
+                earliest = row_wait
+    return earliest
 
 async def _route_and_call(
     db: AsyncSession,
@@ -532,24 +564,69 @@ async def _route_and_call(
                     break  # no more eligible keys for this provider
             tried.add(credential.id)
             _quota_started = time.monotonic()
-            reserved, reason = await limits.reserve_quota(
-                db, credential.id, model.id, estimated_tokens=model_est
-            )
-            _quota_wait_ms += (time.monotonic() - _quota_started) * 1000
-            if not reserved:
+            reserved = False
+            reason = ""
+            wait_rounds = 0
+            wait_budget_seconds = 65.0
+            while True:
+                reserved, reason = await limits.reserve_quota(
+                    db, credential.id, model.id, estimated_tokens=model_est
+                )
+                if reserved:
+                    break
                 quota_blocked = True
                 _quota_rejections += 1
                 _last_quota_reason = reason
-                continue  # this account is at its limit for THIS model; try another
+                if reason not in ("rpm", "tpm", "concurrency"):
+                    break
+                wait_for = await limits.quota_retry_after_seconds(
+                    db, credential.id, model.id, reason
+                )
+                wait_for = min(max(float(wait_for), 0.05), wait_budget_seconds)
+                if wait_for > wait_budget_seconds:
+                    break
+                wait_rounds += 1
+                if wait_rounds > 4:
+                    break
+                before_wait = time.monotonic()
+                await asyncio.sleep(wait_for)
+                _quota_wait_ms += (time.monotonic() - before_wait) * 1000
+                if (
+                    time.monotonic() - before_wait < min(wait_for, 0.05)
+                    and wait_for > 0.05
+                ):
+                    # Sleep was stubbed (tests) or did not actually elapse.
+                    break
+            _quota_wait_ms += 0 if reserved else (time.monotonic() - _quota_started) * 1000
+            if not reserved:
+                if reason in ("rpd", "disabled"):
+                    continue  # successful RPD budget exhausted -> rotate key
+                # RPM/TPM/concurrency: never rotate; surface a retryable 429.
+                _recovery_seconds = await _earliest_quota_recovery_seconds(
+                    db, [model], model_est
+                )
+                _retry_after_ms = int(max(1.0, _recovery_seconds or wait_budget_seconds) * 1000)
+                _log_event(
+                    "gateway_quota_blocked",
+                    models=[model.provider_model_id],
+                    estimated_tokens=model_est,
+                    quota_rejections=_quota_rejections,
+                    quota_rejection_reason=_last_quota_reason or None,
+                    retry_after_ms=_retry_after_ms,
+                )
+                raise GatewayError(
+                    429,
+                    f"API key reached its {reason.upper()} limit for this model; retry after the window resets.",
+                    "rate_limit_error",
+                    "quota_exhausted",
+                    retry_after_ms=_retry_after_ms,
+                )
             response = None
             next_model = False
-            verified = False
-            # When the model carries provider-advertised RPM/RPD hints, a
-            # key-scoped refusal gets exactly one more call on the same key to
-            # confirm the limit before rotation parks it until the daily reset.
-            rpm_hint, rpd_hint = await limits.model_rate_hint(db, model.id)
-            model_has_hints = rpm_hint is not None or rpd_hint is not None
-            attempts_here = overload_retries + int(model_has_hints)
+            rotate_key = False
+            # Transient traffic errors and provider RPM/TPM throttles retry on
+            # the same key. Only provider RPD/daily exhaustion rotates keys.
+            attempts_here = max(overload_retries + 1, 4)
             for attempt in range(attempts_here):
                 _attempt_started = time.monotonic()
                 _attempts_total += 1
@@ -582,7 +659,7 @@ async def _route_and_call(
                     decision = quota.classify_error(exc)
                     await apply_quota_state(
                         db, credential, decision, exc,
-                        instance_id=None, model_id=model.id, park_hinted=verified,
+                        instance_id=None, model_id=model.id,
                     )
                     status = exc.status_code if preserve_upstream_status and exc.status_code else 502
                     last_provider_error = GatewayError(status, exc.message, "upstream_error", exc.code)
@@ -597,29 +674,29 @@ async def _route_and_call(
                         retryable=bool(decision.retryable),
                         duration_ms=int((time.monotonic() - _attempt_started) * 1000),
                     )
-                    if decision.category == quota.ACCOUNT:
+                    if decision.category == quota.PERMANENT:
+                        await limits.reconcile_quota(
+                            db, credential.id, model.id,
+                            reserved_tokens=model_est, actual_tokens=None,
+                            release_concurrency=True, succeeded=False,
+                            rate_limited=False,
+                        )
+                        _fail_event("upstream_error", last_provider_error.code)
+                        raise last_provider_error
+                    if decision.scope == "account":
                         next_model = True
                         break
-                    if (
-                        not verified
-                        and model_has_hints
-                        and decision.rotate
-                        and exc.retry_after is None
-                        and decision.category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
-                    ):
-                        # One more call on this same key to check it still works.
-                        verified = True
-                        continue
-                    if decision.category in (quota.OVERLOAD, quota.SERVER):
-                        if attempt + 1 < overload_retries:
-                            await asyncio.sleep(0.2 * (attempt + 1))
-                            continue
-                        # Chat completions are pure inference and rejected before
-                        # processing, so a persistent 5xx on one account can
-                        # safely fail over to another key of the same provider
-                        # before abandoning the model.
-                        if quota.is_safe_to_repeat("chat") and len(tried) < MAX_KEYS_PER_MODEL:
-                            break  # try the next key in the pool
+                    if decision.rotate:
+                        # Explicit rotation trigger (provider daily/RPD
+                        # exhaustion or invalid key): park and rotate key.
+                        rotate_key = True
+                        break
+                    if not quota.is_safe_to_repeat("chat"):
+                        next_model = True
+                        break
+                    # RPM/TPM throttles and temporary traffic/overload/server/
+                    # timeout/network errors wait on the SAME key, never rotate.
+                    if attempt + 1 >= attempts_here:
                         next_model = True
                         if decision.category == quota.OVERLOAD and allow_profile_fallback and not fallback_loaded:
                             fallback_loaded = True
@@ -646,31 +723,30 @@ async def _route_and_call(
                                     candidates.append(alternative)
                                     present.add(alternative.id)
                         break
-                    if decision.rotate or decision.retryable:
-                        break  # immediately try another key / candidate
-                    await limits.reconcile_quota(
-                        db, credential.id, model.id,
-                        reserved_tokens=model_est, actual_tokens=None,
-                        release_concurrency=True, succeeded=False,
-                        rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
-                    )
+                    if decision.category in (quota.RPM, quota.TPM) and exc.retry_after:
+                        delay = min(max(float(exc.retry_after), 0.05), 60.0)
+                    else:
+                        delay = min(0.2 * (attempt + 1), 5.0)
+                    await asyncio.sleep(delay)
+                    continue
+            if next_model or rotate_key or response is None:
+                await limits.reconcile_quota(
+                    db, credential.id, model.id,
+                    reserved_tokens=model_est, actual_tokens=None,
+                    release_concurrency=True, succeeded=False,
+                    rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
+                )
+                if next_model:
+                    break
+                if rotate_key:
+                    # Explicit rotation trigger (RPD/daily exhaustion or
+                    # invalid key): select the next key in the pool.
+                    continue
+                # Same-key retries exhausted without rotation: surface error
+                # rather than trying another key.
+                if last_provider_error is not None:
                     _fail_event("upstream_error", last_provider_error.code)
                     raise last_provider_error
-            if next_model:
-                await limits.reconcile_quota(
-                    db, credential.id, model.id,
-                    reserved_tokens=model_est, actual_tokens=None,
-                    release_concurrency=True, succeeded=False,
-                    rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
-                )
-                break  # try the next model/provider after the bounded retries
-            if response is None:
-                await limits.reconcile_quota(
-                    db, credential.id, model.id,
-                    reserved_tokens=model_est, actual_tokens=None,
-                    release_concurrency=True, succeeded=False,
-                    rate_limited=last_category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY),
-                )
                 continue
             await mark_success(db, credential)
             if affinity_key and _aff_outcome == "rebound":

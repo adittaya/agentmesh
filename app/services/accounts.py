@@ -428,7 +428,6 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
     if existing is not None:
         existing.label = email or account_id or existing.label
         existing.credential_encrypted = encrypt_secret(json.dumps(stored))
-        existing.is_active = True
         existing.is_enabled = True
         existing.status = "connected"
         existing.expires_at = expires_at
@@ -440,13 +439,20 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
             label=email or account_id or "Google account",
             account=email or account_id,
             credential_encrypted=encrypt_secret(json.dumps(stored)),
-            is_active=True,
+            is_active=False,
             is_enabled=True,
             status="connected",
             expires_at=expires_at,
         )
+    # Deactivate and FLUSH the previous active row before activating this one;
+    # uq_provider_connections_active allows only one active connection per
+    # (project, provider).
+    await _deactivate_others(
+        db, "colab", except_id=connection.id or "", flush=True
+    )
+    connection.is_active = True
+    if existing is None:
         db.add(connection)
-    await _deactivate_others(db, "colab", except_id=connection.id)
     await db.commit()
     await db.refresh(connection)
     # A website Google connection is the credential for this project's Colab
@@ -466,11 +472,23 @@ async def add_google_connection(db: AsyncSession, token_data: dict[str, Any]) ->
 # ---------------------------------------------------------------------------
 
 
-async def _deactivate_others(db: AsyncSession, provider: str, except_id: str = "") -> None:
+async def _deactivate_others(
+    db: AsyncSession,
+    provider: str,
+    except_id: str = "",
+    *,
+    flush: bool = False,
+) -> None:
     rows = await list_connections(db, provider)
+    changed = False
     for row in rows:
         if row.id != except_id and row.is_active:
             row.is_active = False
+            changed = True
+    if changed and flush:
+        # uq_provider_connections_active is a partial unique index; the old
+        # active row must be flushed inactive before another is activated.
+        await db.flush()
 
 
 async def add_github_connection(db: AsyncSession, label: str, token: str) -> ProviderConnection:
@@ -504,7 +522,7 @@ async def add_github_connection(db: AsyncSession, label: str, token: str) -> Pro
         is_enabled=True,
         status="connected",
     )
-    await _deactivate_others(db, "github")
+    await _deactivate_others(db, "github", flush=True)
     db.add(connection)
     await db.commit()
     await db.refresh(connection)
@@ -546,7 +564,9 @@ async def set_connection_active(db: AsyncSession, connection_id: str) -> Provide
     connection = await get_connection(db, connection_id)
     if connection is None:
         return None
-    await _deactivate_others(db, connection.provider, except_id=connection.id)
+    await _deactivate_others(
+        db, connection.provider, except_id=connection.id, flush=True
+    )
     connection.is_active = True
     connection.is_enabled = True
     connection.status = "connected"
@@ -578,6 +598,9 @@ async def delete_connection(db: AsyncSession, connection_id: str) -> bool:
     was_active = bool(connection.is_active)
     await db.delete(connection)
     if was_active:
+        # Flush the delete first so promoting a replacement cannot collide with
+        # uq_provider_connections_active.
+        await db.flush()
         remaining = await list_connections(db, provider)
         for candidate in remaining:
             if candidate.is_enabled:

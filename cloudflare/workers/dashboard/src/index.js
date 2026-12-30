@@ -1078,6 +1078,14 @@ export default {
     try {
       const headers = new Headers(response.headers);
       await setEncryptedSessionCookie(headers, env.SECRET_KEY || "default-secret", session, SESSION_TTL_SECONDS);
+      // Every dashboard HTML/JSON response is personalized (encrypted session
+      // cookie, project choices, CSRF token). Never allow shared/edge caching.
+      const ct = headers.get("content-type") || "";
+      if (ct.includes("text/html")) {
+        headers.set("cache-control", "private, no-store");
+      } else if (ct.includes("application/json")) {
+        headers.set("cache-control", "no-store");
+      }
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     } catch {
       return response;

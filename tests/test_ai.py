@@ -614,7 +614,10 @@ def test_universal_mcp_aliases_failover_and_capability_gating(
         calls.append(spec.key)
         if len(calls) == 1:
             raise ProviderCallError(
-                "rate limited", code="rate_limited", status_code=429, retryable=True, retry_after=0
+                "daily request limit reached",
+                code="rate_limited",
+                status_code=429,
+                retryable=True,
             )
         return ProviderResponse(
             provider_key=spec.key, model_id=model, operation=operation, text="fallback ok"
@@ -636,9 +639,9 @@ def test_universal_mcp_aliases_failover_and_capability_gating(
             assert row is not None
             return row.status
 
-    # The throttled openrouter key is paused as rate_limited; the key that
-    # actually served the request is healthy again.
-    assert client.portal.call(lambda: _status(key_one)) == "rate_limited"
+    # Daily/RPD exhaustion parks the openrouter key until its reset; the key
+    # that actually served the request is healthy again.
+    assert client.portal.call(lambda: _status(key_one)) == "quota_exhausted"
     assert client.portal.call(lambda: _status(key_two)) == "healthy"
 
     async def _usage_count() -> int:
@@ -715,8 +718,8 @@ def test_routing_policies_and_unsupported_operations(
     assert adapter_exc.value.code == "capability_unsupported"
 
 
-def test_key_rotation_is_lru_without_priority_and_health_aware(client: TestClient) -> None:
-    """Keys carry no priority list: simple LRU rotation, then health order."""
+def test_key_selection_is_sticky_and_health_aware(client: TestClient) -> None:
+    """Keys carry no priority list: stay sticky until exhausted, then health order."""
 
     first = client.portal.call(lambda: _add_key("openai", "key-first", "first"))
     second = client.portal.call(lambda: _add_key("openai", "key-second", "second"))
@@ -726,10 +729,10 @@ def test_key_rotation_is_lru_without_priority_and_health_aware(client: TestClien
             row = await select_credential(db, "openai", rotation)
             return row.id
 
-    # The first-added key serves first, then rotation alternates. A legacy
-    # "priority" rotation setting falls back to the same simple LRU order.
+    # The first-added key stays selected across requests. Only RPD exhaustion
+    # (or the key becoming unavailable) moves selection to the next key.
     assert client.portal.call(lambda: _pick("round_robin")) == first
-    assert client.portal.call(lambda: _pick("round_robin")) == second
+    assert client.portal.call(lambda: _pick("round_robin")) == first
     assert client.portal.call(lambda: _pick("priority")) == first
 
     async def _mark_degraded(credential_id: str) -> None:
@@ -739,8 +742,9 @@ def test_key_rotation_is_lru_without_priority_and_health_aware(client: TestClien
             row.status = "degraded"
             await db.commit()
 
-    client.portal.call(lambda: _mark_degraded(second))
-    assert client.portal.call(lambda: _pick("health_based")) == first
+    # Health-based selection prefers a healthy key over a degraded sticky one.
+    client.portal.call(lambda: _mark_degraded(first))
+    assert client.portal.call(lambda: _pick("health_based")) == second
 
 
 def test_project_scoping_of_ai_data(client: TestClient) -> None:
@@ -1239,22 +1243,28 @@ def test_variant_params_are_applied_when_selected(
 
 
 def test_quota_classification_covers_every_category() -> None:
-    # Throttling on the key: rotate, short pause.
+    # RPM/TPM throttles wait on the same key: no rotation and no key parking.
     rpm = classify_error(ProviderCallError("slow down", code="rate_limited", status_code=429, retryable=True, retry_after=3))
-    assert (rpm.category, rpm.scope, rpm.rotate, rpm.retryable) == (quota.RPM, "key", True, True)
-    assert rpm.pause is not None and rpm.pause.total_seconds() >= 3  # honors Retry-After
+    assert (rpm.category, rpm.scope, rpm.rotate, rpm.retryable) == (quota.RPM, "key", False, True)
+    assert rpm.pause is None
+    assert rpm.reset_at is not None
+    from datetime import datetime, timezone
+
+    assert 2 <= (rpm.reset_at - datetime.now(timezone.utc)).total_seconds() <= 4
 
     tpm = classify_error(ProviderCallError("tokens per minute limit", code="rate_limited", status_code=429, retryable=True))
-    assert tpm.category == quota.TPM
+    assert tpm.category == quota.TPM and tpm.rotate is False and tpm.pause is None
 
     daily = classify_error(ProviderCallError("daily request limit reached", code="rate_limited", status_code=429, retryable=True))
     assert daily.category == quota.DAILY and daily.reset_at is not None
+    assert daily.rotate is True and daily.status == "quota_exhausted" and daily.pause is not None
 
     monthly = classify_error(ProviderCallError("monthly usage quota reached", code="rate_limited", status_code=429, retryable=True))
     assert monthly.category == quota.MONTHLY and monthly.reset_at is not None
+    assert monthly.rotate is False and monthly.pause is None
 
     credits = classify_error(ProviderCallError("insufficient credits / billing", code="rate_limited", status_code=429, retryable=True))
-    assert credits.category == quota.CREDITS
+    assert credits.category == quota.CREDITS and credits.rotate is False and credits.pause is None
 
     # Account-wide limit: rotating keys would hit the same wall.
     account = classify_error(ProviderCallError("organization rate limit exceeded", code="rate_limited", status_code=429, retryable=True))
@@ -1292,10 +1302,10 @@ def test_quota_classification_covers_every_category() -> None:
     assert (gemini_rpm.category, gemini_rpm.scope, gemini_rpm.rotate) == (
         quota.RPM,
         "key",
-        True,
+        False,
     )
-    assert gemini_rpm.pause is not None
-    assert gemini_rpm.pause.total_seconds() >= 15  # floor lowered to 15s
+    assert gemini_rpm.pause is None
+    assert gemini_rpm.reset_at is not None
 
     # Gemini also reports quota dimensions as camel-case metadata details.
     from httpx import Response
@@ -1335,18 +1345,20 @@ def test_quota_classification_covers_every_category() -> None:
         perm = classify_error(ProviderCallError("bad", code="invalid_request", status_code=status, retryable=False))
         assert perm.category == quota.PERMANENT and not perm.retryable
 
-    # Transient provider problems: retried on the same key, key stays healthy.
+    # Transient provider problems: retried on the same key, key stays healthy
+    # and is never parked or rotated.
     overload = classify_error(ProviderCallError("overloaded", code="provider_unavailable", status_code=503, retryable=True))
     assert overload.category == quota.OVERLOAD
     assert overload.rotate is False
-    assert overload.pause is not None
-    assert overload.pause.total_seconds() >= 5
+    assert overload.pause is None
+    assert overload.status == "healthy"
     server = classify_error(ProviderCallError("boom", code="provider_unavailable", status_code=500, retryable=True))
-    assert server.category == quota.SERVER
+    assert server.category == quota.SERVER and server.rotate is False and server.pause is None
     timeout = classify_error(ProviderCallError("timed out", code="timeout", status_code=408, retryable=True))
-    assert timeout.category == quota.TIMEOUT
+    assert timeout.category == quota.TIMEOUT and timeout.rotate is False and timeout.pause is None
     network = classify_error(ProviderCallError("connection reset", code="provider_unavailable", retryable=True))
     assert network.category == quota.NETWORK and network.retryable
+    assert network.rotate is False and network.pause is None
 
 
 # ── Key rotation and failover ───────────────────────────────────────────────
@@ -1359,7 +1371,7 @@ def _no_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.ai.routing.asyncio.sleep", _instant)
 
 
-def test_rate_limit_rotates_to_next_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rpd_exhaustion_rotates_to_next_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _signin(client)
     _no_delay(monkeypatch)
     client.portal.call(lambda: _add_key("openrouter", "or-key-A", "A", 100))
@@ -1373,19 +1385,21 @@ def test_rate_limit_rotates_to_next_key(client: TestClient, monkeypatch: pytest.
     tried: list[str] = []
 
     async def _fail_first_key(spec, api_key, model, operation, payload=None, **kwargs):
-        if not tried:
-            tried.append(api_key)
-            raise ProviderCallError(
-                "Rate limit reached", code="rate_limited", status_code=429, retryable=True, retry_after=0
-            )
         tried.append(api_key)
+        if api_key == "or-key-A":
+            raise ProviderCallError(
+                "daily request limit reached",
+                code="rate_limited",
+                status_code=429,
+                retryable=True,
+            )
         return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="served by second key")
 
     monkeypatch.setattr("app.ai.routing.call_provider", _fail_first_key)
     result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
     assert result.response.text == "served by second key"
-    # Exactly two distinct keys were used: the throttled one, then the healthy one.
-    assert len(tried) == 2 and len(set(tried)) == 2
+    # Exactly two distinct keys were used: the daily-exhausted one, then the healthy one.
+    assert tried == ["or-key-A", "or-key-B"]
 
     async def _states() -> dict[str, str]:
         async with AsyncSessionLocal() as db:
@@ -1393,7 +1407,43 @@ def test_rate_limit_rotates_to_next_key(client: TestClient, monkeypatch: pytest.
             return {row.label: row.status for row in rows}
 
     states = client.portal.call(_states)
-    assert sorted(states.values()) == ["healthy", "rate_limited"]
+    assert states == {"A": "quota_exhausted", "B": "healthy"}
+
+
+def test_rpm_throttle_waits_on_same_key_without_rotating(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _signin(client)
+    _no_delay(monkeypatch)
+    client.portal.call(lambda: _add_key("openrouter", "or-key-A", "A", 100))
+    client.portal.call(lambda: _add_key("openrouter", "or-key-B", "B", 100))
+    model_id = client.portal.call(lambda: _add_model("openrouter", "rpm-model", ["text.chat"]))
+    instance_id = client.portal.call(
+        lambda: _create_instance("Rpm", "rpm-inst", "provider", provider="openrouter")
+    )
+    client.portal.call(lambda: _assign(instance_id, model_id))
+
+    tried: list[str] = []
+
+    async def _rate_limited_once(spec, api_key, model, operation, payload=None, **kwargs):
+        tried.append(api_key)
+        if len(tried) == 1:
+            raise ProviderCallError(
+                "Rate limit reached", code="rate_limited", status_code=429, retryable=True, retry_after=0
+            )
+        return ProviderResponse(provider_key=spec.key, model_id=model, operation=operation, text="same key ok")
+
+    monkeypatch.setattr("app.ai.routing.call_provider", _rate_limited_once)
+    result = client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "x"}))
+    assert result.response.text == "same key ok"
+    assert tried == ["or-key-A", "or-key-A"]
+
+    async def _states() -> dict[str, str]:
+        async with AsyncSessionLocal() as db:
+            rows = await catalog.list_credentials(db, "openrouter")
+            return {row.label: row.status for row in rows}
+
+    assert client.portal.call(_states) == {"A": "healthy", "B": "healthy"}
 
 
 def test_invalid_key_is_flagged_and_skipped(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3791,12 +3841,12 @@ def test_exhausted_account_falls_back_to_another(client: TestClient, monkeypatch
 
     client.portal.call(_attach)
 
-    # Account A is at its RPM limit for this model; Account B has headroom.
+    # Account A is at its RPD limit for this model; Account B has headroom.
     async def _quotas() -> None:
         async with AsyncSessionLocal() as db:
-            await limits.set_quota(db, provider_key="gemini", credential_id=key_a, model_id=model, rpm_limit=1)
+            await limits.set_quota(db, provider_key="gemini", credential_id=key_a, model_id=model, rpd_limit=1)
             await limits.reserve_quota(db, key_a, model)  # A now 1/1 — exhausted
-            await limits.set_quota(db, provider_key="gemini", credential_id=key_b, model_id=model, rpm_limit=10)
+            await limits.set_quota(db, provider_key="gemini", credential_id=key_b, model_id=model, rpd_limit=10)
 
     client.portal.call(_quotas)
 
@@ -3875,7 +3925,9 @@ def test_retries_do_not_double_count_quota(client: TestClient, monkeypatch: pyte
     assert client.portal.call(_usage) == 1
 
 
-def test_provider_429_does_not_touch_configured_quota(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_provider_429_does_not_consume_configured_quota(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _signin(client)
     _no_delay(monkeypatch)
     key = client.portal.call(lambda: _add_key("openrouter", "429-key"))
@@ -3896,17 +3948,23 @@ def test_provider_429_does_not_touch_configured_quota(client: TestClient, monkey
     with pytest.raises(RoutingError):
         client.portal.call(lambda: _execute(instance_id, "chat", {"prompt": "hi"}))
 
-    async def _after() -> tuple[int | None, str]:
+    async def _after() -> tuple[int | None, int | None, str]:
         async with AsyncSessionLocal() as db:
             row = await limits.get_quota(db, key, model)
             cred = await catalog.get_credential(db, key)
-            return (row.rpm_limit if row else None, cred.status if cred else "")
+            return (
+                row.rpm_limit if row else None,
+                row.rpm_usage if row else None,
+                cred.status if cred else "",
+            )
 
-    rpm_limit, cred_status = client.portal.call(_after)
-    # The user-configured limit is untouched; the provider 429 is tracked as a
-    # separate, provider-side credential state.
+    rpm_limit, rpm_usage, cred_status = client.portal.call(_after)
+    # The user-configured limit is untouched, the provisional RPM reservation
+    # was rolled back because no request succeeded, and RPM throttling never
+    # parks or rotates the key.
     assert rpm_limit == 100
-    assert cred_status == "rate_limited"
+    assert rpm_usage == 0
+    assert cred_status == "healthy"
 
 
 # ── Account quota UI (Phase 2) ──────────────────────────────────────────────

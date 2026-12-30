@@ -272,15 +272,16 @@ def test_bridge_rotates_credentials_and_never_retries_unsafe_requests(
     async def _handler(request: httpx.Request) -> httpx.Response:
         keys.append(request.headers.get("authorization", ""))
         if len(keys) == 1:
-            return httpx.Response(429, json={"error": "rate limited"}, headers={"retry-after": "1"})
+            return httpx.Response(429, json={"error": "rate limited"}, headers={"retry-after": "0.05"})
         return httpx.Response(200, json={"served_by": keys[-1]})
 
     _mock_bridge(monkeypatch, _handler)
     resp = client.post("/v1/bridge/openai/chat/completions", json={"model": "unknown"})
     assert resp.status_code == 200
-    assert resp.json()["served_by"] == "Bearer sk-second"
-    assert keys == ["Bearer sk-first", "Bearer sk-second"]
-    assert client.portal.call(lambda: _credential_status(first)) == "rate_limited"
+    # RPM throttles retry the SAME key; no rotation to the second account.
+    assert resp.json()["served_by"] == "Bearer sk-first"
+    assert keys == ["Bearer sk-first", "Bearer sk-first"]
+    assert client.portal.call(lambda: _credential_status(first)) == "healthy"
 
     # Non-idempotent POST on 5xx is never retried; provider error is verbatim.
     calls: list[httpx.Request] = []
@@ -295,7 +296,7 @@ def test_bridge_rotates_credentials_and_never_retries_unsafe_requests(
     assert post.headers["x-error-id"] == "E1"
     assert len(calls) == 1
 
-    # Idempotent GET may rotate on a transient 5xx.
+    # Idempotent GET retries temporary 5xx on the SAME key without rotating.
     client.portal.call(lambda: _add_key("openai", "sk-third", "Third", priority=30))
     get_calls: list[httpx.Request] = []
 
@@ -307,10 +308,9 @@ def test_bridge_rotates_credentials_and_never_retries_unsafe_requests(
 
     _mock_bridge(monkeypatch, _flaky)
     get = client.get("/v1/bridge/openai/models")
-    # First key hits 500 and enters cooldown; with cooldown on OVERLOAD, the
-    # first key is not immediately retried. The second key serves the request.
-    assert get.status_code == 500
-    assert len(get_calls) == 1
+    assert get.status_code == 200
+    assert len(get_calls) == 2
+    assert get_calls[0].headers["authorization"] == get_calls[1].headers["authorization"]
 
 
 def test_bridge_no_retry_after_partial_streaming_response(
@@ -359,20 +359,22 @@ def test_bridge_cross_provider_fallback_only_when_explicit_and_compatible(
     _mock_bridge(monkeypatch, _handler)
     first = client.get("/v1/bridge/openai/models")
     assert first.status_code == 503
-    assert len(calls) == 1
+    # Temporary 5xx retries the same OpenAI key before falling back/exiting.
+    assert len(calls) == 4
+    assert all(r.url.host == "api.openai.com" for r in calls)
 
     client.portal.call(lambda: _set_provider_config("openai", config_json='{"fallback_providers": ["groq"]}'))
     second = client.get("/v1/bridge/openai/models")
     assert second.status_code == 200
     assert second.json() == {"served": "api.groq.com", "auth": "Bearer gsk-groq"}
     assert calls[-1].headers["authorization"] == "Bearer gsk-groq"
-    assert len(calls) == 2
+    assert len(calls) == 9
 
     # Incompatible protocol families are never selected as fallback.
     client.portal.call(lambda: _set_provider_config("openai", config_json='{"fallback_providers": ["gemini"]}'))
     third = client.get("/v1/bridge/openai/models")
     assert third.status_code == 503
-    assert len(calls) == 2
+    assert len(calls) == 13
 
 
 def test_bridge_ignores_failed_scans_and_respects_only_configured_pair_quotas(
@@ -405,8 +407,8 @@ def test_bridge_ignores_failed_scans_and_respects_only_configured_pair_quotas(
                 provider_key="gemini",
                 credential_id=credential_id,
                 model_id=model_id,
-                rpm_limit=1,
-                rpd_limit=None,
+                rpm_limit=None,
+                rpd_limit=1,
             )
 
     client.portal.call(_quota)
@@ -619,8 +621,8 @@ def test_bridge_unknown_model_and_unparseable_body_still_forward_quota_best_effo
                 provider_key="openai",
                 credential_id=credential_id,
                 model_id=model_id,
-                rpm_limit=1,
-                rpd_limit=None,
+                rpm_limit=None,
+                rpd_limit=1,
             )
 
     client.portal.call(_quota)

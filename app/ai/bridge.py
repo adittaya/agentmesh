@@ -27,8 +27,10 @@ Design rules:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -302,10 +304,28 @@ async def _attempt(
     """
 
     model = await _quota_model(db, spec.key, _model_hint(path, body_for_quota, spec))
+    reserved_model = model
     if model is not None:
-        reserved, _reason = await limits.reserve_quota(db, credential.id, model.id)
-        if not reserved:
-            return None, None, "quota", ""
+        wait_rounds = 0
+        while True:
+            reserved, reason = await limits.reserve_quota(db, credential.id, model.id)
+            if reserved:
+                break
+            if reason in ("rpm", "tpm", "concurrency") and wait_rounds < 3:
+                wait_rounds += 1
+                wait_for = await limits.quota_retry_after_seconds(
+                    db, credential.id, model.id, reason
+                )
+                wait_for = min(max(float(wait_for), 0.05), 65.0)
+                before_wait = time.monotonic()
+                await asyncio.sleep(wait_for)
+                if (
+                    time.monotonic() - before_wait < min(wait_for, 0.05)
+                    and wait_for > 0.05
+                ):
+                    return None, None, f"quota:{reason}", ""
+                continue
+            return None, None, f"quota:{reason or 'disabled'}", ""
 
     api_key = decrypt_secret(credential.secret_encrypted)
     target = build_target_url(base_url, path.encode("latin-1"), raw_query, spec)
@@ -318,6 +338,18 @@ async def _attempt(
         status = upstream.status_code
         if status < 400:
             await mark_success(db, credential)
+            if reserved_model is not None:
+                await limits.reconcile_quota(
+                    db,
+                    credential.id,
+                    reserved_model.id,
+                    reserved_tokens=0,
+                    actual_tokens=None,
+                    release_concurrency=True,
+                    succeeded=True,
+                    rate_limited=False,
+                    provider_key=spec.key,
+                )
             return _stream_response(upstream, client, method), None, "", ""
         # Only provider error bodies (never successful streams) are collected,
         # so health classification can read them and the exact bytes are still
@@ -334,8 +366,22 @@ async def _attempt(
         decision = quota.classify_error(error)
         await apply_quota_state(
             db, credential, decision, error, instance_id=None,
-            model_id=model.id if model else None, park_hinted=park_hinted,
+            model_id=model.id if model else None,
         )
+        if reserved_model is not None:
+            await limits.reconcile_quota(
+                db,
+                credential.id,
+                reserved_model.id,
+                reserved_tokens=0,
+                actual_tokens=None,
+                release_concurrency=True,
+                succeeded=False,
+                rate_limited=decision.category in (
+                    quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY
+                ),
+                provider_key=spec.key,
+            )
         error_headers = response_headers(upstream)
         content_length = upstream.headers.get("content-length")
         if content_length is not None:
@@ -347,6 +393,8 @@ async def _attempt(
             return None, error_response, "auth_or_quota", decision.category
         if status == 429 and decision.scope == "account":
             return None, error_response, "account_limit", decision.category
+        if status == 429 and decision.category in (quota.RPM, quota.TPM):
+            return None, error_response, "same_key_retry", decision.category
         if status >= 500 and method.upper() in IDEMPOTENT_METHODS:
             return None, error_response, "transient", decision.category
         return error_response, None, "", decision.category
@@ -357,6 +405,18 @@ async def _attempt(
         await apply_quota_state(
             db, credential, decision, error, instance_id=None, model_id=model.id if model else None
         )
+        if reserved_model is not None:
+            await limits.reconcile_quota(
+                db,
+                credential.id,
+                reserved_model.id,
+                reserved_tokens=0,
+                actual_tokens=None,
+                release_concurrency=True,
+                succeeded=False,
+                rate_limited=False,
+                provider_key=spec.key,
+            )
         if method.upper() in IDEMPOTENT_METHODS:
             return None, None, "transport", decision.category
         logger.warning("Bridge transport error for %s %s: %s", method, spec.key, exc)
@@ -425,9 +485,8 @@ async def forward(
     max_attempts = 1 if single_pass or pinned_credential_id else MAX_BRIDGE_ATTEMPTS
     for current_spec, current_base in chain:
         tried: set[str] = set()
-        verified: set[str] = set()
-        # Best-effort model id for per-(credential, model) quota accounting and
-        # the provider-advertised RPM/RPD rotation hints. Never blocks anything.
+        # Best-effort model id for per-(credential, model) quota accounting.
+        # Never blocks anything.
         hint_model = (
             await _quota_model(
                 db, current_spec.key, _model_hint(suffix, body_for_quota, current_spec)
@@ -452,7 +511,8 @@ async def forward(
             credential = pinned
             if not credential.enabled or credential.status == "invalid":
                 raise BridgeError(400, "The pinned API key is unavailable.", "pinned_credential_unavailable")
-        for _ in range(1 if pinned_credential_id else max_attempts):
+        key_rounds = 1 if pinned_credential_id else max_attempts
+        for _ in range(key_rounds):
             if pinned_credential_id:
                 credential = pinned
             else:
@@ -467,66 +527,95 @@ async def forward(
                 except RoutingError:  # no eligible key for this provider
                     no_credentials = True
                     break
-            tried.add(credential.id)
-            response, provider_error, reason, category = await _attempt(
-                db,
-                spec=current_spec,
-                base_url=current_base,
-                credential=credential,
-                method=method,
-                path=suffix,
-                raw_query=raw_query,
-                headers=headers,
-                body=body,
-                body_for_quota=body_for_quota,
-            )
-            if provider_error is not None:
-                last_provider_response = provider_error
-            if response is not None:
-                return response
-            if (
-                reason == "auth_or_quota"
-                and provider_error is not None
-                and provider_error.status_code == 429
-                and category in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
-                and hint_model is not None
-                and not single_pass
-                and credential.id not in verified
-            ):
-                rpm_hint, rpd_hint = await limits.model_rate_hint(db, hint_model.id)
-                if rpm_hint is not None or rpd_hint is not None:
-                    # One more call on this same key to check it is really at
-                    # its limit. A 429 was rejected before processing, so the
-                    # buffered body can be replayed safely. If the provider
-                    # still refuses, apply_quota_state parks the key until the
-                    # next UTC daily reset and rotation moves on.
-                    verified.add(credential.id)
-                    response, provider_error, reason, category = await _attempt(
-                        db,
-                        spec=current_spec,
-                        base_url=current_base,
-                        credential=credential,
-                        method=method,
-                        path=suffix,
-                        raw_query=raw_query,
-                        headers=headers,
-                        body=body,
-                        body_for_quota=body_for_quota,
-                        park_hinted=True,
-                    )
+            # Transient failures retry on the SAME key. A key is only rotated
+            # when its successful RPD budget is exhausted (or the key itself
+            # is invalid/unusable). Local RPM/TPM/concurrency windows are
+            # waited for inside _attempt and never cause key rotation.
+            same_key_attempts = 1 if single_pass else 4
+            for attempt in range(same_key_attempts):
+                response, provider_error, reason, category = await _attempt(
+                    db,
+                    spec=current_spec,
+                    base_url=current_base,
+                    credential=credential,
+                    method=method,
+                    path=suffix,
+                    raw_query=raw_query,
+                    headers=headers,
+                    body=body,
+                    body_for_quota=body_for_quota,
+                )
+                if provider_error is not None:
+                    last_provider_response = provider_error
+                if response is not None:
+                    return response
+                if reason.startswith("quota:"):
+                    quota_reason = reason.split(":", 1)[1]
+                    quota_blocked = True
+                    if quota_reason in ("rpd", "disabled"):
+                        tried.add(credential.id)
+                        break  # explicit RPD rotation / disabled key
+                    # RPM/TPM/concurrency window still closed: do not rotate.
+                    attempt = same_key_attempts
+                    break
+                if reason == "same_key_retry":
+                    # Provider RPM/TPM throttle: wait on the same key only.
+                    if attempt + 1 >= same_key_attempts:
+                        break
+                    retry_after = None
                     if provider_error is not None:
-                        last_provider_response = provider_error
-                    if response is not None:
-                        return response
-            if reason == "quota":
-                quota_blocked = True
-            elif reason == "account_limit":
-                # Key rotation cannot clear a provider account limit. Move to
-                # the next explicitly configured provider fallback instead.
+                        retry_after = retry_after_seconds(
+                            provider_error.headers.get("retry-after")
+                        )
+                    delay = min(max(float(retry_after or 1.0), 0.05), 60.0)
+                    before_wait = time.monotonic()
+                    await asyncio.sleep(delay)
+                    if (
+                        time.monotonic() - before_wait < min(delay, 0.05)
+                        and delay > 0.05
+                    ):
+                        break
+                    continue
+                if reason == "auth_or_quota":
+                    # Explicit rotation trigger (RPD daily exhaustion or
+                    # invalid key): try another key when permitted.
+                    tried.add(credential.id)
+                    if single_pass:
+                        attempt = same_key_attempts
+                    break
+                if reason == "account_limit":
+                    # Key rotation cannot clear a provider account limit. Move
+                    # to the next explicitly configured provider fallback.
+                    break
+                if reason in ("transient", "transport"):
+                    # Temporary traffic/transport failure: retry the same key.
+                    if attempt + 1 >= same_key_attempts:
+                        break
+                    before_wait = time.monotonic()
+                    await asyncio.sleep(0.05)
+                    if time.monotonic() - before_wait < 0.01:
+                        break
+                    continue
+                if reason == "transport_fatal":
+                    last_error = "The upstream provider could not be reached."
+                    break
+                # Verbatim provider response (permanent/error) was returned.
+                if provider_error is not None:
+                    return provider_error
                 break
-            elif reason == "transport_fatal":
-                last_error = "The upstream provider could not be reached."
-            if single_pass or reason == "transport_fatal":
+            if reason == "account_limit":
+                break
+            if reason == "transport_fatal":
+                break
+            if single_pass or pinned_credential_id:
+                break
+            # Otherwise continue the key loop (only reached after an explicit
+            # RPD/invalid rotation or a skipped key).
+            if reason.startswith("quota:") and reason.split(":", 1)[1] not in ("rpd", "disabled"):
+                break
+            if reason == "same_key_retry" or reason in ("transient", "transport"):
+                # Same-key retry budget exhausted: surface the provider
+                # response instead of rotating keys.
                 break
 
     # Never rewrite a provider's HTTP error response as a bridge error.

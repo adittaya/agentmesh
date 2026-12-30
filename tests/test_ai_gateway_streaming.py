@@ -138,7 +138,13 @@ def test_streaming_rotates_before_first_chunk_on_quota_429(
         if request.headers.get("x-goog-api-key") == "key-1":
             return httpx.Response(
                 429,
-                json={"error": {"code": 429, "message": "quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded for metric: generate_content_requests_per_day, limit: 20",
+                        "status": "RESOURCE_EXHAUSTED",
+                    }
+                },
             )
         return httpx.Response(
             200,
@@ -155,8 +161,8 @@ def test_streaming_rotates_before_first_chunk_on_quota_429(
     )
     assert resp.status_code == 200, resp.text
     assert "".join(f["choices"][0]["delta"].get("content", "") for f in _frames(resp.text)) == "ok"
-    # one verification call on key-1, then rotation to key-2
-    assert seen == ["key-1", "key-1", "key-2"]
+    # Daily/RPD exhaustion rotates immediately to key-2.
+    assert seen == ["key-1", "key-2"]
 
     async def _parked() -> bool:
         from app.ai.models import AIProviderCredential

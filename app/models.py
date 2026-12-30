@@ -15,6 +15,8 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    desc,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -49,9 +51,12 @@ class User(Base):
 
     # Namespaced to avoid colliding with a Supabase `public.users` table.
     __tablename__ = "agentmesh_users"
+    __table_args__ = (
+        UniqueConstraint("email", name="agentmesh_users_email_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     is_owner: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -64,6 +69,15 @@ class Project(Base):
     """An isolated workspace with its own accounts, permissions and settings."""
 
     __tablename__ = "agentmesh_projects"
+    __table_args__ = (
+        Index(
+            "uq_agentmesh_projects_default",
+            "is_default",
+            unique=True,
+            postgresql_where=text("is_default"),
+            sqlite_where=text("is_default"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -85,7 +99,7 @@ class OAuthClientConfig(Base):
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     client_id: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -100,10 +114,22 @@ class ProviderConnection(Base):
     """A website-managed provider credential (Google/Colab or GitHub)."""
 
     __tablename__ = "provider_connections"
+    __table_args__ = (
+        Index("ix_provider_connections_project_provider", "project_id", "provider"),
+        Index("ix_provider_connections_project_status", "project_id", "status"),
+        Index(
+            "uq_provider_connections_active",
+            "project_id",
+            "provider",
+            unique=True,
+            postgresql_where=text("is_active"),
+            sqlite_where=text("is_active"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
@@ -138,7 +164,7 @@ class ToolPermission(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     integration_key: Mapped[str] = mapped_column(String(80), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -154,7 +180,7 @@ class SandboxProfile(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     # Fernet ciphertext. Never store or return the plaintext key.
@@ -180,14 +206,19 @@ class AgentFile(Base):
     """A file uploaded by an agent for public, tokenized download."""
 
     __tablename__ = "agent_files"
+    __table_args__ = (
+        Index("ix_agent_files_project_expires", "project_id", "expires_at"),
+        UniqueConstraint("token", name="agent_files_token_key"),
+        UniqueConstraint("stored_name", name="agent_files_stored_name_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    token: Mapped[str] = mapped_column(String(128), nullable=False)
     original_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    stored_name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    stored_name: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(160), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -212,14 +243,18 @@ class ApiKey(Base):
     """
 
     __tablename__ = "api_keys"
+    __table_args__ = (
+        Index("ix_api_keys_project_created", "project_id", desc("created_at")),
+        UniqueConstraint("key_hash", name="api_keys_key_hash_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     prefix: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
-    key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     # Comma-separated capability scopes. "*" grants full access for backward compatibility.
     scopes: Mapped[str] = mapped_column(String(500), nullable=False, default="*")
@@ -238,7 +273,7 @@ class TaskRun(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     sandbox_id: Mapped[str | None] = mapped_column(
         String(36),
@@ -249,7 +284,7 @@ class TaskRun(Base):
     sandbox_name: Mapped[str] = mapped_column(String(120), nullable=False)
     kind: Mapped[str] = mapped_column(String(30), nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running", index=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -266,6 +301,7 @@ class TaskRun(Base):
     sandbox: Mapped[SandboxProfile | None] = relationship(back_populates="tasks")
 
     __table_args__ = (
+        Index("ix_task_runs_project_status_created", "project_id", "status", desc("created_at")),
         Index("ix_task_runs_status_created", "status", "created_at"),
     )
 
@@ -278,9 +314,9 @@ class Integration(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    key: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -310,12 +346,16 @@ class PackagePlan(Base):
     """
 
     __tablename__ = "package_plans"
+    __table_args__ = (
+        Index("ix_package_plans_project_created", "project_id", desc("created_at")),
+        UniqueConstraint("plan_id", name="package_plans_plan_id_key"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    plan_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    plan_id: Mapped[str] = mapped_column(String(64), nullable=False)
     sandbox_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     sandbox_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     manager: Mapped[str] = mapped_column(String(20), nullable=False)

@@ -160,8 +160,8 @@ async def test_sticky_affinity_prefers_turn_credential():
 async def test_quota_exhaustion_triggers_failover():
     key1_id, key2_id, model_id = await _seed()
     async with AsyncSessionLocal() as db:
-        await _set_quota(db, "gemini", key1_id, model_id, rpm_limit=1, rpd_limit=100, tpm_limit=10000)
-        await _set_quota(db, "gemini", key2_id, model_id, rpm_limit=10, rpd_limit=100, tpm_limit=10000)
+        await _set_quota(db, "gemini", key1_id, model_id, rpm_limit=100, rpd_limit=1, tpm_limit=10000)
+        await _set_quota(db, "gemini", key2_id, model_id, rpm_limit=100, rpd_limit=100, tpm_limit=10000)
 
         _conv = await get_or_create_conversation(
             db,
@@ -180,11 +180,11 @@ async def test_quota_exhaustion_triggers_failover():
             affinity_credential_id=key1_id,
         )
 
-        # Consume key1's single RPM.
+        # Consume key1's single successful RPD (the only rotation trigger).
         ok, _ = await limits.reserve_quota(db, key1_id, model_id, estimated_tokens=10)
         assert ok is True
 
-        # Affinity (key1) is now exhausted -> fail over to key2.
+        # Affinity (key1) has exhausted its daily budget -> fail over to key2.
         sel = await select_affinity_credential(
             db,
             project_id="default",

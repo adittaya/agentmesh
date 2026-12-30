@@ -1,4 +1,4 @@
-.PHONY: help install dev api test node-test lint cleanup https mcp-e2e d1-migrations d1-export d1-migrate
+.PHONY: help install dev api test node-test lint cleanup https mcp-e2e d1-migrations d1-export d1-migrate db-parity db-cleanup db-cleanup-apply
 
 PYTHON ?= .venv/bin/python
 PIP ?= .venv/bin/pip
@@ -21,6 +21,9 @@ help:
 	@echo "  make d1-migrations  Apply worker/migrations/*.sql to remote D1"
 	@echo "  make d1-export   Export Postgres metadata to build/d1-export.sql"
 	@echo "  make d1-migrate  Export Postgres metadata and apply it to remote D1"
+	@echo "  make db-parity   Verify Supabase/Postgres schema matches ORM models"
+	@echo "  make db-cleanup  Preview expired telemetry rows (dry run)"
+	@echo "  make db-cleanup-apply  Delete expired telemetry rows in bounded batches"
 
 install:
 	python3 -m venv .venv
@@ -61,3 +64,12 @@ d1-export:
 
 d1-migrate:
 	$(PYTHON) scripts/migrate_supabase_to_d1.py --apply --remote
+
+db-parity:
+	$(PYTHON) scripts/verify_schema_parity.py
+
+db-cleanup:
+	$(PYTHON) scripts/cleanup_database.py
+
+db-cleanup-apply:
+	$(PYTHON) scripts/cleanup_database.py --apply

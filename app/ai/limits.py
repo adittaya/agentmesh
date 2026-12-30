@@ -29,13 +29,14 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.models import AICredentialModelQuota, AIModel
+from app.ai.models import AICredentialModelQuota, AIModel, AIProjectModelQuota
 from app.models import new_uuid, utcnow
 from app.project_context import get_project_id
 
@@ -45,15 +46,36 @@ QUOTA_SCOPES = ("key", "project", "organization", "model", "account")
 
 # In-process lock per (credential_id, model_id) so concurrent coroutines cannot
 # oversubscribe on SQLite (which ignores FOR UPDATE). Postgres also uses row locks.
-_RESERVATION_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# Entries carry a last-used timestamp and are evicted after a TTL so the dict
+# does not grow without bound as credential/model pairs come and go.
+_RESERVATION_LOCKS: dict[tuple[str, str], tuple[asyncio.Lock, float]] = {}
+_LOCK_TTL_SECONDS = 300.0
+_LOCK_EVICT_INTERVAL_SECONDS = 60.0
+_last_lock_eviction = 0.0
+
+
+def _evict_stale_locks(now: float | None = None) -> None:
+    """Drop unlocked locks that have not been used within the TTL."""
+    now = time.monotonic() if now is None else now
+    for key, (lock, last_used) in list(_RESERVATION_LOCKS.items()):
+        if now - last_used > _LOCK_TTL_SECONDS and not lock.locked():
+            _RESERVATION_LOCKS.pop(key, None)
 
 
 def _reservation_lock(credential_id: str, model_id: str) -> asyncio.Lock:
+    global _last_lock_eviction
     key = (credential_id, model_id)
-    lock = _RESERVATION_LOCKS.get(key)
-    if lock is None:
+    now = time.monotonic()
+    entry = _RESERVATION_LOCKS.get(key)
+    if entry is None:
         lock = asyncio.Lock()
-        _RESERVATION_LOCKS[key] = lock
+        _RESERVATION_LOCKS[key] = (lock, now)
+        if now - _last_lock_eviction > _LOCK_EVICT_INTERVAL_SECONDS:
+            _last_lock_eviction = now
+            _evict_stale_locks(now)
+        return lock
+    lock, _ = entry
+    _RESERVATION_LOCKS[key] = (lock, now)
     return lock
 
 
@@ -518,6 +540,45 @@ async def _reserve_configured(
     return (True, "")
 
 
+async def quota_retry_after_seconds(
+    db: AsyncSession, credential_id: str, model_id: str, reason: str
+) -> float:
+    """Seconds until the same key's blocked dimension opens again.
+
+    RPM/TPM use a 60-second window, RPD a rolling 24-hour window. Concurrency
+    releases as soon as an in-flight request settles, so callers poll briefly.
+    """
+
+    if reason == "concurrency":
+        return 0.25
+    row = await get_quota(db, credential_id, model_id)
+    if row is None:
+        return 1.0
+    now = utcnow()
+    if reason == "rpm":
+        if minute_window_expired(row, now):
+            return 0.0
+        start = _as_utc(row.rpm_window_start)
+        if start is None:
+            return 1.0
+        return max(0.05, (start + timedelta(seconds=MINUTE_SECONDS) - now).total_seconds())
+    if reason == "tpm":
+        if tpm_window_expired(row, now):
+            return 0.0
+        start = _as_utc(row.tpm_window_start)
+        if start is None:
+            return 1.0
+        return max(0.05, (start + timedelta(seconds=MINUTE_SECONDS) - now).total_seconds())
+    if reason == "rpd":
+        if day_window_expired(row, now):
+            return 0.0
+        start = _as_utc(row.rpd_window_start)
+        if start is None:
+            return 1.0
+        return max(0.05, (start + timedelta(days=1) - now).total_seconds())
+    return 1.0
+
+
 async def reconcile_quota(
     db: AsyncSession,
     credential_id: str,
@@ -552,6 +613,19 @@ async def reconcile_quota(
 
         if release_concurrency:
             row.active_concurrency = max(0, (row.active_concurrency or 0) - 1)
+
+        # RPM/RPD count successful dispatches only. The reservation made a
+        # provisional increment so concurrent requests cannot oversubscribe;
+        # a failed/traffic/overload/transient attempt rolls that increment back.
+        if not succeeded:
+            eff_rpm = effective_rpm_limit(row)
+            if (
+                (eff_rpm is not None or row.rpm_limit is not None or row.quota_mode == "adaptive")
+                and not minute_window_expired(row, now)
+            ):
+                row.rpm_usage = max(0, (row.rpm_usage or 0) - 1)
+            if row.rpd_limit is not None and not day_window_expired(row, now):
+                row.rpd_usage = max(0, (row.rpd_usage or 0) - 1)
 
         parsed_headers = parse_rate_limit_headers(response_headers, provider_key)
         if parsed_headers:
@@ -925,6 +999,7 @@ async def reconcile_project_quota(
     *,
     reserved_tokens: int = 0,
     actual_tokens: int | None = None,
+    succeeded: bool = True,
     rate_limited: bool = False,
 ) -> None:
     """Release reservation and reconcile actual project-level token usage."""
@@ -942,7 +1017,12 @@ async def reconcile_project_quota(
         if actual_tokens is not None and actual_tokens > 0:
             if row.project_tpm_window_start is None:
                 row.project_tpm_window_start = now
-            row.project_tpm_usage = max(0, (row.project_tpm_usage or 0) + int(actual_tokens))
+            row.project_tpm_usage = (row.project_tpm_usage or 0) + int(actual_tokens)
+        if not succeeded:
+            if row.project_rpm_limit is not None and not project_minute_window_expired(row, now):
+                row.project_rpm_usage = max(0, (row.project_rpm_usage or 0) - 1)
+            if row.project_rpd_limit is not None and not project_day_window_expired(row, now):
+                row.project_rpd_usage = max(0, (row.project_rpd_usage or 0) - 1)
         row.updated_at = now
         await db.commit()
 

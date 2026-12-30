@@ -12,7 +12,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.capabilities import (
@@ -2078,24 +2078,45 @@ async def recent_errors(db: AsyncSession, limit: int = 100) -> list[dict[str, An
 
 
 async def usage_summary(db: AsyncSession) -> dict[str, Any]:
-    rows = (
-        await db.scalars(
-            select(AIUsageRecord).where(AIUsageRecord.project_id == get_project_id(db))
+    """Aggregate usage telemetry in SQL instead of loading every row."""
+
+    project_id = get_project_id(db)
+    totals = (
+        await db.execute(
+            select(
+                func.count(AIUsageRecord.id),
+                func.coalesce(
+                    func.sum(case((AIUsageRecord.status == "success", 1), else_=0)), 0
+                ),
+                func.coalesce(
+                    func.sum(case((AIUsageRecord.status == "error", 1), else_=0)), 0
+                ),
+                func.avg(AIUsageRecord.latency_ms),
+            ).where(AIUsageRecord.project_id == project_id)
+        )
+    ).one()
+    provider_rows = (
+        await db.execute(
+            select(AIUsageRecord.provider_key, func.count(AIUsageRecord.id))
+            .where(AIUsageRecord.project_id == project_id)
+            .group_by(AIUsageRecord.provider_key)
         )
     ).all()
-    latencies = [row.latency_ms for row in rows if row.latency_ms is not None]
-    providers: dict[str, int] = {}
-    operations: dict[str, int] = {}
-    for row in rows:
-        providers[row.provider_key] = providers.get(row.provider_key, 0) + 1
-        operations[row.operation] = operations.get(row.operation, 0) + 1
+    operation_rows = (
+        await db.execute(
+            select(AIUsageRecord.operation, func.count(AIUsageRecord.id))
+            .where(AIUsageRecord.project_id == project_id)
+            .group_by(AIUsageRecord.operation)
+        )
+    ).all()
+    avg_latency = totals[3]
     return {
-        "total": len(rows),
-        "success": sum(1 for row in rows if row.status == "success"),
-        "failed": sum(1 for row in rows if row.status == "error"),
-        "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else 0,
-        "by_provider": providers,
-        "by_operation": operations,
+        "total": int(totals[0] or 0),
+        "success": int(totals[1] or 0),
+        "failed": int(totals[2] or 0),
+        "avg_latency_ms": int(float(avg_latency)) if avg_latency is not None else 0,
+        "by_provider": {str(key or ""): int(count) for key, count in provider_rows},
+        "by_operation": {str(key or ""): int(count) for key, count in operation_rows},
     }
 
 

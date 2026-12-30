@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 import uuid
 from typing import Any
@@ -26,6 +28,8 @@ from app.models import (
 from app.project_context import DEFAULT_PROJECT_ID, get_project_id, set_project_id
 from app.services.accounts import ensure_tool_permissions
 from app.services.integrations import ensure_builtin_integrations
+
+logger = logging.getLogger(__name__)
 
 RESERVED_PROJECT_IDS = {
     "api",
@@ -151,11 +155,34 @@ async def delete_project(db: AsyncSession, project_id: str) -> bool:
 
     # Remove stored bytes first (S3/Supabase/local), then the remaining rows.
     # A plain SQL delete would orphan every uploaded file in object storage.
-    from app.services.files import delete_agent_file
+    # Delete bytes concurrently (bounded) and metadata with one bulk DELETE
+    # instead of one round trip plus one ORM delete per file.
+    from app.services.files import delete_stored_file
 
-    for record in (await db.scalars(select(AgentFile).where(AgentFile.project_id == project_id))).all():
-        await delete_agent_file(db, record, commit=False)
+    stored_names = list(
+        (
+            await db.scalars(
+                select(AgentFile.stored_name).where(AgentFile.project_id == project_id)
+            )
+        ).all()
+    )
+    if stored_names:
+        semaphore = asyncio.Semaphore(10)
+
+        async def _remove_stored(name: str) -> Any:
+            async with semaphore:
+                return await delete_stored_file(name)
+
+        results = await asyncio.gather(
+            *(_remove_stored(name) for name in stored_names),
+            return_exceptions=True,
+        )
+        for name, result in zip(stored_names, results):
+            if isinstance(result, Exception):
+                logger.warning("Could not remove agent file %s: %s", name, result)
+
     for model in (
+        AgentFile,
         TaskRun,
         ApiKey,
         SandboxProfile,

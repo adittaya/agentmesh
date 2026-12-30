@@ -465,8 +465,15 @@ def test_gemini_retry_delay_extracted_and_drives_tpm_cooldown() -> None:
     assert err.retry_after == 42.0
     decision = classify_error(err)
     assert decision.category == "tpm"
-    assert decision.pause is not None
-    assert decision.pause.total_seconds() == 42.0
+    # TPM is waited on the same key (not rotated), with Retry-After surfaced
+    # via reset_at rather than a key parking cooldown.
+    assert decision.rotate is False
+    assert decision.pause is None
+    assert decision.reset_at is not None
+    from datetime import datetime, timezone
+
+    remaining = (decision.reset_at - datetime.now(timezone.utc)).total_seconds()
+    assert 40 <= remaining <= 42.5
 
 
 def test_tpm_reservation_admission_and_reconciliation(client: TestClient) -> None:
@@ -996,15 +1003,17 @@ def test_retry_after_ms_header_parsed() -> None:
     assert err.retry_after == 56.0
 
 
-def test_classify_402_is_credits_rotatable() -> None:
-    """402 billing blocks (Mistral family) rotate to another key/org like
-    credits instead of failing permanently on the first key."""
+def test_classify_402_is_credits_non_rotating() -> None:
+    """402 billing blocks never rotate a key: rotation is reserved for
+    successful daily/RPD budget exhaustion (and invalid keys)."""
     from app.ai import quota
 
     err = ProviderCallError("Payment required: out of credits", code="invalid_request", status_code=402)
     decision = quota.classify_error(err)
     assert decision.category == quota.CREDITS
-    assert decision.rotate is True
+    assert decision.rotate is False
+    assert decision.status == "healthy"
+    assert decision.pause is None
 
 
 def test_capability_text_scope_guard() -> None:

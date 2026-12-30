@@ -69,12 +69,12 @@ async function fetchAiSnapshot(env, projectId) {
   const [providers, customProviders, credentials, models, profiles, tokens, errors, quotas, supRequests] = await Promise.all([
     sb("ai_provider_configs", { select: "*", filters: pf, limit: 100 }),
     sb("ai_custom_providers", { select: "*", filters: pf, limit: 100 }),
-    sb("ai_provider_credentials", { select: "id,project_id,provider_key,label,key_fingerprint,priority,enabled,status,cooldown_until,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_success_at,last_error,unavailable_reason,quota_reset_at,created_at,updated_at", filters: pf, order: "provider_key.asc,priority.asc", limit: 500 }),
-    sb("ai_models", { select: "id,project_id,provider_key,provider_model_id,display_name,context_window,max_output_tokens,enabled,source,family,rpm_limit,rpd_limit,tpm_limit,capabilities_json,discovered_at,updated_at", filters: pf, order: "provider_key.asc,provider_model_id.asc", limit: 500 }),
+    sb("ai_provider_credentials", { select: "id,project_id,provider_key,label,key_fingerprint,priority,enabled,status,cooldown_until,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_success_at,last_error,unavailable_reason,quota_reset_at,created_at,updated_at", filters: pf, order: "provider_key.asc,priority.asc", limit: 100 }),
+    sb("ai_models", { select: "id,project_id,provider_key,provider_model_id,display_name,context_window,max_output_tokens,enabled,source,family,rpm_limit,rpd_limit,tpm_limit,capabilities_json,discovered_at,updated_at", filters: pf, order: "provider_key.asc,provider_model_id.asc", limit: 200 }),
     sb("ai_model_profiles", { select: "*", filters: pf, order: "priority.asc,name.asc", limit: 200 }),
     sb("ai_profile_tokens", { select: "id,project_id,profile_id,name,prefix,created_at,last_used_at", filters: pf, order: "created_at.desc", limit: 200 }),
     sb("ai_error_logs", { select: "id,provider_key,credential_id,model_id,stage,code,message,status_code,occurrences,created_at,updated_at", filters: pf, order: "updated_at.desc", limit: 100 }),
-    sb("ai_credential_model_quotas", { select: "id,provider_key,credential_id,model_id,rpm_limit,rpd_limit,tpm_limit,concurrency_limit,rpm_usage,rpd_usage,tpm_usage,enabled,quota_mode", filters: pf, limit: 500 }),
+    sb("ai_credential_model_quotas", { select: "id,provider_key,credential_id,model_id,rpm_limit,rpd_limit,tpm_limit,concurrency_limit,rpm_usage,rpd_usage,tpm_usage,tpm_reserved,active_concurrency,enabled,quota_mode,quota_scope", filters: pf, limit: 200 }),
     sb("ai_supervisor_requests", { select: "request_id,idempotency_key,supervisor_backend,execution_mode,protocol,requested_model,provider_key,provider_status,persistence_status,delivery_status,finish_reason,total_tokens,ttft_ms,total_ms,error_code,created_at", filters: pf, order: "created_at.desc", limit: 50 }),
   ]);
   return { providers, customProviders, credentials, models, profiles, tokens, errors, quotas, supRequests };
@@ -270,7 +270,7 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <form method="post" action="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(focusCred.id)}/quotas" class="stack mb-3">
               <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
               <div class="form-grid">
-                <div class="field"><label>Model ID</label><input class="input mono" name="model_id" placeholder="gemini-2.5-flash" required></div>
+                <div class="field"><label>Model</label><select class="input" name="model_id" required><option value="">Choose a model…</option>${snap.models.filter((m) => m.provider_key === focusCred.provider_key).map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.display_name || m.provider_model_id)} · ${escapeHtml(m.provider_model_id)}</option>`).join("")}</select></div>
                 <div class="field"><label>RPM limit</label><input class="input" type="number" name="rpm_limit" placeholder="e.g. 15"></div>
                 <div class="field"><label>RPD limit</label><input class="input" type="number" name="rpd_limit" placeholder="e.g. 1500"></div>
                 <div class="field"><label>TPM limit</label><input class="input" type="number" name="tpm_limit" placeholder="e.g. 250000"></div>
@@ -283,16 +283,19 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <table class="data-table">
               <thead><tr><th>Model</th><th>RPM</th><th>RPD</th><th>TPM</th><th>Concurrency</th><th>Mode</th></tr></thead>
               <tbody>
-                ${snap.quotas.filter((q) => q.credential_id === focusCred.id).map((q) => `
+                ${snap.quotas.filter((q) => q.credential_id === focusCred.id).map((q) => {
+                  const qm = snap.models.find((m) => m.id === q.model_id);
+                  return `
                   <tr>
-                    <td data-label="Model"><code>${escapeHtml(q.model_id)}</code></td>
+                    <td data-label="Model">${qm ? `<strong>${escapeHtml(qm.display_name || qm.provider_model_id)}</strong> <span class="hint mono">${escapeHtml(qm.provider_model_id)}</span>` : `<code>${escapeHtml(q.model_id)}</code>`}</td>
                     <td data-label="RPM">${q.rpm_usage ?? 0} / ${q.rpm_limit ?? "∞"}</td>
                     <td data-label="RPD">${q.rpd_usage ?? 0} / ${q.rpd_limit ?? "∞"}</td>
-                    <td data-label="TPM">${q.tpm_usage ?? 0} / ${q.tpm_limit ?? "∞"}</td>
-                    <td data-label="Concurrency">${q.concurrency_limit ?? "∞"}</td>
-                    <td data-label="Mode">${escapeHtml(q.quota_mode || "auto")}</td>
+                    <td data-label="TPM">${(q.tpm_usage ?? 0) + (q.tpm_reserved ?? 0)} / ${q.tpm_limit ?? "∞"}</td>
+                    <td data-label="Concurrency">${q.active_concurrency ?? 0} / ${q.concurrency_limit ?? "∞"}</td>
+                    <td data-label="Mode">${escapeHtml(q.quota_mode || "manual")} · ${escapeHtml(q.quota_scope || "key")}</td>
                   </tr>
-                `).join("") || `<tr><td colspan="6">No quota rows for this credential.</td></tr>`}
+                `;
+                }).join("") || `<tr><td colspan="6">No quota rows for this credential.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -350,10 +353,19 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
                 <div class="form-grid">
                   <div class="field"><label>Name</label><input class="input" name="name" placeholder="Fast Coding" required></div>
                   <div class="field"><label>Slug</label><input class="input mono" name="slug" placeholder="fast-coding" required></div>
-                  <div class="field"><label>Provider key</label><input class="input mono" name="provider_key" placeholder="gemini" list="ai-provider-keys" required><datalist id="ai-provider-keys">${providerKeys.map((k) => `<option value="${escapeHtml(k)}"></option>`).join("")}</datalist></div>
-                  <div class="field"><label>Model ID</label><input class="input mono" name="model_id" placeholder="gemini-2.5-flash" required></div>
-                  <div class="field"><label>Rotation</label><select class="input" name="credential_rotation"><option value="lru">lru</option><option value="round_robin">round_robin</option><option value="priority">priority</option></select></div>
+                  <div class="field"><label>Provider</label><select class="input" name="provider_key" required>${providerKeys.map((k) => `<option value="${escapeHtml(k)}">${escapeHtml(k)}</option>`).join("")}</select></div>
+                  <div class="field"><label>Model</label><select class="input" name="model_id" required><option value="">Choose a model…</option>${snap.models.map((m) => `<option value="${escapeHtml(m.id)}" data-provider="${escapeHtml(m.provider_key)}">${escapeHtml(m.provider_key)} · ${escapeHtml(m.display_name || m.provider_model_id)}</option>`).join("")}</select></div>
+                  <div class="field"><label>API key</label><select class="input" name="credential_id"><option value="">Automatic — use any enabled key for the provider</option>${snap.credentials.map((c) => `<option value="${escapeHtml(c.id)}" data-provider="${escapeHtml(c.provider_key)}">${escapeHtml(c.provider_key)} · ${escapeHtml(c.label || c.id)} (${escapeHtml(c.key_fingerprint || "")})</option>`).join("")}</select><span class="hint">Profiles reuse provider keys; the same key can back many profiles.</span></div>
+                  <div class="field"><label>Base URL override</label><input class="input mono" name="base_url_override" placeholder="Blank uses the provider URL"></div>
+                  <div class="field"><label>Rotation</label><select class="input" name="credential_rotation"><option value="round_robin">Sticky key until RPD exhausted (quota-aware)</option><option value="health_based">Healthy keys first</option></select></div>
                   <div class="field"><label>Priority</label><input class="input" type="number" name="priority" value="100"></div>
+                </div>
+                <p class="hint">Optional per-key limits apply only to the selected API key + model — never to the profile. Leave blank for unlimited.</p>
+                <div class="form-grid">
+                  <div class="field"><label>RPM limit (selected key)</label><input class="input" type="number" min="1" name="rpm_limit" placeholder="∞"></div>
+                  <div class="field"><label>RPD limit (selected key)</label><input class="input" type="number" min="1" name="rpd_limit" placeholder="∞"></div>
+                  <div class="field"><label>TPM limit (selected key)</label><input class="input" type="number" min="1" name="tpm_limit" placeholder="∞"></div>
+                  <div class="field"><label>Concurrency (selected key)</label><input class="input" type="number" min="1" name="concurrency_limit" placeholder="∞"></div>
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm">Create profile</button>
               </form>
@@ -364,12 +376,14 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
         ${list.map((p) => {
           const profileTokens = snap.tokens.filter((t) => t.profile_id === p.id);
           const profileBase = `${baseUrl}/p/${encodeURIComponent(projectId)}/${encodeURIComponent(p.slug)}/v1`;
+          const profileModel = snap.models.find((m) => m.id === p.model_id);
+          const profileKeys = snap.credentials.filter((c) => c.provider_key === p.provider_key);
           return `
             <section class="card mb-3">
               <div class="card-head">
                 <div>
                   <h2><a href="${escapeHtml(pfx)}/ai/profiles/detail/${encodeURIComponent(p.id)}">${escapeHtml(p.name)}</a></h2>
-                  <p><code>${escapeHtml(p.provider_key)}</code> · <code>${escapeHtml(p.model_id)}</code> · rotation: <code>${escapeHtml(p.credential_rotation || "lru")}</code></p>
+                  <p><code>${escapeHtml(p.provider_key)}</code> · <code>${escapeHtml(profileModel ? profileModel.provider_model_id : p.model_id)}</code> · rotation: <code>${escapeHtml(p.credential_rotation || "round_robin")}</code></p>
                 </div>
                 <div class="list-actions">
                   <span class="status-label ${p.enabled ? "status-ok" : "status-warn"}">${p.enabled ? "Enabled" : "Disabled"}</span>
@@ -381,6 +395,13 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
               </div>
               <div class="card-body stack">
                 <div class="field"><span class="field-label">Profile Base URL</span><div class="copy-field"><code>${escapeHtml(profileBase)}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(profileBase)}">Copy</button></div></div>
+                <div class="field">
+                  <span class="field-label">Provider API keys (${profileKeys.length}) — limits are per key, shared across profiles</span>
+                  ${focusProfile ? `<div class="list">${profileKeys.map((c) => {
+                    const cq = snap.quotas.find((q) => q.credential_id === c.id && q.model_id === p.model_id);
+                    return `<div class="list-item"><div><a href="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}"><strong>${escapeHtml(c.label || c.id)}</strong></a> <code class="hint">${escapeHtml(c.key_fingerprint || "")}</code> ${credStatusBadge(c)}${cq ? `<p class="hint">${cq.rpm_usage ?? 0}/${cq.rpm_limit ?? "∞"} RPM · ${cq.rpd_usage ?? 0}/${cq.rpd_limit ?? "∞"} RPD · ${(cq.tpm_usage ?? 0) + (cq.tpm_reserved ?? 0)}/${cq.tpm_limit ?? "∞"} TPM</p>` : `<p class="hint">No explicit quota row for this model.</p>`}</div><a class="btn btn-sm" href="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}">Manage key limits</a></div>`;
+                  }).join("") || `<p class="hint">No provider keys yet.</p>`}</div>` : `<p class="hint">Profile reuses every enabled ${escapeHtml(p.provider_key)} API key. Open this profile to inspect its keys and per-key usage.</p>`}
+                </div>
                 <div class="field">
                   <span class="field-label">Bearer Tokens (${profileTokens.length})</span>
                   <div class="list">
@@ -825,12 +846,43 @@ export async function handleAiAction(request, env, authSession, projectId, ctx, 
       const name = String(form.get("name") || "").trim();
       const slug = String(form.get("slug") || name).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
       const providerKey = String(form.get("provider_key") || "").trim();
-      const modelId = String(form.get("model_id") || "").trim();
-      const rotation = String(form.get("credential_rotation") || "lru").trim();
+      const rawModelId = String(form.get("model_id") || "").trim();
+      const credentialId = String(form.get("credential_id") || "").trim();
+      const baseUrlOverride = String(form.get("base_url_override") || "").trim();
+      const rotation = String(form.get("credential_rotation") || "round_robin").trim();
       const priority = parseInt(String(form.get("priority") || "100"), 10) || 100;
-      if (!name || !slug || !providerKey || !modelId) {
-        flash(authSession, "Name, slug, provider key, and model ID are required.", "error");
+      if (!name || !slug || !providerKey || !rawModelId) {
+        flash(authSession, "Name, slug, provider, and model are required.", "error");
         return redirectWithSession(`${pfx}/ai/profiles`, authSession, env);
+      }
+      // The form submits an ai_models.id; tolerate legacy provider-model-id
+      // posts by resolving within the chosen provider.
+      const modelRows = await sbSelect(sbUrl, srk, "ai_models", {
+        select: "id,provider_key,provider_model_id",
+        filters: { project_id: `eq.${projectId}`, provider_key: `eq.${providerKey}` },
+        limit: 500,
+      }).catch(() => []);
+      const modelRow = (Array.isArray(modelRows) ? modelRows : []).find((m) => m.id === rawModelId || m.provider_model_id === rawModelId);
+      if (!modelRow) {
+        flash(authSession, "That model does not exist for the selected provider.", "error");
+        return redirectWithSession(`${pfx}/ai/profiles`, authSession, env);
+      }
+      if (!["round_robin", "health_based"].includes(rotation)) {
+        flash(authSession, "Unknown rotation mode.", "error");
+        return redirectWithSession(`${pfx}/ai/profiles`, authSession, env);
+      }
+      let validCredentialId = null;
+      if (credentialId) {
+        const credRows = await sbSelect(sbUrl, srk, "ai_provider_credentials", {
+          select: "id,provider_key",
+          filters: { id: `eq.${credentialId}`, project_id: `eq.${projectId}` },
+          limit: 1,
+        }).catch(() => []);
+        if (!credRows?.[0] || credRows[0].provider_key !== providerKey) {
+          flash(authSession, "Select a credential belonging to the chosen provider.", "error");
+          return redirectWithSession(`${pfx}/ai/profiles`, authSession, env);
+        }
+        validCredentialId = credentialId;
       }
       const now = new Date().toISOString();
       const created = await sbInsert(sbUrl, srk, "ai_model_profiles", {
@@ -839,13 +891,54 @@ export async function handleAiAction(request, env, authSession, projectId, ctx, 
         provider_key: providerKey,
         slug,
         name,
-        model_id: modelId,
+        model_id: modelRow.id,
+        credential_id: validCredentialId,
         credential_rotation: rotation,
+        base_url_override: baseUrlOverride,
         priority,
         enabled: true,
+        config_json: "{}",
         created_at: now,
         updated_at: now,
       });
+      const numOrNull = (v) => {
+        const raw = String(v || "").trim();
+        if (!raw) return null;
+        const n = parseInt(raw, 10);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const limits = {
+        rpm_limit: numOrNull(form.get("rpm_limit")),
+        rpd_limit: numOrNull(form.get("rpd_limit")),
+        tpm_limit: numOrNull(form.get("tpm_limit")),
+        concurrency_limit: numOrNull(form.get("concurrency_limit")),
+      };
+      if (validCredentialId && Object.values(limits).some((v) => v !== null)) {
+        // Per-key quota: attached to the credential + model pair, never to
+        // the profile, so other profiles sharing the key see the same budget.
+        const existing = await sbSelect(sbUrl, srk, "ai_credential_model_quotas", {
+          select: "id",
+          filters: { project_id: `eq.${projectId}`, credential_id: `eq.${validCredentialId}`, model_id: `eq.${modelRow.id}` },
+          limit: 1,
+        }).catch(() => []);
+        const quotaRow = {
+          ...limits,
+          provider_key: providerKey,
+          credential_id: validCredentialId,
+          model_id: modelRow.id,
+          enabled: true,
+          quota_mode: "manual",
+          quota_scope: "key",
+        };
+        if (existing?.[0]) {
+          await sbUpdate(sbUrl, srk, "ai_credential_model_quotas", existing[0].id, quotaRow);
+        } else {
+          await sbInsert(sbUrl, srk, "ai_credential_model_quotas", { id: crypto.randomUUID(), project_id: projectId, ...quotaRow });
+        }
+      } else if (!validCredentialId && Object.values(limits).some((v) => v !== null)) {
+        flash(authSession, `Profile "${name}" created. Limits were not saved because no specific API key was selected — open a key to set its quotas.`, "success");
+        return redirectWithSession(`${pfx}/ai/profiles/detail/${encodeURIComponent(created?.id || "")}`, authSession, env);
+      }
       flash(authSession, `Profile "${name}" created.`, "success");
       return redirectWithSession(`${pfx}/ai/profiles/detail/${encodeURIComponent(created?.id || "")}`, authSession, env);
     }

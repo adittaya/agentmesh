@@ -948,7 +948,7 @@
 </section>
 
 <section class="card" aria-labelledby="ai-profile-settings-title">
-  <div class="card-head"><div><h2 id="ai-profile-settings-title">Profile settings</h2><p class="hint">Provider, credential, model and usage limits. Model metadata is discovered automatically and shown read-only above.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-settings-title">Profile settings</h2><p class="hint">Saved provider + model configuration. Quotas live on each API key, not on the profile; model metadata is discovered automatically and shown read-only above.</p></div></div>
   <div class="card-body stack">
     <form method="post" action="/ai/profiles/{{ profile.id }}/update" class="stack">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -959,12 +959,16 @@
         <div class="field"><label for="ai-pd-rotation">Key rotation</label><select class="input" id="ai-pd-rotation" name="credential_rotation">{% for rotation in credential_rotations %}<option value="{{ rotation }}" {% if rotation == profile.credential_rotation %}selected{% endif %}>{{ 'Least recently used, quota-aware' if rotation == 'round_robin' else 'Healthy keys first' if rotation == 'health_based' else rotation|replace('_', ' ')|title }}</option>{% endfor %}</select><span class="hint">Only applies when key selection is automatic.</span></div>
         <div class="field"><label for="ai-pd-baseurl">API base URL override</label><input class="input" id="ai-pd-baseurl" name="base_url_override" value="{{ profile.base_url_override }}" placeholder="Blank uses the provider's URL"></div>
         <div class="field"><label for="ai-pd-priority">Model fallback order</label><input class="input" id="ai-pd-priority" name="priority" type="number" value="{{ profile.priority }}"><span class="hint">Used only when a route has multiple model profiles; higher numbers are tried first. This does not prioritize API keys.</span></div>
-        <div class="field"><label for="ai-pd-rpm">RPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpm if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpm else 'Unknown' }}"><span class="hint">{% if profile.credential_id %}For the selected API credential and model; blank = unknown.{% else %}Applied as default to all keys for this provider and model; blank = unknown.{% endif %}</span></div>
-        <div class="field"><label for="ai-pd-rpd">RPD limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpd if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpd else 'Unknown' }}"><span class="hint">Maximum requests per UTC day; blank = unknown.</span></div>
-        <div class="field"><label for="ai-pd-tpm">TPM limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-tpm" name="tpm_limit" type="number" min="1" value="{{ profile_quota.tpm_limit if profile_quota and profile_quota.tpm_limit else '' }}" placeholder="Unknown"><span class="hint">Maximum tokens per minute; blank = unknown.</span></div>
-        <div class="field"><label for="ai-pd-conc">Concurrency limit <span class="hint">(optional)</span></label><input class="input" id="ai-pd-conc" name="concurrency_limit" type="number" min="1" value="{{ profile_quota.concurrency_limit if profile_quota and profile_quota.concurrency_limit else '' }}" placeholder="Unknown"><span class="hint">Max simultaneous requests per key; blank = unknown.</span></div>
+        {% if profile.credential_id %}
+        <div class="field"><label for="ai-pd-rpm">RPM limit for this key <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpm" name="rpm_limit" type="number" min="1" value="{{ profile_quota.rpm_limit if profile_quota and profile_quota.rpm_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpm if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpm else 'Unknown' }}"><span class="hint">Stored on the pinned API key + model, never on the profile; blank = unlimited.</span></div>
+        <div class="field"><label for="ai-pd-rpd">RPD limit for this key <span class="hint">(optional)</span></label><input class="input" id="ai-pd-rpd" name="rpd_limit" type="number" min="1" value="{{ profile_quota.rpd_limit if profile_quota and profile_quota.rpd_limit else '' }}" placeholder="{{ profile_model.rate_limits.rpd if profile_model and profile_model.rate_limits and profile_model.rate_limits.rpd else 'Unknown' }}"><span class="hint">Maximum successful requests per UTC day; blank = unlimited.</span></div>
+        <div class="field"><label for="ai-pd-tpm">TPM limit for this key <span class="hint">(optional)</span></label><input class="input" id="ai-pd-tpm" name="tpm_limit" type="number" min="1" value="{{ profile_quota.tpm_limit if profile_quota and profile_quota.tpm_limit else '' }}" placeholder="Unknown"><span class="hint">Maximum tokens per minute; blank = unlimited.</span></div>
+        <div class="field"><label for="ai-pd-conc">Concurrency limit for this key <span class="hint">(optional)</span></label><input class="input" id="ai-pd-conc" name="concurrency_limit" type="number" min="1" value="{{ profile_quota.concurrency_limit if profile_quota and profile_quota.concurrency_limit else '' }}" placeholder="Unknown"><span class="hint">Max simultaneous requests per key; blank = unlimited.</span></div>
         <div class="field"><label for="ai-pd-qmode">Quota mode</label><select class="input" id="ai-pd-qmode" name="quota_mode">{% set cur_qmode = profile_quota.quota_mode if profile_quota and profile_quota.quota_mode else 'manual' %}<option value="manual" {{ 'selected' if cur_qmode == 'manual' }}>Manual</option><option value="automatic" {{ 'selected' if cur_qmode == 'automatic' }}>Automatic (from provider headers)</option><option value="adaptive" {{ 'selected' if cur_qmode == 'adaptive' }}>Adaptive (backoff &amp; recover)</option></select></div>
         <div class="field"><label for="ai-pd-qscope">Quota scope</label><select class="input" id="ai-pd-qscope" name="quota_scope">{% set cur_qscope = profile_quota.quota_scope if profile_quota and profile_quota.quota_scope else 'key' %}<option value="key" {{ 'selected' if cur_qscope == 'key' }}>API key</option><option value="project" {{ 'selected' if cur_qscope == 'project' }}>Project</option><option value="organization" {{ 'selected' if cur_qscope == 'organization' }}>Organization</option><option value="model" {{ 'selected' if cur_qscope == 'model' }}>Model</option><option value="account" {{ 'selected' if cur_qscope == 'account' }}>Account</option></select></div>
+        {% else %}
+        <div class="field full"><p class="info-state">{{ icon('info') }} This profile rotates across all {{ profile.provider_key }} API keys. RPM, RPD and TPM limits are never stored on the profile — configure them per API key below.</p></div>
+        {% endif %}
         <div class="field"><label class="check"><input type="checkbox" name="enabled" {% if profile.enabled %}checked{% endif %}> Profile enabled</label></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('check') }} Save profile</button>
@@ -1058,8 +1062,38 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
 </section>
 
 <section class="card" aria-labelledby="ai-profile-keys-title">
-  <div class="card-head"><div><h2 id="ai-profile-keys-title">Add an API key</h2><p class="hint">Give this profile another key for {{ profile.provider_key }} — name it and add. Keys rotate and fail over automatically; no new provider connection needed.</p></div></div>
-  <div class="card-body">
+  <div class="card-head"><div><h2 id="ai-profile-keys-title">{{ profile.provider_key }} API keys and per-key limits</h2><p class="hint">Each API key has independent RPM, RPD, TPM and concurrency limits for <span class="mono">{{ profile_model.model_id if profile_model else 'this model' }}</span>. The same key can be reused by any number of profiles, and usage is shared per key + model. Adding a key makes it available to every profile for this provider.</p></div><span class="tier-label">{{ icon('key') }} {{ credentials|selectattr('provider_key', 'equalto', profile.provider_key)|list|length }} key{{ '' if credentials|selectattr('provider_key', 'equalto', profile.provider_key)|list|length == 1 else 's' }}</span></div>
+  <div class="card-body stack">
+    {% for cred in credentials if cred.provider_key == profile.provider_key %}
+    {% set cq = profile_quotas.get(cred.id) %}
+    <form method="post" action="/ai/credentials/{{ cred.id }}/quotas" class="stack ai-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="model_id" value="{{ profile.model_id or '' }}">
+      <input type="hidden" name="next" value="/ai/profiles/detail/{{ profile.id }}">
+      <input type="hidden" name="enabled" value="on">
+      <div class="list-item">
+        <div class="list-main--grow">
+          <strong><a href="/ai/credentials/{{ cred.id }}">{{ cred.label }}</a></strong>
+          <span class="hint mono">{{ cred.key_hint }}</span>
+          <span class="badge badge-{{ 'active' if cred.health_state == 'active' else 'expired' }}">{{ cred.health_state|replace('_', ' ') }}</span>
+          {% if cq %}<p class="hint">Live: {{ cq.rpm_usage }}/{{ cq.rpm_limit or '∞' }} RPM · {{ cq.rpd_usage }}/{{ cq.rpd_limit or '∞' }} RPD · {{ cq.tpm_usage + cq.tpm_reserved }}/{{ cq.tpm_limit or '∞' }} TPM · {{ cq.active_concurrency }}/{{ cq.concurrency_limit or '∞' }} conc</p>{% else %}<p class="hint">No explicit quota row for this model (unlimited; provider limits still apply).</p>{% endif %}
+        </div>
+        {% if profile.model_id %}
+        <div class="form-grid two">
+          <div class="field"><label>RPM</label><input class="input input-sm" name="rpm_limit" type="number" min="1" value="{{ cq.rpm_limit if cq and cq.rpm_limit else '' }}" placeholder="∞" aria-label="RPM limit for {{ cred.label }}"></div>
+          <div class="field"><label>RPD</label><input class="input input-sm" name="rpd_limit" type="number" min="1" value="{{ cq.rpd_limit if cq and cq.rpd_limit else '' }}" placeholder="∞" aria-label="RPD limit for {{ cred.label }}"></div>
+          <div class="field"><label>TPM</label><input class="input input-sm" name="tpm_limit" type="number" min="1" value="{{ cq.tpm_limit if cq and cq.tpm_limit else '' }}" placeholder="∞" aria-label="TPM limit for {{ cred.label }}"></div>
+          <div class="field"><label>Concurrency</label><input class="input input-sm" name="concurrency_limit" type="number" min="1" value="{{ cq.concurrency_limit if cq and cq.concurrency_limit else '' }}" placeholder="∞" aria-label="Concurrency limit for {{ cred.label }}"></div>
+        </div>
+        <button type="submit" class="btn btn-sm">Save key limits</button>
+        {% else %}
+        <span class="hint">Pick a model first to manage this key's per-model limits.</span>
+        {% endif %}
+      </div>
+    </form>
+    {% else %}
+    <div class="empty">{{ icon('key', 'icon') }}<strong>No API keys yet</strong><p>Add a key for {{ profile.provider_key }} below.</p></div>
+    {% endfor %}
     <form method="post" action="/ai/providers/{{ profile.provider_key }}/credentials" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/ai/profiles/detail/{{ profile.id }}">
@@ -1067,7 +1101,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
         <div class="field"><label for="ai-pd-key-label">Key name</label><input class="input" id="ai-pd-key-label" name="label" required maxlength="120" placeholder="Backup account"></div>
         <div class="field"><label for="ai-pd-key-value">API key</label><input class="input" id="ai-pd-key-value" name="api_key" type="password" autocomplete="off" required><span class="hint">Encrypted immediately.</span></div>
       </div>
-      <button type="submit" class="btn btn-primary">{{ icon('key') }} Add API key</button>
+      <button type="submit" class="btn btn-primary">{{ icon('key') }} Add an API key</button>
     </form>
   </div>
 </section>
@@ -1089,7 +1123,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
 {% endif %}
 
 <section class="card" aria-labelledby="ai-profile-manage-title">
-  <div class="card-head"><div><h2 id="ai-profile-manage-title">Duplicate or remove</h2><p class="hint">Copy a profile for another model with the same API key — change the model, its working base URL and optional RPM/RPD in one step. Secrets are never copied or re-entered.</p></div></div>
+  <div class="card-head"><div><h2 id="ai-profile-manage-title">Duplicate or remove</h2><p class="hint">Copy a profile's configuration for another model — the copy reuses provider API keys (secrets and balances are never copied), and any limits you enter here are stored on the destination key + model, not on the profile.</p></div></div>
   <div class="card-body stack">
     <form method="post" action="/ai/profiles/{{ profile.id }}/duplicate" class="stack ai-inline-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -1238,7 +1272,7 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
   <div class="card-body">
     <div class="grid-2">
       <div class="item-card"><div class="item-card-head"><h3>Model selection</h3>{{ icon('sort') }}</div><p class="hint">Fallback order · Round-robin · Lowest cost · Lowest latency · Health first · Auto-failover</p></div>
-      <div class="item-card"><div class="item-card-head"><h3>Key rotation and recovery</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>Round-robin</strong> — least recently used available key; keys with remaining RPM/RPD budget go first.</li><li><strong>Health first</strong> — healthy keys before degraded ones.</li><li>When a model carries RPM/RPD hints, a key refused by the provider gets one more call on the same key to confirm the limit. If it still fails, rotation parks that key until the next UTC daily reset (~24 hours) and it returns automatically.</li><li>Temporary provider overloads are retried in the backend, then fail over to the next model/provider when recovery attempts are exhausted.</li></ul></div>
+      <div class="item-card"><div class="item-card-head"><h3>Key rotation and recovery</h3>{{ icon('key') }}</div><ul class="ai-steps"><li><strong>Sticky / round-robin</strong> — keep using the same key until its successful RPD budget is exhausted, then rotate to the next key with remaining daily budget.</li><li><strong>Health first</strong> — healthy keys before degraded ones, still sticky within a health rank.</li><li>RPM, TPM, concurrency and temporary provider traffic/overload errors wait on the same key instead of rotating. Only a successful RPD limit hit or an invalid key triggers rotation.</li><li>RPM and RPD count successful requests only — failed, throttled and transient attempts are rolled back from the budget.</li><li>Temporary provider overloads are retried on the same key, then fail over to the next model/provider when recovery attempts are exhausted.</li></ul></div>
     </div>
   </div>
 </section>

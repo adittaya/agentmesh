@@ -57,6 +57,22 @@ with `npx wrangler@4 pages secret put ...`; never commit secret values.
 D1 migrations live in `worker/migrations/` and are applied with
 `make d1-migrations`. See `AGENT.md` §8–9 for the full sequence.
 
+## Database & migrations
+
+Supabase/Postgres schema changes live in `supabase/migrations/` and are owned
+by migrations (runtime `ALTER`s are SQLite/local only). See
+[`supabase/README.md`](supabase/README.md) for the migration order, apply
+commands, and retention rules.
+
+```bash
+make db-parity          # verify Postgres schema matches SQLAlchemy models
+make db-cleanup         # preview expired telemetry rows (dry run)
+make db-cleanup-apply   # delete expired rows in bounded batches
+```
+
+Both scripts accept `--dsn` or `$DATABASE_URL`; `--json` is available for
+scheduled jobs.
+
 ## Tests
 
 ```bash
@@ -76,7 +92,8 @@ CI runs Ruff, pytest, and a Node syntax check on pushes and pull requests.
 | `app/` | FastAPI backend, routers, services, templates, static UI |
 | `cloudflare/pages/` | Deployed edge worker, console, and frontend assets |
 | `worker/` | D1 schema/migrations and migration tooling |
-| `scripts/` | Dev/export/cleanup/E2E/MCP and D1 migration scripts |
+| `supabase/` | Postgres/Supabase migrations and schema operations guide |
+| `scripts/` | Dev/export/cleanup/E2E/MCP, D1 and database maintenance scripts |
 | `tests/` | Python test suite |
 | `render.yaml`, `Dockerfile` | Backend deployment |
 | `DESIGN.md`, `.agents/skills/stitch/` | UI design source of truth and design workflow |

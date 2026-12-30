@@ -38,7 +38,7 @@ class AIProviderConfig(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -61,12 +61,21 @@ class AIProviderCredential(Base):
         UniqueConstraint(
             "project_id", "provider_key", "key_fingerprint", name="uq_ai_credential_fingerprint"
         ),
+        # Covers project-scoped credential rotation lookups (project_id leading).
         Index("ix_ai_credential_rotation", "project_id", "provider_key", "enabled", "status"),
+        # Partial index matching the Supabase migration; only rows attributed
+        # to a provider project need this lookup.
+        Index(
+            "ix_ai_credential_provider_project",
+            "provider_project_id",
+            postgresql_where=text("provider_project_id IS NOT NULL"),
+            sqlite_where=text("provider_project_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(120), nullable=False, default="")
@@ -76,7 +85,7 @@ class AIProviderCredential(Base):
     # project, OpenAI organization, Anthropic workspace). Nullable for
     # backward compatibility: existing keys without this value continue to
     # work but are not matched by active-project filtering.
-    provider_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    provider_project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Health state: healthy | rate_limited | quota_exhausted | degraded | invalid.
@@ -120,7 +129,7 @@ class AICustomProvider(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -163,7 +172,7 @@ class AIModel(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     provider_model_id: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -244,11 +253,21 @@ class AICredentialModelQuota(Base):
         # Composite index for the hot quota lookup path: (credential, model, enabled)
         # supports the get_quota() query that filters on all three columns.
         Index("ix_ai_quota_lookup", "credential_id", "model_id", "enabled"),
+        Index(
+            "ix_ai_quota_scope",
+            "project_id",
+            "provider_key",
+            "model_id",
+            "quota_scope",
+        ),
+        # Gateway quotaRowsForModel() fetches by model_id; enabled/project_id
+        # are filtered as part of the same lookup.
+        Index("ix_ai_quota_model_enabled_project", "model_id", "enabled", "project_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # Denormalized from the credential for efficient provider-scoped queries.
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
@@ -256,10 +275,9 @@ class AICredentialModelQuota(Base):
         String(36),
         ForeignKey("ai_provider_credentials.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     model_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False
     )
     # NULL = unlimited / unknown on that dimension.
     rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -310,11 +328,12 @@ class AIDiscoveryRun(Base):
     __tablename__ = "ai_discovery_runs"
     __table_args__ = (
         Index("ix_ai_discovery_run_provider", "project_id", "provider_key", "started_at"),
+        Index("ix_ai_discovery_run_started", "started_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
     # full | incremental | refresh | scheduled
@@ -352,7 +371,7 @@ class AICapabilityDefinition(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     capability_key: Mapped[str] = mapped_column(String(120), nullable=False)
     category: Mapped[str] = mapped_column(String(40), nullable=False, default="advanced")
@@ -374,7 +393,7 @@ class MCPInstance(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -409,7 +428,7 @@ class MCPInstanceModel(Base):
         String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
     )
     instance_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False
     )
     model_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
@@ -443,7 +462,7 @@ class AIModelProfile(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # Nullable so the permanent "Default" profile can exist before it is
     # configured: an administrator creates/uses it, then picks a provider and
@@ -504,7 +523,7 @@ class AIProfileToken(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     profile_id: Mapped[str] = mapped_column(
         String(36),
@@ -539,7 +558,7 @@ class MCPInstanceProfile(Base):
         String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
     )
     instance_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False, index=True
+        String(36), ForeignKey("ai_mcp_instances.id", ondelete="CASCADE"), nullable=False
     )
     profile_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("ai_model_profiles.id", ondelete="CASCADE"), nullable=False, index=True
@@ -560,7 +579,7 @@ class UniversalAlias(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     alias: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -592,7 +611,6 @@ class UniversalAliasImplementation(Base):
         String(36),
         ForeignKey("ai_universal_aliases.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     model_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("ai_models.id", ondelete="CASCADE"), nullable=False, index=True
@@ -610,11 +628,15 @@ class AIUsageRecord(Base):
     """One model execution attempt, for analytics, latency and health."""
 
     __tablename__ = "ai_usage_records"
-    __table_args__ = (Index("ix_ai_usage_project_created", "project_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_ai_usage_project_created", "project_id", "created_at"),
+        # Supports SQL AVG(latency_ms) grouping in routing._latency_by_model().
+        Index("ix_ai_usage_project_model_latency", "project_id", "model_id", "latency_ms"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     instance_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
@@ -635,11 +657,14 @@ class AIErrorLog(Base):
     """A deduplicated operational error record for health diagnostics."""
 
     __tablename__ = "ai_error_logs"
-    __table_args__ = (Index("ix_ai_error_project_created", "project_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_ai_error_project_created", "project_id", "created_at"),
+        Index("ix_ai_error_project_updated", "project_id", "updated_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     instance_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="", index=True)
@@ -678,14 +703,19 @@ class AIConversation(Base):
     __tablename__ = "ai_conversations"
     __table_args__ = (
         Index("ix_ai_conversation_project_updated", "project_id", "updated_at"),
+        UniqueConstraint(
+            "project_id",
+            "conversation_id",
+            name="uq_ai_conversation_project_conversation_id",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
+        String(128), nullable=False
     )
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # The model id the client asked for (never changed by routing).
     requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
@@ -694,7 +724,7 @@ class AIConversation(Base):
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     # open | closed | archived
-    state: Mapped[str] = mapped_column(String(20), nullable=False, default="open", index=True)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
     # Selected project/credential affinity for the current turn (sticky routing).
     affinity_credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     affinity_expires_at: Mapped[datetime | None] = mapped_column(
@@ -702,10 +732,10 @@ class AIConversation(Base):
     )
     last_turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
 
@@ -722,15 +752,14 @@ class AIConversationTurn(Base):
     __table_args__ = (
         Index("ix_ai_turn_conversation", "conversation_id", "created_at"),
         Index("ix_ai_turn_project", "project_id", "created_at"),
+        UniqueConstraint("project_id", "turn_id", name="uq_ai_turn_project_turn_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
-    )
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # The model id the client asked for (stable across routing).
     requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
@@ -742,7 +771,7 @@ class AIConversationTurn(Base):
     # credential id this turn is affinitized to (preference, not a hard lock).
     affinity_credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # pending | continuing | completed | interrupted | failed
-    state: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     # How many generations have been attempted for this turn.
     generation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # How many project switches (failovers) this turn has undergone.
@@ -753,7 +782,7 @@ class AIConversationTurn(Base):
     # Provider-specific metadata needed to reconstruct history on replay.
     provider_metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
@@ -773,24 +802,28 @@ class AIGeneration(Base):
     __table_args__ = (
         Index("ix_ai_generation_turn", "turn_id", "created_at"),
         Index("ix_ai_generation_credential", "credential_id", "created_at"),
+        Index("ix_ai_generation_project_created", "project_id", "created_at"),
+        # Retention cleanup deletes by global created_at cutoff.
+        Index("ix_ai_generation_created_at", "created_at"),
+        UniqueConstraint(
+            "project_id", "generation_id", name="uq_ai_generation_project_generation_id"
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    generation_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
-    )
+    generation_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     requested_model: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     # pending | reserved | generating | streaming | tool_call_pending |
     # waiting_for_tool_result | continuing | completed | failed | interrupted
-    state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending", index=True)
+    state: Mapped[str] = mapped_column(String(30), nullable=False, default="pending")
     # Operation being performed: chat | complete | tool_call | embed | ...
     operation: Mapped[str] = mapped_column(String(30), nullable=False, default="chat")
     # Provider-assigned request id, when available (for support/tracing).
@@ -809,7 +842,7 @@ class AIGeneration(Base):
     interrupted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
@@ -828,30 +861,29 @@ class AIToolExecutionLedger(Base):
     __table_args__ = (
         Index("ix_ai_ledger_turn", "turn_id", "created_at"),
         Index("ix_ai_ledger_tool_call", "tool_call_id"),
+        Index("ix_ai_ledger_idempotency", "idempotency_key"),
         UniqueConstraint("turn_id", "tool_call_id", name="uq_ai_ledger_turn_tool_call"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    turn_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    generation_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
-    conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
-    )
+    turn_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    generation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    tool_call_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    tool_call_id: Mapped[str] = mapped_column(String(128), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     # pending | executing | completed | failed | unknown
     execution_status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="pending", index=True
+        String(20), nullable=False, default="pending"
     )
     # Reference to stored tool arguments/result (opaque to the ledger).
     result_reference: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # idempotency key the caller can supply to suppress duplicate execution.
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
@@ -866,22 +898,24 @@ class AIRoutingEvent(Base):
     __table_args__ = (
         Index("ix_ai_routing_event_project_created", "project_id", "created_at"),
         Index("ix_ai_routing_event_turn", "turn_id", "created_at"),
+        # Retention cleanup deletes by global created_at cutoff.
+        Index("ix_ai_routing_event_created_at", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
-    conversation_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
-    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    credential_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # selection | failover | cooldown | quota_exhausted | retry | success
-    event_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False, default="")
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+        DateTime(timezone=True), nullable=False, default=utcnow
     )
 
 
@@ -923,7 +957,7 @@ class AIGatewayAffinity(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default")
     session_key: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     model_id: Mapped[str] = mapped_column(String(36), nullable=False, default="", index=True)
@@ -952,7 +986,7 @@ class AIContextCheckpoint(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    conv_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    conv_key: Mapped[str] = mapped_column(String(64), nullable=False)
     model_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     provider_key: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     tokens_before: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -988,11 +1022,9 @@ class AIPromptHistory(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
-    )
+    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     # Exact original user prompt text, never summarized or paraphrased.
     prompt_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -1029,14 +1061,12 @@ class AIActivityHistory(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
-    conversation_id: Mapped[str] = mapped_column(
-        String(128), nullable=False, index=True
-    )
+    conversation_id: Mapped[str] = mapped_column(String(128), nullable=False)
     turn_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     # user | file | command | turn | generation
-    activity_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    activity_type: Mapped[str] = mapped_column(String(30), nullable=False)
     # Short machine-readable name (e.g. ``prompt_received``, ``file_read``,
     # ``shell_execute``, ``tool_call``).
     activity_name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
@@ -1074,7 +1104,7 @@ class AICredentialVault(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # session | project | global
     scope: Mapped[str] = mapped_column(String(20), nullable=False, default="session")
@@ -1136,17 +1166,15 @@ class AIProjectModelQuota(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, default=DEFAULT_PROJECT_ID, index=True
+        String(64), nullable=False, default=DEFAULT_PROJECT_ID
     )
     # The provider project this quota applies to (e.g. Google AI Studio project,
-    # OpenAI organization, Anthropic workspace).
-    provider_project_id: Mapped[str] = mapped_column(
-        String(64), nullable=False, index=True
-    )
+    # OpenAI organization, Anthropic workspace). Covered by ix_ai_project_quota_lookup.
+    provider_project_id: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_key: Mapped[str] = mapped_column(
-        String(40), nullable=False, default="gemini", index=True
+        String(40), nullable=False, default="gemini"
     )
-    model_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    model_id: Mapped[str] = mapped_column(String(36), nullable=False)
     # NULL = unlimited / unknown on that dimension.
     project_rpm_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     project_rpd_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1168,10 +1196,10 @@ class AIProjectModelQuota(Base):
     )
     # Exhaustion tracking: when the project hit a limit and when it resets.
     project_quota_exhausted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True
+        DateTime(timezone=True), nullable=True
     )
     project_quota_reset_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True, index=True
+        DateTime(timezone=True), nullable=True
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     advisory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

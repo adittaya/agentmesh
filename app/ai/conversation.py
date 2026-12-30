@@ -20,6 +20,8 @@ forwarded strictly in memory by the provider adapters.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -641,6 +643,27 @@ async def list_tool_ledger(
     return list((await db.scalars(stmt)).all())
 
 
+async def list_tool_ledger_for_turns(
+    db: AsyncSession, project_id: str, turn_ids: list[str]
+) -> dict[str, list[AIToolExecutionLedger]]:
+    """Batch-fetch ledger rows for many turns (avoids per-turn N+1 queries)."""
+
+    grouped: dict[str, list[AIToolExecutionLedger]] = {turn_id: [] for turn_id in turn_ids}
+    if not turn_ids:
+        return grouped
+    stmt = (
+        select(AIToolExecutionLedger)
+        .where(
+            AIToolExecutionLedger.project_id == project_id,
+            AIToolExecutionLedger.turn_id.in_(turn_ids),
+        )
+        .order_by(AIToolExecutionLedger.created_at)
+    )
+    for row in (await db.scalars(stmt)).all():
+        grouped.setdefault(row.turn_id, []).append(row)
+    return grouped
+
+
 # ── Routing events (dashboard observability) ──────────────────────────────────
 
 async def record_routing_event(
@@ -706,6 +729,35 @@ async def select_affinity_credential(
     exclude = exclude or set()
     now = utcnow()
 
+    async def _reserve_with_wait(cred: AIProviderCredential) -> tuple[bool, str]:
+        """Reserve quota for one key; wait out RPM/TPM/concurrency windows.
+
+        RPM/TPM throttles and concurrency are waited on the same key and never
+        rotate. Only ``rpd`` (daily successful budget exhausted) returns
+        ``(False, "rpd")`` so the caller rotates to the next key.
+        """
+
+        wait_rounds = 0
+        while True:
+            reserved, reason = await limits.reserve_quota(
+                db, cred.id, model_id, estimated_tokens=estimated_tokens
+            )
+            if reserved:
+                return True, ""
+            if reason not in ("rpm", "tpm", "concurrency") or wait_rounds >= 3:
+                return False, reason or "quota_exhausted"
+            wait_rounds += 1
+            wait_for = await limits.quota_retry_after_seconds(db, cred.id, model_id, reason)
+            wait_for = min(max(float(wait_for), 0.05), 65.0)
+            before_wait = time.monotonic()
+            await asyncio.sleep(wait_for)
+            if (
+                time.monotonic() - before_wait < min(wait_for, 0.05)
+                and wait_for > 0.05
+            ):
+                # Sleep may be stubbed to a no-op in tests; avoid spinning.
+                return False, reason
+
     # 1. Try the turn's affinitized credential first (sticky routing).
     if turn.affinity_mode == AFFINITY_STICKY and turn.affinity_credential_id:
         if turn.affinity_credential_id not in exclude:
@@ -720,39 +772,43 @@ async def select_affinity_credential(
                     or cred.provider_project_id == provider_project_id
                 )
             ):
-                pair_key = (cred.id, model_id)
-                if pair_key not in exclude:
-                    reserved, _reason = await limits.reserve_quota(
-                        db, cred.id, model_id, estimated_tokens=estimated_tokens
+                reserved, reason = await _reserve_with_wait(cred)
+                if reserved:
+                    return TurnSelection(
+                        credential=cred, model_id=model_id, affinity_used=True,
+                        failover=False, reason="affinity",
                     )
-                    if reserved:
-                        return TurnSelection(
-                            credential=cred, model_id=model_id, affinity_used=True,
-                            failover=False, reason="affinity",
-                        )
-                    # Affinity credential lacks quota: fall through to pool.
-                    exclude.add(cred.id)
+                if reason != "rpd" and reason != "disabled":
+                    # RPM/TPM/concurrency exhausted after waiting: do not rotate.
+                    return TurnSelection(
+                        credential=None, model_id=model_id, affinity_used=False,
+                        failover=False, reason=reason,
+                    )
+                # Explicit RPD exhaustion rotates to the next key.
+                exclude.add(cred.id)
 
-    # 2. Pool selection via the existing credential selector.
-    try:
-        cred = await routing.select_credential(
-            db, provider_key, rotation, exclude=exclude, model_id=model_id,
-            provider_project_id=provider_project_id,
-        )
-    except routing.RoutingError:
-        return TurnSelection(
-            credential=None, model_id=model_id, affinity_used=False, failover=True,
-            reason="no_eligible_credential",
-        )
+    # 2. Pool selection via the existing credential selector. Keep trying the
+    # pool only when an explicit RPD rotation condition is met.
+    while True:
+        try:
+            cred = await routing.select_credential(
+                db, provider_key, rotation, exclude=exclude, model_id=model_id,
+                provider_project_id=provider_project_id,
+            )
+        except routing.RoutingError:
+            return TurnSelection(
+                credential=None, model_id=model_id, affinity_used=False, failover=True,
+                reason="no_eligible_credential",
+            )
 
-    # Re-reserve quota for the pool-chosen credential (select_credential only
-    # checks health/cooldown, not quota).
-    reserved, reason = await limits.reserve_quota(
-        db, cred.id, model_id, estimated_tokens=estimated_tokens
-    )
-    if not reserved:
+        reserved, reason = await _reserve_with_wait(cred)
+        if reserved:
+            break
+        if reason in ("rpd", "disabled"):
+            exclude.add(cred.id)
+            continue
         return TurnSelection(
-            credential=None, model_id=model_id, affinity_used=False, failover=True,
+            credential=None, model_id=model_id, affinity_used=False, failover=False,
             reason=reason or "quota_exhausted",
         )
 

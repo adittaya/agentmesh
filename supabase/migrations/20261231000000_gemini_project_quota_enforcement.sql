@@ -45,8 +45,33 @@ CREATE TABLE IF NOT EXISTS public.ai_project_model_quota (
     UNIQUE(google_project_id, model_id)
 );
 
-CREATE INDEX IF NOT EXISTS ix_ai_project_quota_lookup
-    ON public.ai_project_model_quota (google_project_id, model_id, enabled);
+-- This migration runs before 20261231000001_generalize_provider_project.sql on
+-- a fresh install. On a database whose quota table was created by the ORM (or
+-- whose migrations were replayed), the column is already provider_project_id;
+-- pick whichever column exists so the migration stays idempotent.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_project_model_quota'
+          AND column_name = 'google_project_id'
+    ) THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS ix_ai_project_quota_lookup '
+             || 'ON public.ai_project_model_quota (google_project_id, model_id, enabled)';
+    ELSIF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'ai_project_model_quota'
+          AND column_name = 'provider_project_id'
+    ) THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS ix_ai_project_quota_lookup '
+             || 'ON public.ai_project_model_quota (provider_project_id, model_id, enabled)';
+    END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS ix_ai_project_quota_exhausted
     ON public.ai_project_model_quota (project_quota_exhausted_at, project_quota_reset_at)
     WHERE project_quota_exhausted_at IS NOT NULL;

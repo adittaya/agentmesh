@@ -168,14 +168,29 @@ async def test_unknown_quotas_and_rotation_with_cooldown() -> None:
         exhausted = await limits.exhausted_credential_ids(db, "deepseek", model_id)
         assert exhausted == set()
 
-        # Simulate 429 on key1 -> cooldown -> rotation picks key2.
+        # RPM throttles never rotate or park the key: it stays sticky and
+        # healthy so the same key is reused once its minute window reopens.
         cred1 = await catalog.get_credential(db, key1_id)
-        err = ProviderCallError(
+        rpm_err = ProviderCallError(
             "Rate limited", code="rate_limited", status_code=429, retryable=True, retry_after=60
         )
-        decision = quota.classify_error(err)
+        rpm_decision = quota.classify_error(rpm_err)
+        assert rpm_decision.rotate is False and rpm_decision.pause is None
         await routing.apply_quota_state(
-            db, cred1, decision, err, instance_id=None, model_id=model_id
+            db, cred1, rpm_decision, rpm_err, instance_id=None, model_id=model_id
+        )
+        chosen = await routing.select_credential(db, "deepseek", model_id=model_id)
+        assert chosen.id == key1_id
+
+        # Only daily/RPD exhaustion rotates and parks the key.
+        daily_err = ProviderCallError(
+            "Quota exceeded for metric: generate_content_requests_per_day, limit: 20",
+            code="rate_limited", status_code=429, retryable=True,
+        )
+        daily_decision = quota.classify_error(daily_err)
+        assert daily_decision.category == quota.DAILY and daily_decision.rotate is True
+        await routing.apply_quota_state(
+            db, cred1, daily_decision, daily_err, instance_id=None, model_id=model_id
         )
         chosen = await routing.select_credential(db, "deepseek", model_id=model_id)
         assert chosen.id == key2_id

@@ -178,6 +178,7 @@ async def _page(
     ]
 
     profile_quota = None
+    profile_quotas: dict[str, dict[str, Any]] = {}
     profile_token_rows: list[dict[str, Any]] = []
     if section == "profile-detail":
         profile_id = str(extra.get("profile_id") or "")
@@ -185,21 +186,15 @@ async def _page(
         profile_token_rows = profile_tokens.token_rows(
             await profile_tokens.list_profile_tokens(db, profile_id)
         )
-        if selected_profile and selected_profile.get("credential_id") and selected_profile.get("model_id"):
+        if selected_profile and selected_profile.get("model_id"):
+            # Quotas are always stored per (API key, model). For the profile
+            # detail page expose every provider key's row for this model so
+            # each key can be configured and monitored independently.
             for q in quota_rows:
-                if (
-                    not q["advisory"]
-                    and q["credential_id"] == selected_profile["credential_id"]
-                    and q["model_id"] == selected_profile["model_id"]
-                ):
-                    profile_quota = q
-                    break
-        elif selected_profile and isinstance(selected_profile.get("config"), dict):
-            # Automatic-rotation profiles have no single pinned credential, so
-            # display the profile-level quota defaults saved in config_json.
-            defaults = selected_profile["config"].get("quota_defaults")
-            if isinstance(defaults, dict):
-                profile_quota = defaults
+                if not q["advisory"] and q["model_id"] == selected_profile["model_id"]:
+                    profile_quotas[q["credential_id"]] = q
+            if selected_profile.get("credential_id"):
+                profile_quota = profile_quotas.get(selected_profile["credential_id"])
 
     return render(
         request,
@@ -224,6 +219,7 @@ async def _page(
         profiles=profiles,
         quota_monitoring=quota_monitoring,
         profile_quota=profile_quota,
+        profile_quotas=profile_quotas,
         profile_tokens=profile_token_rows,
         new_profile_token=request.session.pop("_ai_profile_token_created", None),
         capability_sections=capability_sections([]),
@@ -813,6 +809,7 @@ async def ai_set_credential_quota(
     quota_mode: Annotated[str, Form()] = "manual",
     quota_scope: Annotated[str, Form()] = "key",
     enabled: Annotated[str, Form()] = "on",
+    next: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     credential = await catalog.get_credential(db, credential_id)
@@ -836,6 +833,8 @@ async def ai_set_credential_quota(
         enabled=enabled in {"on", "true", "1"},
     )
     flash(request, f"Quota saved for {model.display_name or model.provider_model_id}.")
+    if next.startswith("/ai/"):
+        return _redirect(request, next)
     return _redirect(request, f"/ai/credentials/{credential_id}")
 
 
@@ -1129,6 +1128,8 @@ async def ai_create_profile(
             )
             if has_limit_input:
                 if record.credential_id:
+                    # Limits belong to the selected API key + model, never to
+                    # the profile. Other keys keep their own independent rows.
                     await limits.set_quota(
                         db,
                         provider_key=record.provider_key,
@@ -1141,33 +1142,6 @@ async def ai_create_profile(
                         quota_mode=parsed_mode,
                         quota_scope=parsed_scope,
                     )
-                else:
-                    cfg = catalog.loads(record.config_json, {})
-                    if not isinstance(cfg, dict):
-                        cfg = {}
-                    cfg["quota_defaults"] = {
-                        "rpm_limit": parsed_rpm,
-                        "rpd_limit": parsed_rpd,
-                        "tpm_limit": parsed_tpm,
-                        "concurrency_limit": parsed_conc,
-                        "quota_mode": parsed_mode,
-                        "quota_scope": parsed_scope,
-                    }
-                    record.config_json = catalog.dumps(cfg)
-                    await db.commit()
-                    for cred in await catalog.list_credentials(db, record.provider_key):
-                        await limits.set_quota(
-                            db,
-                            provider_key=record.provider_key,
-                            credential_id=cred.id,
-                            model_id=record.model_id,
-                            rpm_limit=parsed_rpm,
-                            rpd_limit=parsed_rpd,
-                            tpm_limit=parsed_tpm,
-                            concurrency_limit=parsed_conc,
-                            quota_mode=parsed_mode,
-                            quota_scope=parsed_scope,
-                        )
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
@@ -1249,38 +1223,8 @@ async def ai_update_profile(
                             quota_mode=parsed_mode,
                             quota_scope=parsed_scope,
                         )
-            else:
-                # Automatic-rotation profile (no single pinned credential):
-                # persist defaults in profile.config_json so the form always
-                # shows the saved values, AND apply them to all enabled keys
-                # for this provider + model so rotation actually enforces them.
-                cfg = catalog.loads(record.config_json, {})
-                if not isinstance(cfg, dict):
-                    cfg = {}
-                cfg["quota_defaults"] = {
-                    "rpm_limit": parsed_rpm,
-                    "rpd_limit": parsed_rpd,
-                    "tpm_limit": parsed_tpm,
-                    "concurrency_limit": parsed_conc,
-                    "quota_mode": parsed_mode,
-                    "quota_scope": parsed_scope,
-                }
-                record.config_json = catalog.dumps(cfg)
-                await db.commit()
-                if has_limit_input:
-                    for cred in await catalog.list_credentials(db, record.provider_key):
-                        await limits.set_quota(
-                            db,
-                            provider_key=record.provider_key,
-                            credential_id=cred.id,
-                            model_id=record.model_id,
-                            rpm_limit=parsed_rpm,
-                            rpd_limit=parsed_rpd,
-                            tpm_limit=parsed_tpm,
-                            concurrency_limit=parsed_conc,
-                            quota_mode=parsed_mode,
-                            quota_scope=parsed_scope,
-                        )
+            # Automatic-rotation profiles never carry quota settings: limits
+            # are configured per API key + model on each key's own form.
     except (ValueError, TypeError) as exc:
         flash(request, str(exc), "error")
     else:
@@ -1815,10 +1759,15 @@ async def ai_profile_wizard_review(request: Request, db: DbDep):
         flash(request, "Part of that selection is no longer available. Let's start again.", "error")
         return _redirect(request, "/ai/profiles/new")
     quota = None
-    for q in await limits.list_quotas(db, credential_id=wizard["credential_id"]):
-        if q["model_id"] == wizard["model_id"]:
-            quota = q
-            break
+    quotas: dict[str, dict[str, Any]] = {}
+    for q in await limits.list_quotas(db, include_advisory=True):
+        if q["model_id"] == wizard["model_id"] and not q["advisory"]:
+            quotas[q["credential_id"]] = q
+    quota = quotas.get(wizard["credential_id"])
+    accounts = [
+        catalog.public_credential(row)
+        for row in await catalog.list_credentials(db, provider_key)
+    ]
     return render(
         request,
         "ai_profile_wizard.html",
@@ -1828,6 +1777,8 @@ async def ai_profile_wizard_review(request: Request, db: DbDep):
             wizard=wizard,
             provider_name=spec.name,
             account=catalog.public_credential(credential_row),
+            accounts=accounts,
+            quotas=quotas,
             model={
                 **catalog.public_model(model_row),
                 "metadata": catalog.loads(model_row.metadata_json, {}),
@@ -1844,6 +1795,9 @@ async def ai_profile_wizard_confirm(
     csrf_token: Annotated[str, Form()],
     rpm_limit: Annotated[str, Form()] = "",
     rpd_limit: Annotated[str, Form()] = "",
+    tpm_limit: Annotated[str, Form()] = "",
+    concurrency_limit: Annotated[str, Form()] = "",
+    base_url_override: Annotated[str, Form()] = "",
 ):
     _guard(request, csrf_token)
     wizard = _wizard_gate(request, "model_id")
@@ -1857,13 +1811,19 @@ async def ai_profile_wizard_confirm(
             name=wizard["name"],
             slug=wizard.get("slug", ""),
             model_id=wizard["model_id"],
-            # The wizard's account is used for scanning and per-key quota
-            # configuration only. Runtime routing should consider the full
-            # provider key pool by default.
+            # A profile is an application configuration package: it reuses
+            # the provider's API keys and rotates across them. The key chosen
+            # during the wizard is only used for discovery and optional
+            # per-key quota configuration.
             credential_id=None,
+            base_url_override=base_url_override,
         )
         discovery_credential_id = wizard.get("credential_id")
-        if discovery_credential_id and (rpm_limit.strip() or rpd_limit.strip()):
+        has_key_limits = any(
+            value.strip()
+            for value in (rpm_limit, rpd_limit, tpm_limit, concurrency_limit)
+        )
+        if discovery_credential_id and has_key_limits:
             await limits.set_quota(
                 db,
                 provider_key=record.provider_key,
@@ -1871,6 +1831,8 @@ async def ai_profile_wizard_confirm(
                 model_id=record.model_id,
                 rpm_limit=_parse_limit(rpm_limit),
                 rpd_limit=_parse_limit(rpd_limit),
+                tpm_limit=_parse_limit(tpm_limit),
+                concurrency_limit=_parse_limit(concurrency_limit),
             )
     except (ValueError, TypeError) as exc:
         # Keep the session so the administrator can fix the selection.
@@ -2536,20 +2498,34 @@ async def api_ai_conversation_turns(
     turns = (
         await db.scalars(
             select(AIConversationTurn)
-            .where(AIConversationTurn.conversation_id == conversation_id)
+            .where(
+                AIConversationTurn.project_id == project_id,
+                AIConversationTurn.conversation_id == conversation_id,
+            )
             .order_by(AIConversationTurn.created_at.asc())
         )
     ).all()
-    turn_list = []
-    for turn in turns:
-        generations = (
+    turn_ids = [turn.turn_id for turn in turns]
+    generations_by_turn: dict[str, list[AIGeneration]] = {turn_id: [] for turn_id in turn_ids}
+    if turn_ids:
+        for generation in (
             await db.scalars(
                 select(AIGeneration)
-                .where(AIGeneration.turn_id == turn.turn_id)
+                .where(
+                    AIGeneration.project_id == project_id,
+                    AIGeneration.turn_id.in_(turn_ids),
+                )
                 .order_by(AIGeneration.created_at.asc())
             )
-        ).all()
-        tool_calls = await conversation.list_tool_ledger(db, project_id, turn.turn_id)
+        ).all():
+            generations_by_turn.setdefault(generation.turn_id, []).append(generation)
+    tool_calls_by_turn = await conversation.list_tool_ledger_for_turns(
+        db, project_id, turn_ids
+    )
+    turn_list = []
+    for turn in turns:
+        generations = generations_by_turn.get(turn.turn_id, [])
+        tool_calls = tool_calls_by_turn.get(turn.turn_id, [])
         turn_list.append(
             {
                 "turn_id": turn.turn_id,

@@ -377,6 +377,10 @@ const DEFAULT_PROJECT = "default";
 const ALL_SCOPES = "*";
 const KNOWN_SCOPES = new Set(["sandbox", "files", "orchestrate", "integrations", "colab", "universal_api", "github_mcp", "google_drive", "packages", "ai_gateway", "admin"]);
 const CREDENTIAL_ROTATIONS = new Set(["round_robin", "health_based"]);
+// Maximum time a single request may wait for a key's local RPM/TPM/concurrency
+// window to reopen before returning a retryable 429. The key is never rotated
+// merely because a temporary RPM/TPM budget is exhausted.
+const QUOTA_WAIT_BUDGET_MS = 65000;
 
 // ── Small helpers ────────────────────────────────────────────────────────────
 const enc = new TextEncoder();
@@ -583,6 +587,7 @@ async function authenticate(request, env) {
   const supplied = extractBearer(request.headers.get("authorization")) || request.headers.get("x-api-key");
 
   if (expected && supplied && timingSafeEqual(supplied, expected)) {
+    checkRateLimit({ kind: "static", key_id: null }, request);
     return { kind: "static", scopes: [ALL_SCOPES], key_id: null };
   }
 
@@ -612,6 +617,7 @@ async function authenticate(request, env) {
       if (!record.last_used_at || Date.now() - new Date(record.last_used_at).getTime() > 300000) {
         track(sbPatchQuiet(env, "api_keys", record.id, { last_used_at: new Date().toISOString() }));
       }
+      checkRateLimit({ kind: "api_key", key_id: record.id }, request);
       return { kind: "api_key", scopes: parseScopes(record.scopes), key_id: record.id, key_name: record.name, project_id: record.project_id || DEFAULT_PROJECT };
     }
 
@@ -620,11 +626,15 @@ async function authenticate(request, env) {
       if (!token.last_used_at || Date.now() - new Date(token.last_used_at).getTime() > 300000) {
         track(sbPatchQuiet(env, "ai_profile_tokens", token.id, { last_used_at: new Date().toISOString() }));
       }
+      checkRateLimit({ kind: "profile_token", key_id: token.id }, request);
       return { kind: "profile_token", scopes: ["ai_gateway"], key_id: token.id, key_name: token.name, profile_id: token.profile_id };
     }
   }
 
-  if (!expected) return { kind: "anonymous", scopes: [ALL_SCOPES], key_id: null };
+  if (!expected) {
+    checkRateLimit({ kind: "anonymous", key_id: null }, request);
+    return { kind: "anonymous", scopes: [ALL_SCOPES], key_id: null };
+  }
   if (dbError && supplied) {
     throw new HttpError(503, "Authentication backend unavailable. Please retry shortly.", "server_error", "auth_backend_unavailable");
   }
@@ -635,6 +645,65 @@ function requireAiGatewayScope(principal) {
   if (!hasScope(principal, "ai_gateway")) {
     throw new HttpError(403, "This capability does not permit 'ai_gateway' access.", "invalid_request_error", "insufficient_scope");
   }
+}
+
+// ── Worker-level rate limiting (token bucket per principal) ─────────────────
+// Protects against brute-force and runaway clients before they hit Supabase.
+// Each principal (API key or anonymous IP) gets 60 requests/minute burst,
+// 10 requests/minute sustained. Per-isolate in-memory; shared nothing across
+// isolates (acceptable for free-tier Workers).
+const RATE_LIMIT_WINDOW_MS = 60000;
+const RATE_LIMIT_MAX = 60;
+const RATE_LIMIT_SUSTAINED = 10;
+const RATE_LIMIT_MAX_BUCKETS = 10000;
+const rateLimitBuckets = new Map();
+let lastRateLimitSweep = 0;
+
+function rateLimitKey(principal, request) {
+  const kind = principal.kind || "anonymous";
+  if (kind === "anonymous") {
+    const ip = request.headers.get("cf-connecting-ip") || "unknown";
+    return `rl:anon:${ip}`;
+  }
+  // Static tokens have no key_id: key them by principal kind so they never
+  // share a bucket with anonymous callers.
+  return principal.key_id ? `rl:${kind}:${principal.key_id}` : `rl:${kind}`;
+}
+
+function sweepRateLimitBuckets(now) {
+  if (now - lastRateLimitSweep < 10000 && rateLimitBuckets.size < RATE_LIMIT_MAX_BUCKETS) return;
+  lastRateLimitSweep = now;
+  const staleBefore = now - RATE_LIMIT_WINDOW_MS * 2;
+  for (const [k, b] of rateLimitBuckets.entries()) {
+    if (b.lastRefill < staleBefore) rateLimitBuckets.delete(k);
+  }
+  if (rateLimitBuckets.size <= RATE_LIMIT_MAX_BUCKETS) return;
+  // Pathological distinct-IP flood: evict the oldest buckets until bounded.
+  const entries = [...rateLimitBuckets.entries()].sort((a, b) => a[1].lastRefill - b[1].lastRefill);
+  for (const [k] of entries) {
+    if (rateLimitBuckets.size <= RATE_LIMIT_MAX_BUCKETS / 2) break;
+    rateLimitBuckets.delete(k);
+  }
+}
+
+function checkRateLimit(principal, request) {
+  const key = rateLimitKey(principal, request);
+  const now = Date.now();
+  sweepRateLimitBuckets(now);
+  let bucket = rateLimitBuckets.get(key);
+  if (!bucket) {
+    bucket = { tokens: RATE_LIMIT_MAX, lastRefill: now };
+    rateLimitBuckets.set(key, bucket);
+  }
+  // Refill tokens at sustained rate.
+  const elapsed = now - bucket.lastRefill;
+  bucket.lastRefill = now;
+  bucket.tokens = Math.min(RATE_LIMIT_MAX, bucket.tokens + (elapsed / RATE_LIMIT_WINDOW_MS) * RATE_LIMIT_SUSTAINED);
+  if (bucket.tokens < 1) {
+    const retryAfterMs = Math.max(1000, Math.ceil((1 - bucket.tokens) * (RATE_LIMIT_WINDOW_MS / RATE_LIMIT_SUSTAINED)));
+    throw new HttpError(429, "Rate limit exceeded. Slow down.", "rate_limit_error", "rate_limited", { retryAfterMs });
+  }
+  bucket.tokens -= 1;
 }
 
 // ── Catalog / provider resolution ────────────────────────────────────────────
@@ -658,7 +727,7 @@ async function listAllModels(env) {
     1000,
   );
   modelsCache.rows = rows;
-  modelsCache.expires = Date.now() + 60000;
+  modelsCache.expires = Date.now() + 300000; // 5 min TTL (was 1 min)
   return rows;
 }
 
@@ -697,7 +766,7 @@ async function cachedProfile(key, producer) {
   const hit = profileCache.get(key);
   if (hit && hit.expires > Date.now()) return hit.row;
   const row = await producer();
-  profileCache.set(key, { expires: Date.now() + 30000, row });
+  profileCache.set(key, { expires: Date.now() + 120000, row }); // 2 min TTL (was 30s)
   return row;
 }
 
@@ -750,6 +819,62 @@ async function resolveProvider(env, providerKey) {
   };
 }
 
+// Credentials cache: avoids re-fetching all credentials on every rotation round.
+// TTL 30s. Rows are mutated in place by rotation bookkeeping (last_used_at,
+// failure/success state), so cached entries stay coherent within the isolate.
+// Provider-project scoping is applied locally from the same fetched pool, which
+// keeps a single row object per credential and matches the Python selector.
+const credentialsCache = new Map();
+async function listCredentialsCached(env, providerKey, providerProjectId = null) {
+  const cacheKey = normalizeProviderKey(providerKey);
+  const hit = credentialsCache.get(cacheKey);
+  let rows;
+  if (hit && hit.expires > Date.now()) {
+    rows = hit.rows;
+  } else {
+    rows = await sbSelect(env, "ai_provider_credentials", {
+      select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at,provider_project_id",
+      filters: {
+        project_id: `eq.${DEFAULT_PROJECT}`,
+        provider_key: `eq.${encodeURIComponent(cacheKey)}`,
+      },
+      order: "created_at.asc",
+      limit: 500,
+    });
+    credentialsCache.set(cacheKey, { expires: Date.now() + 30000, rows });
+  }
+  if (!providerProjectId) return rows;
+  return rows.filter((row) => row.provider_project_id === providerProjectId);
+}
+
+// Quota rows cache: avoids re-fetching quota rows for a model on every rotation.
+// TTL 15s. Rows/maps are mutated in place by reserve/settle, so repeated
+// requests in the same isolate see local increments without invalidating and
+// re-fetching the table on every call; other isolates converge within the TTL.
+const quotaRowsCache = new Map();
+async function quotaRowsForModelCached(env, modelId) {
+  const hit = quotaRowsCache.get(modelId);
+  if (hit && hit.expires > Date.now()) return hit.rows;
+  let rows;
+  try {
+    rows = await sbSelect(env, "ai_credential_model_quotas", {
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory,tpm_limit,tpm_usage,tpm_reserved,tpm_window_start,quota_mode,header_limits_json,concurrency_limit,active_concurrency",
+      filters: { model_id: `eq.${encodeURIComponent(modelId)}` },
+      limit: 500,
+    });
+  } catch {
+    rows = await sbSelect(env, "ai_credential_model_quotas", {
+      select: "id,credential_id,rpm_limit,rpd_limit,rpm_usage,rpd_usage,rpm_window_start,rpd_window_start,enabled,advisory",
+      filters: { model_id: `eq.${encodeURIComponent(modelId)}` },
+      limit: 500,
+    }).catch(() => []);
+  }
+  const map = new Map();
+  for (const row of rows) map.set(row.credential_id, row);
+  quotaRowsCache.set(modelId, { expires: Date.now() + 15000, rows: map });
+  return map;
+}
+
 const providerConfigCache = new Map();
 
 async function effectiveBaseUrl(env, spec, profile) {
@@ -765,7 +890,7 @@ async function effectiveBaseUrl(env, spec, profile) {
   }).catch(() => []);
   const configured = String(rows[0]?.base_url || "").trim();
   const baseUrl = (configured || spec.base_url || "").replace(/\/+$/, "");
-  providerConfigCache.set(key, { expires: Date.now() + 60000, base_url: baseUrl });
+  providerConfigCache.set(key, { expires: Date.now() + 300000, base_url: baseUrl }); // 5 min TTL (was 1 min)
   return baseUrl;
 }
 
@@ -850,20 +975,6 @@ function credentialAvailable(cred, now = Date.now()) {
   if (!cred.enabled || cred.status === "invalid" || cred.status === "restricted") return false;
   if (cred.cooldown_until && new Date(cred.cooldown_until).getTime() > now) return false;
   return true;
-}
-
-async function listCredentials(env, providerKey, providerProjectId = null) {
-  const filters = { project_id: `eq.${DEFAULT_PROJECT}`, provider_key: `eq.${encodeURIComponent(normalizeProviderKey(providerKey))}` };
-  // Restrict to the profile's active provider project when one is set.
-  if (providerProjectId) {
-    filters.provider_project_id = `eq.${encodeURIComponent(providerProjectId)}`;
-  }
-  return sbSelect(env, "ai_provider_credentials", {
-    select: "id,provider_key,secret_encrypted,enabled,status,cooldown_until,unavailable_reason,quota_reset_at,consecutive_failures,success_count,failure_count,request_count,last_used_at,last_error,created_at,provider_project_id",
-    filters,
-    order: "created_at.asc",
-    limit: 500,
-  });
 }
 
 function windowUsage(row, now) {
@@ -1290,9 +1401,19 @@ function modelTpmHint(model) {
   return id.includes("hydrogen") ? 250000 : null;
 }
 
-// Returns true when the (credential, model) pair may serve one more request.
+// Reserve one request against the (credential, model) pair. Returns
+// { ok, reason, waitMs }. RPM/RPD increments are provisional (atomic admission)
+// and are rolled back by settleReservation() when the provider attempt fails,
+// so only successful requests are counted. RPM/TPM/concurrency exhaustion is
+// waited out on the SAME key; only RPD exhaustion (or a disabled pair) returns
+// a reason that causes key rotation.
 async function reserveQuota(env, credential, model, quotaMap = null, estimatedTokens = 0) {
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
+  const fail = (reason, waitMs = 0) => ({
+    ok: false,
+    reason,
+    waitMs: Math.max(0, Math.floor(Number(waitMs) || 0)),
+  });
   try {
     // quotaMap (credential_id -> row for this model, fetched once per
     // executeWithRotation call) avoids a REST round trip per rotation round;
@@ -1310,15 +1431,24 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
     const nowIso = new Date(now).toISOString();
 
     if (row && !row.advisory) {
-      if (!row.enabled) return false;
+      if (!row.enabled) return fail("disabled");
       const u = windowUsage(row, now);
-      if (row.rpm_limit != null && u.rpmUsage >= row.rpm_limit) return false;
-      if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) return false;
+      if (row.rpm_limit != null && u.rpmUsage >= row.rpm_limit) {
+        const resetAt = row.rpm_window_start ? new Date(row.rpm_window_start).getTime() + 60000 : now;
+        return fail("rpm", Math.max(0, resetAt - now));
+      }
+      if (row.rpd_limit != null && u.rpdUsage >= row.rpd_limit) {
+        const resetAt = row.rpd_window_start ? new Date(row.rpd_window_start).getTime() + 86400000 : now;
+        return fail("rpd", Math.max(0, resetAt - now));
+      }
       const effTpm = positiveInt(row.tpm_limit);
-      if (effTpm != null && u.tpmUsage + u.tpmReserved + est > effTpm) return false;
+      if (effTpm != null && u.tpmUsage + u.tpmReserved + est > effTpm) {
+        const resetAt = row.tpm_window_start ? new Date(row.tpm_window_start).getTime() + 60000 : now;
+        return fail("tpm", Math.max(0, resetAt - now));
+      }
       const concLimit = positiveInt(row.concurrency_limit);
       const effectiveActive = Math.max(row.active_concurrency || 0, inFlightRequestsFor(credential.id, model.id));
-      if (concLimit != null && effectiveActive >= concLimit) return false;
+      if (concLimit != null && effectiveActive >= concLimit) return fail("concurrency", 250);
       const patch = { updated_at: nowIso };
       if (concLimit != null || row.active_concurrency != null) {
         row.active_concurrency = (row.active_concurrency || 0) + 1;
@@ -1352,7 +1482,7 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
       if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
       addInFlight(credential.id, model.id, est);
       if (patch.active_concurrency != null) addInFlightRequest(credential.id, model.id);
-      return true;
+      return { ok: true, reason: "", waitMs: 0 };
     }
 
     // Advisory hint tracking: never reject (token budget only scores
@@ -1360,7 +1490,9 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
     const rpmHint = positiveInt(model.rpm_limit);
     const rpdHint = positiveInt(model.rpd_limit);
     const tpmHint = modelTpmHint(model);
-    if (rpmHint == null && rpdHint == null && tpmHint == null && est <= 0) return true;
+    if (rpmHint == null && rpdHint == null && tpmHint == null && est <= 0) {
+      return { ok: true, reason: "", waitMs: 0 };
+    }
     if (!row) {
       const newId = crypto.randomUUID();
       if (quotaMap) {
@@ -1402,7 +1534,7 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
         created_at: nowIso,
         updated_at: nowIso,
       }).catch((e) => console.error("quota insert failed", e?.message || e)));
-      return true;
+      return { ok: true, reason: "", waitMs: 0 };
     }
     const u = windowUsage(row, now);
     row.advisory = true;
@@ -1439,60 +1571,60 @@ async function reserveQuota(env, credential, model, quotaMap = null, estimatedTo
     row.updated_at = nowIso;
     if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, patch));
     addInFlight(credential.id, model.id, est);
-    return true;
+    return { ok: true, reason: "", waitMs: 0 };
   } catch (err) {
     console.error("reserveQuota failed (allowing request)", err?.message || err);
-    return true;
+    return { ok: true, reason: "", waitMs: 0 };
   }
 }
 
-// Settle a token reservation exactly once per attempted credential:
-// success converts reserved->actual usage (actual=null with succeeded
-// semantics handled by caller passing est for streams), failure releases
-// the reservation without counting usage. Local quotaMap row is mutated
-// synchronously; persistence is tracked fire-and-forget (budget-gated).
-function settleReservation(env, credential, model, quotaMap, est, actualTokens, headersObj = null) {
+// Settle a token/request reservation exactly once per attempted credential.
+// Success converts reserved -> actual TPM usage and keeps the RPM/RPD
+// increments; failure releases the TPM reservation, decrements concurrency and
+// rolls back the provisional RPM/RPD increments so only successful requests
+// count toward successful RPM/RPD budgets.
+function settleReservation(env, credential, model, quotaMap, est, actualTokens, headersObj = null, succeeded = true) {
   releaseInFlight(credential.id, model.id, est);
   releaseInFlightRequest(credential.id, model.id);
   if (!quotaMap) return;
   const row = quotaMap.get(credential.id);
   if (!row) return;
-  // Concurrency decrement (parity with Python reconcile): persisted even
-  // for zero-token requests, whose reserve still incremented the counter.
-  let concPatch = null;
-  if (row.active_concurrency != null) {
-    row.active_concurrency = Math.max(0, row.active_concurrency - 1);
-    concPatch = { active_concurrency: row.active_concurrency, updated_at: new Date().toISOString() };
-  }
-  if (!(est > 0)) {
-    if (concPatch && row.id && subrequestBudgetOk()) {
-      track(sbPatchQuiet(env, "ai_credential_model_quotas", row.id, concPatch));
-    }
-    return;
-  }
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const u = windowUsage(row, now);
-  if (u.tpmReset) {
-    row.tpm_window_start = nowIso;
-    row.tpm_usage = 0;
-    row.tpm_reserved = 0;
+  const patch = { updated_at: nowIso };
+  if (row.active_concurrency != null) {
+    row.active_concurrency = Math.max(0, row.active_concurrency - 1);
+    patch.active_concurrency = row.active_concurrency;
   }
-  row.tpm_reserved = Math.max(0, (row.tpm_reserved || 0) - est);
-  if (actualTokens != null) {
-    row.tpm_usage = (row.tpm_usage || 0) + Math.max(0, Math.floor(actualTokens));
+  const u = windowUsage(row, now);
+  if (!succeeded) {
+    if (row.rpm_limit != null && !u.rpmReset && (row.rpm_usage || 0) > 0) {
+      row.rpm_usage = Math.max(0, (row.rpm_usage || 0) - 1);
+      patch.rpm_usage = row.rpm_usage;
+    }
+    if (row.rpd_limit != null && !u.rpdReset && (row.rpd_usage || 0) > 0) {
+      row.rpd_usage = Math.max(0, (row.rpd_usage || 0) - 1);
+      patch.rpd_usage = row.rpd_usage;
+    }
+  }
+  if (est > 0) {
+    if (u.tpmReset) {
+      row.tpm_window_start = nowIso;
+      row.tpm_usage = 0;
+      row.tpm_reserved = 0;
+    }
+    row.tpm_reserved = Math.max(0, (row.tpm_reserved || 0) - est);
+    if (succeeded && actualTokens != null) {
+      row.tpm_usage = (row.tpm_usage || 0) + Math.max(0, Math.floor(actualTokens));
+    }
+    patch.tpm_reserved = row.tpm_reserved;
+    patch.tpm_usage = row.tpm_usage || 0;
+    patch.tpm_window_start = row.tpm_window_start;
   }
   // Provider-advertised limits from response headers (mirrors Python
   // reconcile_quota): stored for visibility, and in automatic mode they
   // fill still-unknown limits only — operator-configured values win.
   const parsedHeaders = parseRateLimitHeaders(headersObj, model?.provider_key);
-  const patch = {
-    tpm_reserved: row.tpm_reserved,
-    tpm_usage: row.tpm_usage || 0,
-    tpm_window_start: row.tpm_window_start,
-    updated_at: nowIso,
-  };
-  if (concPatch) patch.active_concurrency = concPatch.active_concurrency;
   if (Object.keys(parsedHeaders).length) {
     row.header_limits_json = JSON.stringify(parsedHeaders);
     patch.header_limits_json = row.header_limits_json;
@@ -1518,6 +1650,7 @@ function settleReservation(env, credential, model, quotaMap, est, actualTokens, 
 
 async function reserveProjectQuota(env, providerProjectId, modelId, estimatedTokens = 0) {
   const est = Math.max(0, Math.floor(estimatedTokens || 0));
+  const okResult = () => ({ ok: true, reason: "", retryAtMs: null });
   try {
     // Fetch the project-level quota row. Supabase REST doesn't support FOR
     // UPDATE, so we rely on the single-row uniqueness and the fact that
@@ -1531,7 +1664,7 @@ async function reserveProjectQuota(env, providerProjectId, modelId, estimatedTok
       limit: 1,
     }).catch(() => []);
     const row = rows[0];
-    if (!row || !row.enabled || row.advisory) return true;
+    if (!row || !row.enabled || row.advisory) return okResult();
 
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
@@ -1548,36 +1681,55 @@ async function reserveProjectQuota(env, providerProjectId, modelId, estimatedTok
     const tpmUsage = tpmExpired ? 0 : (row.project_tpm_usage || 0);
     const tpmReserved = tpmExpired ? 0 : (row.project_tpm_reserved || 0);
 
-    // If exhausted, check whether reset window has passed.
+    const fail = (reason, retryAtMs) => {
+      const safeRetryAt = Math.max(now + 1000, Number(retryAtMs) || now + 60000);
+      const patch = {
+        updated_at: nowIso,
+        project_quota_exhausted_at: nowIso,
+        project_quota_reset_at: new Date(safeRetryAt).toISOString(),
+      };
+      if (subrequestBudgetOk()) track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
+      return { ok: false, reason, retryAtMs: safeRetryAt };
+    };
+
+    // If the project is currently marked exhausted, check whether the reset
+    // window has passed. If not, reject immediately with the blocking reason.
     if (
       row.project_quota_exhausted_at &&
       row.project_quota_reset_at &&
       now < new Date(row.project_quota_reset_at).getTime()
     ) {
-      return false; // still exhausted
+      let reason = "exhausted";
+      if (row.project_rpd_limit != null && !rpdExpired && rpdUsage >= row.project_rpd_limit) {
+        reason = "rpd";
+      } else if (row.project_rpm_limit != null && !rpmExpired && rpmUsage >= row.project_rpm_limit) {
+        reason = "rpm";
+      } else if (row.project_tpm_limit != null && !tpmExpired && (tpmUsage + tpmReserved + est) > row.project_tpm_limit) {
+        reason = "tpm";
+      }
+      return {
+        ok: false,
+        reason,
+        retryAtMs: new Date(row.project_quota_reset_at).getTime(),
+      };
+    }
+
+    // Check limits. Recovery points at the actual window end rather than a
+    // fresh full window from now, so clients get an accurate Retry-After.
+    if (row.project_rpm_limit != null && rpmUsage >= row.project_rpm_limit) {
+      const retryAtMs = !rpmExpired && rpmStart != null ? rpmStart + 60000 : now + 60000;
+      return fail("rpm", retryAtMs);
+    }
+    if (row.project_rpd_limit != null && rpdUsage >= row.project_rpd_limit) {
+      const retryAtMs = !rpdExpired && rpdStart != null ? rpdStart + 86400000 : now + 86400000;
+      return fail("rpd", retryAtMs);
+    }
+    if (row.project_tpm_limit != null && (tpmUsage + tpmReserved + est) > row.project_tpm_limit) {
+      const retryAtMs = !tpmExpired && tpmStart != null ? tpmStart + 60000 : now + 60000;
+      return fail("tpm", retryAtMs);
     }
 
     const patch = { updated_at: nowIso };
-
-    // Check limits.
-    if (row.project_rpm_limit != null && rpmUsage >= row.project_rpm_limit) {
-      patch.project_quota_exhausted_at = nowIso;
-      patch.project_quota_reset_at = new Date(now + 60000).toISOString();
-      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
-      return false;
-    }
-    if (row.project_rpd_limit != null && rpdUsage >= row.project_rpd_limit) {
-      patch.project_quota_exhausted_at = nowIso;
-      patch.project_quota_reset_at = new Date(now + 86400000).toISOString();
-      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
-      return false;
-    }
-    if (row.project_tpm_limit != null && (tpmUsage + tpmReserved + est) > row.project_tpm_limit) {
-      patch.project_quota_exhausted_at = nowIso;
-      patch.project_quota_reset_at = new Date(now + 60000).toISOString();
-      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
-      return false;
-    }
 
     // Reserve budget.
     if (row.project_rpm_limit != null) {
@@ -1606,43 +1758,26 @@ async function reserveProjectQuota(env, providerProjectId, modelId, estimatedTok
     if (subrequestBudgetOk()) {
       track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
     }
-    return true;
+    return okResult();
   } catch (err) {
     console.error("reserveProjectQuota failed (allowing request)", err?.message || err);
-    return true; // fail open
+    return okResult(); // fail open
   }
 }
 
-async function releaseProjectQuota(env, providerProjectId, modelId, estimatedTokens = 0) {
-  const est = Math.max(0, Math.floor(estimatedTokens || 0));
-  try {
-    const rows = await sbSelect(env, "ai_project_model_quota", {
-      select: "id,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved",
-      filters: {
-        provider_project_id: `eq.${encodeURIComponent(providerProjectId)}`,
-        model_id: `eq.${encodeURIComponent(modelId)}`,
-      },
-      limit: 1,
-    }).catch(() => []);
-    const row = rows[0];
-    if (!row) return;
-    const patch = { updated_at: new Date().toISOString() };
-    if (row.project_rpm_usage != null) patch.project_rpm_usage = Math.max(0, (row.project_rpm_usage || 0) - 1);
-    if (row.project_rpd_usage != null) patch.project_rpd_usage = Math.max(0, (row.project_rpd_usage || 0) - 1);
-    if (row.project_tpm_reserved != null) patch.project_tpm_reserved = Math.max(0, (row.project_tpm_reserved || 0) - est);
-    if (subrequestBudgetOk()) {
-      track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
-    }
-  } catch (err) {
-    console.error("releaseProjectQuota failed", err?.message || err);
-  }
-}
-
-async function reconcileProjectQuota(env, providerProjectId, modelId, reservedTokens, actualTokens, rate_limited) {
+async function reconcileProjectQuota(
+  env,
+  providerProjectId,
+  modelId,
+  reservedTokens,
+  actualTokens,
+  succeeded = true,
+  _rateLimited = false,
+) {
   const est = Math.max(0, Math.floor(reservedTokens || 0));
   try {
     const rows = await sbSelect(env, "ai_project_model_quota", {
-      select: "id,project_tpm_usage,project_tpm_reserved",
+      select: "id,project_rpm_limit,project_rpd_limit,project_tpm_limit,project_rpm_usage,project_rpd_usage,project_tpm_usage,project_tpm_reserved,project_rpm_window_start,project_rpd_window_start,project_tpm_window_start",
       filters: {
         provider_project_id: `eq.${encodeURIComponent(providerProjectId)}`,
         model_id: `eq.${encodeURIComponent(modelId)}`,
@@ -1651,12 +1786,40 @@ async function reconcileProjectQuota(env, providerProjectId, modelId, reservedTo
     }).catch(() => []);
     const row = rows[0];
     if (!row) return;
-    const patch = { updated_at: new Date().toISOString() };
-    // Release reservation.
-    patch.project_tpm_reserved = Math.max(0, (row.project_tpm_reserved || 0) - est);
-    // Reconcile actual tokens.
-    if (actualTokens != null && actualTokens > 0) {
-      patch.project_tpm_usage = (row.project_tpm_usage || 0) + actualTokens;
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const rpmStart = row.project_rpm_window_start ? new Date(row.project_rpm_window_start).getTime() : null;
+    const rpdStart = row.project_rpd_window_start ? new Date(row.project_rpd_window_start).getTime() : null;
+    const tpmStart = row.project_tpm_window_start ? new Date(row.project_tpm_window_start).getTime() : null;
+    const rpmExpired = rpmStart == null || now - rpmStart >= 60000;
+    const rpdExpired = rpdStart == null || now - rpdStart >= 86400000;
+    const tpmExpired = tpmStart == null || now - tpmStart >= 60000;
+    const patch = { updated_at: nowIso };
+
+    if (tpmExpired) {
+      patch.project_tpm_window_start = nowIso;
+      patch.project_tpm_usage = 0;
+      patch.project_tpm_reserved = 0;
+    } else {
+      if (row.project_tpm_reserved != null) {
+        patch.project_tpm_reserved = Math.max(0, (row.project_tpm_reserved || 0) - est);
+      }
+      if (actualTokens != null && actualTokens > 0) {
+        if (!row.project_tpm_window_start) patch.project_tpm_window_start = nowIso;
+        patch.project_tpm_usage = (row.project_tpm_usage || 0) + Math.max(0, Math.floor(actualTokens));
+      }
+    }
+    if (tpmExpired && actualTokens != null && actualTokens > 0) {
+      patch.project_tpm_usage = Math.max(0, Math.floor(actualTokens));
+    }
+
+    if (!succeeded) {
+      if (row.project_rpm_limit != null && !rpmExpired) {
+        patch.project_rpm_usage = Math.max(0, (row.project_rpm_usage || 0) - 1);
+      }
+      if (row.project_rpd_limit != null && !rpdExpired) {
+        patch.project_rpd_usage = Math.max(0, (row.project_rpd_usage || 0) - 1);
+      }
     }
     if (subrequestBudgetOk()) {
       track(sbPatchQuiet(env, "ai_project_model_quota", row.id, patch));
@@ -1679,11 +1842,14 @@ function pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estima
   const never = -Infinity;
   const timeOf = (v) => (v ? new Date(v).getTime() : never);
   const orderKey = (row) => {
+    // Sticky selection: keep using the same key (most-recently-used first)
+    // until its RPD successful budget is exhausted. Only a health-ranked
+    // rotation mode prefers a healthy key over a degraded one.
     if (rotation === "health_based") {
       const rank = { healthy: 0, degraded: 1, rate_limited: 1, quota_exhausted: 1 };
-      return [(rank[row.status] ?? 2), timeOf(row.last_used_at)];
+      return [(rank[row.status] ?? 2), -timeOf(row.last_used_at), timeOf(row.created_at)];
     }
-    return [timeOf(row.last_used_at), row.request_count || 0, timeOf(row.created_at)];
+    return [-timeOf(row.last_used_at), timeOf(row.created_at)];
   };
   const cmpKey = (a, b) => {
     for (let i = 0; i < a.length; i += 1) {
@@ -1694,25 +1860,15 @@ function pickCredentialFromRows(rows, rotation, exclude, model, usageMap, estima
   };
 
   let hasBudget = null;
-  const rpmHint = model ? positiveInt(model.rpm_limit) : null;
   const rpdHint = model ? positiveInt(model.rpd_limit) : null;
-  const tpmHint = modelTpmHint(model);
-  const est = Math.max(0, Math.floor(estimatedTokens || 0));
-  if (model && usageMap && (rpmHint != null || rpdHint != null || tpmHint != null || est > 0)) {
+  if (model && usageMap && rpdHint != null) {
     hasBudget = (row) => {
       const entry = usageMap.get(row.id);
       const configured = entry && !entry.advisory;
-      const rpmLimit = configured ? entry.rpm_limit : rpmHint;
       const rpdLimit = configured ? entry.rpd_limit : rpdHint;
-      const tpmLimit = configured && positiveInt(entry.tpm_limit) != null
-        ? positiveInt(entry.tpm_limit)
-        : (positiveInt(entry?.tpm_limit) ?? tpmHint);
-      const u = entry ? windowUsage(entry, now) : { rpmUsage: 0, rpdUsage: 0, tpmUsage: 0, tpmReserved: 0 };
-      const reqOk = (rpmLimit == null || u.rpmUsage < rpmLimit) && (rpdLimit == null || u.rpdUsage < rpdLimit);
-      if (!reqOk) return false;
-      if (tpmLimit == null) return true;
-      const used = u.tpmUsage + u.tpmReserved + inFlightFor(row.id, model.id);
-      return used + est <= tpmLimit;
+      const u = entry ? windowUsage(entry, now) : { rpdUsage: 0 };
+      const rpdUsage = entry ? u.rpdUsage : 0;
+      return rpdLimit == null || rpdUsage < rpdLimit;
     };
   }
 
@@ -1743,9 +1899,9 @@ async function selectCredential(env, providerKey, rotation, exclude, model, esti
   const rpdHintEarly = model ? positiveInt(model.rpd_limit) : null;
   const tpmHintEarly = modelTpmHint(model);
   const needUsage = model && (rpmHintEarly != null || rpdHintEarly != null || tpmHintEarly != null || estimatedTokens > 0);
-  const rowsPromise = listCredentials(env, providerKey, providerProjectId);
+  const rowsPromise = listCredentialsCached(env, providerKey, providerProjectId);
   const usagePromise = needUsage
-    ? quotaRowsForModel(env, model.id)
+    ? quotaRowsForModelCached(env, model.id)
     : Promise.resolve(null);
   const rows = await rowsPromise;
   const usageMap = needUsage ? (await usagePromise) : null;
@@ -1755,6 +1911,21 @@ async function selectCredential(env, providerKey, rotation, exclude, model, esti
 }
 
 function markSuccess(env, credential) {
+  const nowIso = new Date().toISOString();
+  // Keep the in-memory/cached credential coherent immediately: a success
+  // clears cooldown/rate-limit state for later selections in this isolate.
+  const successCount = (credential.success_count || 0) + 1;
+  Object.assign(credential, {
+    status: "healthy",
+    consecutive_failures: 0,
+    failure_count: credential.failure_count || 0,
+    last_error: null,
+    cooldown_until: null,
+    unavailable_reason: "",
+    quota_reset_at: null,
+    success_count: successCount,
+    last_success_at: nowIso,
+  });
   // Fire-and-forget (tracked via waitUntil): clients must not wait on a
   // bookkeeping write after generation/stream-open has already succeeded.
   if (overSubrequestBudget(36)) return;
@@ -1765,7 +1936,8 @@ function markSuccess(env, credential) {
     cooldown_until: null,
     unavailable_reason: "",
     quota_reset_at: null,
-    success_count: (credential.success_count || 0) + 1,
+    success_count: successCount,
+    last_success_at: nowIso,
   }));
 }
 
@@ -1795,35 +1967,54 @@ function classifyError(error) {
   if (status === 401 || status === 403 || error.code === "invalid_credential") {
     return { category: "invalid", scope: "key", retryable: false, rotate: true, status: "invalid", pauseMs: null, resetAt: null };
   }
+  // Billing/payment required: the key cannot pay right now, but rotation is
+  // reserved for successful RPD exhaustion (and invalid keys), so keep the
+  // key healthy and surface the provider response.
   if (status === 402) {
-    return { category: "credits", scope: "key", retryable: true, rotate: true, status: "quota_exhausted", pauseMs: 6 * 3600000, resetAt: null };
+    return { category: "credits", scope: "key", retryable: false, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
   }
   if ([400, 404, 413, 422].includes(status) || ["invalid_request", "capability_unsupported"].includes(error.code)) {
     return { category: "permanent", scope: "key", retryable: false, rotate: false, status: "healthy", pauseMs: null, resetAt: null };
   }
   if (status === 429) {
-    const pauseFromRetryAfter = (floor, ceiling) => {
-      let seconds = floor;
+    const waitMsFromRetryAfter = (floorSeconds, ceilingSeconds) => {
+      let seconds = floorSeconds;
       if (error.retryAfter != null && error.retryAfter > 0) seconds = Math.max(seconds, error.retryAfter);
-      return Math.min(Math.max(seconds, 0), ceiling) * 1000;
+      return Math.min(Math.max(seconds, 0), ceilingSeconds) * 1000;
     };
-    let category; let resetAt = null; let pauseMs;
-    if (RE_CREDIT.test(message)) { category = "credits"; pauseMs = 6 * 3600000; }
-    else if (RE_MONTHLY.test(message)) { category = "monthly"; resetAt = new Date(nextUtcMonthMs(now)).toISOString(); pauseMs = Math.max(1000, nextUtcMonthMs(now) - now); }
-    else if (RE_DAILY.test(message)) {
+    let category; let resetAt = null;
+    if (RE_CREDIT.test(message)) {
+      category = "credits";
+    } else if (RE_MONTHLY.test(message)) {
+      category = "monthly";
+      resetAt = new Date(nextUtcMonthMs(now)).toISOString();
+    } else if (RE_DAILY.test(message)) {
       category = "daily";
       const resetMs = error.retryAfter != null && error.retryAfter > 0 ? now + error.retryAfter * 1000 : now + 86400000;
       resetAt = new Date(resetMs).toISOString();
-      pauseMs = Math.max(1000, resetMs - now);
-    } else if (RE_TPM.test(message)) { category = "tpm"; pauseMs = pauseFromRetryAfter(15, 86400); }
-    else { category = "rpm"; pauseMs = pauseFromRetryAfter(15, 86400); }
-    if (RE_ACCOUNT.test(message)) {
-      return { category: "account", scope: "account", retryable: true, rotate: false, status: "rate_limited", pauseMs: 60000, resetAt: null };
+    } else if (RE_TPM.test(message)) {
+      category = "tpm";
+      resetAt = new Date(now + waitMsFromRetryAfter(1, 60)).toISOString();
+    } else {
+      category = "rpm";
+      resetAt = new Date(now + waitMsFromRetryAfter(1, 60)).toISOString();
     }
+    if (RE_ACCOUNT.test(message)) {
+      return {
+        category: "account", scope: "account", retryable: true, rotate: false,
+        status: "healthy", pauseMs: null, resetAt: new Date(now + 60000).toISOString(),
+      };
+    }
+    const isDaily = category === "daily";
+    const pauseMs = isDaily && resetAt != null
+      ? Math.max(1000, new Date(resetAt).getTime() - now)
+      : null;
+    // RPM/TPM/credits/monthly throttles wait on the same key and never park
+    // it. Only provider-confirmed daily (RPD) exhaustion rotates.
     return {
       category, scope: "key", retryable: true,
-      rotate: ["rpm", "tpm", "daily", "monthly", "credits", "invalid"].includes(category),
-      status: ["daily", "monthly", "credits"].includes(category) ? "quota_exhausted" : "rate_limited",
+      rotate: isDaily,
+      status: isDaily ? "quota_exhausted" : "healthy",
       pauseMs, resetAt,
     };
   }
@@ -1842,7 +2033,7 @@ function classifyError(error) {
   return { category: "unknown", scope: "key", retryable: !!error.retryable, rotate: false, status: "degraded", pauseMs: 30000, resetAt: null };
 }
 
-async function applyFailure(env, credential, decision, error, model, parkHinted) {
+async function applyFailure(env, credential, decision, error, model, _parkHinted = false) {
   if (["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
     lastQuota429At = Date.now();
   }
@@ -1855,24 +2046,19 @@ async function applyFailure(env, credential, decision, error, model, parkHinted)
     quota_reset_at: decision.resetAt,
   };
   if (decision.category === "invalid") {
+    // Invalid keys are never auto-healed: they stay out of rotation until an
+    // administrator re-validates them.
     patch.status = "invalid";
     patch.cooldown_until = null;
-  } else if (decision.pauseMs != null) {
+  } else if (decision.rotate && decision.pauseMs != null) {
+    // Only an explicit rotation trigger (daily/RPD exhaustion) parks the key.
     patch.status = decision.status;
     patch.cooldown_until = new Date(Date.now() + decision.pauseMs).toISOString();
-  } else if (failures >= 5) {
-    patch.status = "degraded";
-    patch.cooldown_until = new Date(Date.now() + Math.min(60 * failures, 600) * 1000).toISOString();
   } else {
+    // RPM/TPM throttles and temporary traffic/overload/server/network errors
+    // keep the same key healthy and are retried/waited in place.
     patch.status = "healthy";
     patch.cooldown_until = null;
-  }
-  if (parkHinted && model && decision.rotate && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
-    const reset = new Date(nextUtcMidnightMs()).toISOString();
-    patch.status = "quota_exhausted";
-    patch.cooldown_until = reset;
-    patch.quota_reset_at = reset;
-    patch.unavailable_reason = "rpd_rotation";
   }
   // Keep the in-memory copy current for subsequent rotation rounds, then
   // persist without blocking the next attempt (tracked via waitUntil).
@@ -4225,31 +4411,34 @@ function generatorToResponse(gen, headers = {}) {
 // a blocked Worker isolate.
 function computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens) {
   const now = Date.now();
+  const est = Math.max(0, Math.floor(estTokens || 0));
   let earliest = null;
-  const tpmHint = modelTpmHint(model);
-  const ctxRaw = positiveInt(model.context_window);
-  const maxOut = positiveInt(model.max_output_tokens) || 0;
-  const ctxHeadroom = ctxRaw && ctxRaw > maxOut ? ctxRaw - maxOut : ctxRaw;
-  const budgetVals = [tpmHint, ctxHeadroom].filter((v) => v != null);
-  const budget = budgetVals.length ? Math.min(...budgetVals) : null;
-  if (budget == null || estTokens > budget) return null;
-
-  for (const row of (quotaMap || new Map()).values()) {
-    if (!row.tpm_limit) continue;
-    const tpmExpired = row.tpm_window_start
-      ? now - new Date(row.tpm_window_start).getTime() >= 60000
-      : true;
-    if (tpmExpired) { earliest = now; break; }
-    const tpmUsage = row.tpm_usage || 0;
-    const tpmReserved = row.tpm_reserved || 0;
-    const remaining = row.tpm_limit - tpmUsage - tpmReserved;
-    if (remaining >= estTokens) return now; // headroom available now
-    if (row.tpm_window_start) {
-      const resetAtMs = new Date(row.tpm_window_start).getTime() + 60000;
-      if (Number.isFinite(resetAtMs) && resetAtMs > now && (earliest === null || resetAtMs < earliest)) {
-        earliest = resetAtMs;
-      }
+  const consider = (epochMs) => {
+    if (Number.isFinite(epochMs) && epochMs > now && (earliest === null || epochMs < earliest)) {
+      earliest = epochMs;
     }
+  };
+  for (const row of (quotaMap || new Map()).values()) {
+    if (!row || row.advisory || !row.enabled) continue;
+    let readyAt = now;
+    const u = windowUsage(row, now);
+    const rpmLimit = positiveInt(row.rpm_limit);
+    if (rpmLimit != null && !(u.rpmReset || u.rpmUsage < rpmLimit)) {
+      const start = row.rpm_window_start ? new Date(row.rpm_window_start).getTime() : null;
+      readyAt = Math.max(readyAt, Number.isFinite(start) ? start + 60000 : now + 60000);
+    }
+    const rpdLimit = positiveInt(row.rpd_limit);
+    if (rpdLimit != null && !(u.rpdReset || u.rpdUsage < rpdLimit)) {
+      const start = row.rpd_window_start ? new Date(row.rpd_window_start).getTime() : null;
+      readyAt = Math.max(readyAt, Number.isFinite(start) ? start + 86400000 : now + 86400000);
+    }
+    const effTpm = positiveInt(row.tpm_limit);
+    if (effTpm != null && !(u.tpmReset || effTpm - u.tpmUsage - u.tpmReserved >= est)) {
+      const start = row.tpm_window_start ? new Date(row.tpm_window_start).getTime() : null;
+      readyAt = Math.max(readyAt, Number.isFinite(start) ? start + 60000 : now + 60000);
+    }
+    if (readyAt <= now) return now;
+    consider(readyAt);
   }
   return earliest ?? null;
 }
@@ -4372,8 +4561,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     // rounds then pick/mutate locally with zero extra REST round trips,
     // keeping worst-case subrequest usage far below Cloudflare's cap.
     const [credRows, quotaMap] = await Promise.all([
-      listCredentials(env, model.provider_key).catch(() => []),
-      quotaRowsForModel(env, model.id).catch(() => new Map()),
+      listCredentialsCached(env, model.provider_key, providerProjectId).catch(() => []),
+      quotaRowsForModelCached(env, model.id).catch(() => new Map()),
     ]);
     const pinnedRow = pinnedCredentialId ? (credRows.find((c) => c.id === pinnedCredentialId) || null) : null;
     const affinityRow = affinity?.sessionKey ? await fetchAffinity(env, affinity.sessionKey) : null;
@@ -4395,25 +4584,6 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
     const tried = new Set();
     const modelHasHints = positiveInt(model.rpm_limit) != null || positiveInt(model.rpd_limit) != null;
     const thinkingModel = supportsGeminiThinking(model.capabilities_json);
-
-    // ── Project-level quota gate (Google Gemini) ──────────────────────
-    // Before selecting any credential, check the shared project-level quota.
-    // All credentials from the same provider project share one budget;
-    // if the project is exhausted, no credential from it may be used. Never
-    // switch to another project's key.
-    if (providerProjectId) {
-      const projOk = await reserveProjectQuota(env, providerProjectId, model.id, estTokens);
-      if (!projOk) {
-        // Project is exhausted: surface 429. Do NOT try other credentials
-        // from this project, and do NOT switch to another project's key.
-        logEvent("gateway_project_quota_exhausted", {
-          model: model.provider_model_id, provider: model.provider_key,
-          provider_project_id: providerProjectId, estimated_tokens: estTokens,
-        });
-        continue; // try the next candidate/model (but all candidates
-        // with the same project will also be exhausted)
-      }
-    }
 
     for (let round = 0; round < MAX_KEYS_PER_MODEL; round += 1) {
       let credential = null;
@@ -4451,14 +4621,63 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
       }
       tried.add(credential.id);
 
+      let reserved = false;
+      let quotaReason = "";
+      let waitRounds = 0;
+      let waitedMs = 0;
       const quotaStartedAt = Date.now();
-      const reserved = await reserveQuota(env, credential, model, quotaMap, estTokens);
+      while (true) {
+        const reservation = await reserveQuota(env, credential, model, quotaMap, estTokens);
+        if (reservation.ok) {
+          reserved = true;
+          break;
+        }
+        quotaBlocked = true;
+        quotaRejections += 1;
+        quotaReason = reservation.reason || "";
+        const rec = computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
+        if (rec != null && (earliestQuotaRecoveryMs === null || rec < earliestQuotaRecoveryMs)) {
+          earliestQuotaRecoveryMs = rec;
+        }
+        // Only RPD exhaustion (or a disabled quota pair) rotates the key.
+        if (!["rpm", "tpm", "concurrency"].includes(quotaReason)) break;
+        // RPM/TPM/concurrency windows are waited out on the SAME key, bounded
+        // by this request's quota wait budget.
+        const requestedWait = Math.max(50, Number(reservation.waitMs) || 0);
+        const remainingWait = QUOTA_WAIT_BUDGET_MS - waitedMs;
+        if (waitRounds >= 4 || remainingWait <= 0 || requestedWait > remainingWait) break;
+        waitRounds += 1;
+        const beforeWait = Date.now();
+        await sleep(requestedWait);
+        const sleptMs = Date.now() - beforeWait;
+        waitedMs += sleptMs;
+        if (sleptMs < Math.min(requestedWait, 50) && requestedWait > 50) break;
+      }
       quotaWaitMs += Date.now() - quotaStartedAt;
       if (!reserved) {
-        quotaBlocked = true; quotaRejections += 1;
-        const rec = computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
-        if (rec != null && (earliestQuotaRecoveryMs === null || rec < earliestQuotaRecoveryMs)) earliestQuotaRecoveryMs = rec;
-        continue;
+        if (quotaReason === "rpd" || quotaReason === "disabled") {
+          continue; // explicit RPD rotation / disabled key
+        }
+        // RPM/TPM/concurrency stayed closed (or wait budget elapsed): never
+        // rotate the key; fail fast with a retryable 429 and recovery time.
+        const recoveryMs = earliestQuotaRecoveryMs != null
+          ? earliestQuotaRecoveryMs
+          : computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
+        const retryAfterMs = Math.max(1000, recoveryMs != null ? recoveryMs - Date.now() : QUOTA_WAIT_BUDGET_MS);
+        logEvent("gateway_quota_blocked", {
+          models: [model.provider_model_id],
+          estimated_tokens: estTokens,
+          quota_rejections: quotaRejections,
+          quota_rejection_reason: quotaReason || null,
+          retry_after_ms: retryAfterMs,
+        });
+        throw new HttpError(
+          429,
+          `API key reached its ${String(quotaReason || "quota").toUpperCase()} limit for this model; retry after the window resets.`,
+          "rate_limit_error",
+          "quota_exhausted",
+          { retry_after_ms: retryAfterMs },
+        );
       }
 
       let apiKey;
@@ -4473,23 +4692,51 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         console.error("credential decrypt failed", credentialRef(credential.id), err?.message || err);
         const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
         const decision = classifyError(decErr);
-        await applyFailure(env, credential, decision, decErr, model, false);
-        settleReservation(env, credential, model, quotaMap, estTokens, null);
+        await applyFailure(env, credential, decision, decErr, model);
+        settleReservation(env, credential, model, quotaMap, estTokens, null, false);
         lastError = new HttpError(502, decErr.message, "upstream_error", decErr.code);
         continue;
       }
 
-      // One credential's worth of attempts (same-key verification for hinted
-      // models, overload retries with backoff). Resolves {value} on success,
-      // {value:null} on transient exhaustion, {nextModel:true} on
-      // account-wide limits; permanent failures throw.
+      // One credential's worth of attempts. Transient traffic errors and
+      // provider RPM/TPM throttles retry on the SAME key. Only provider
+      // RPD/daily exhaustion (or an invalid key) rotates to another key.
+      // Resolves {value} on success, {value:null, nextModel:true} on
+      // account-wide limits, {value:null, rotateKey:true} on explicit
+      // rotation, or {value:null} when same-key retries are exhausted.
       const runAttempts = async (cred, key, via = "primary") => {
-        let verified = false;
-        // Allow more attempts on the same credential for thinking models.
-        // Gemini Hydrogen thinking can take 60-120s; Cloudflare Workers
-        // timeout outbound requests at ~125s, so we need multiple retries
-        // on the same key before rotating.
-        const attemptsHere = 2 + (modelHasHints ? 1 : 0) + (thinkingModel ? 2 : 0);
+        const attemptsHere = Math.max(4, 2 + (modelHasHints ? 1 : 0) + (thinkingModel ? 2 : 0));
+        // Project-level quota is reserved per key attempt (same budget across
+        // every key in the provider project). Successful attempts keep the
+        // provisional RPM/RPD increment and reconcile TPM; failed attempts
+        // roll RPM/RPD back so only successful requests count. A hedge attempt
+        // reserves its own project slot and never aborts the primary.
+        let projectReserved = false;
+        const releaseProject = async () => {
+          if (!providerProjectId || !projectReserved) return;
+          projectReserved = false;
+          await reconcileProjectQuota(env, providerProjectId, model.id, estTokens, null, false, false);
+        };
+        if (providerProjectId) {
+          const proj = await reserveProjectQuota(env, providerProjectId, model.id, estTokens);
+          if (!proj.ok) {
+            quotaBlocked = true;
+            if (proj.retryAtMs != null && (earliestQuotaRecoveryMs === null || proj.retryAtMs < earliestQuotaRecoveryMs)) {
+              earliestQuotaRecoveryMs = proj.retryAtMs;
+            }
+            logEvent("gateway_project_quota_exhausted", {
+              model: model.provider_model_id, provider: model.provider_key,
+              provider_project_id: providerProjectId, estimated_tokens: estTokens,
+              reason: proj.reason || null, via,
+            });
+            // The per-credential reservation was taken by the caller before
+            // dispatching; release it (rolling back provisional RPM/RPD) since
+            // the attempt never reached the provider.
+            settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+            return { value: null, nextModel: via !== "hedge" };
+          }
+          projectReserved = true;
+        }
         for (let attempt = 0; attempt < attemptsHere; attempt += 1) {
           if (overSubrequestBudget(36)) break;
           const attemptStartedAt = Date.now();
@@ -4505,14 +4752,15 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               actual_tokens: mapped?.total_tokens ?? null,
               tokens_source: mapped ? "provider" : "estimate",
             });
-            const actual = mapped ? mapped.prompt_tokens : estTokens;
+            const actual = mapped ? mapped.total_tokens : estTokens;
             const respHeaders = value?.resp?.headers
               ? pickRateLimitHeaders(value.resp.headers)
               : (value?.response_headers || null);
-            settleReservation(env, cred, model, quotaMap, estTokens, actual, respHeaders);
+            settleReservation(env, cred, model, quotaMap, estTokens, actual, respHeaders, true);
             // ── Project-level quota reconciliation (success) ─────────────
-            if (providerProjectId) {
-              await reconcileProjectQuota(env, providerProjectId, model.id, estTokens, actual, false);
+            if (projectReserved) {
+              projectReserved = false;
+              await reconcileProjectQuota(env, providerProjectId, model.id, estTokens, actual, true, false);
             }
             return { value };
           } catch (err) {
@@ -4522,71 +4770,69 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
                 credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
                 outcome: "error", duration_ms: Date.now() - attemptStartedAt,
               });
-              settleReservation(env, cred, model, quotaMap, estTokens, null);
-              if (providerProjectId) {
-                await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
-              }
+              settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+              await releaseProject();
               throw err;
             }
             const decision = classifyError(err);
             lastCategory = decision.category;
-            await applyFailure(env, cred, decision, err, model, verified);
+            await applyFailure(env, cred, decision, err, model);
             const status = preserveUpstreamStatus && err.statusCode ? err.statusCode : 502;
             lastError = new HttpError(status, err.message, "upstream_error", err.code);
-            // For thinking models, retry on the same key more aggressively.
-            // Server errors (524/503) during thinking are transient and
-            // resolve when the model finishes thinking.
-            const thinkingRetry = thinkingModel &&
-              (decision.category === "overload" || decision.category === "server") &&
-              attempt + 1 < attemptsHere;
-            const retrySameKey = (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category))
-              || thinkingRetry;
+            const retrySameKey = decision.retryable && !decision.rotate && decision.scope !== "account";
+            const outcome = decision.category === "account"
+              ? "next_model"
+              : decision.rotate
+                ? "rotate"
+                : retrySameKey ? "retry_same_key" : "permanent";
             logEvent("gateway_attempt", {
               model: model.provider_model_id, provider: model.provider_key,
               credential_ref: credentialRef(cred.id), via, attempt: attempt + 1,
-              outcome: decision.category === "account" ? "next_model" : retrySameKey ? "retry_same_key" : (decision.rotate || decision.retryable || decision.category === "overload" || decision.category === "server") ? "rotate" : "permanent",
+              outcome,
               category: decision.category, code: err.code || null,
               status: err.statusCode || null, rotate: !!decision.rotate,
               retryable: !!decision.retryable, duration_ms: Date.now() - attemptStartedAt,
             });
+            if (decision.category === "permanent") {
+              settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+              await releaseProject();
+              failEvent("upstream_error", err.code);
+              throw lastError;
+            }
             if (decision.category === "account") {
-              if (providerProjectId) {
-                await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
-              }
-              settleReservation(env, cred, model, quotaMap, estTokens, null);
+              // Account/org-wide limits cannot be cleared by rotating keys.
+              await releaseProject();
+              settleReservation(env, cred, model, quotaMap, estTokens, null, false);
               return { value: null, nextModel: true };
             }
-            if (!verified && modelHasHints && decision.rotate && !err.retryAfter && ["rpm", "tpm", "daily", "monthly"].includes(decision.category)) {
-              verified = true;
-              continue;
+            if (decision.rotate) {
+              // Explicit rotation trigger (daily/RPD exhaustion or invalid key).
+              await releaseProject();
+              settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+              return { value: null, rotateKey: true };
             }
-            if (decision.category === "overload" || decision.category === "server") {
-              if (thinkingRetry) { await sleep(500 * (attempt + 1)); continue; }
-              if (attempt + 1 < 2) { await sleep(200 * (attempt + 1)); continue; }
-              break; // try the next key in the pool
+            if (!decision.retryable) {
+              // Billing/spend blocks and other non-retryable failures surface
+              // the provider response instead of burning retries.
+              settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+              await releaseProject();
+              failEvent("upstream_error", err.code);
+              throw lastError;
             }
-            // When a profile has an active provider project set:
-            // - RPD (daily) exhaustion: rotate to another project's key
-            // - TPM/RPM exhaustion: stay within same project
-            // - Credential-specific failures: rotate within same project
-            const shouldRotate =
-              providerProjectId === null ||
-              decision.category === "invalid" ||
-              decision.category === "credits" ||
-              (decision.category === "daily" && decision.rotate);
-            if (shouldRotate && (decision.rotate || decision.retryable)) break; // next key / candidate
-            settleReservation(env, cred, model, quotaMap, estTokens, null);
-            if (providerProjectId) {
-              await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
+            if (attempt + 1 >= attemptsHere) break;
+            // RPM/TPM throttles and temporary traffic/overload/server/
+            // timeout/network errors wait on the same key, never rotate.
+            let delayMs = Math.min(200 * (attempt + 1), 5000);
+            if (["rpm", "tpm"].includes(decision.category) && err.retryAfter != null) {
+              delayMs = Math.min(Math.max(Number(err.retryAfter), 0.05), 60) * 1000;
+            } else if (thinkingModel && ["overload", "server"].includes(decision.category)) {
+              delayMs = Math.min(500 * (attempt + 1), 5000);
             }
-            failEvent("upstream_error", err.code);
-            throw lastError; // permanent: surface immediately
+            await sleep(delayMs);
           }
         }
-        settleReservation(env, cred, model, quotaMap, estTokens, null);
-        if (providerProjectId) {
-          await releaseProjectQuota(env, providerProjectId, model.id, estTokens);
-        }
+        settleReservation(env, cred, model, quotaMap, estTokens, null, false);
+        await releaseProject();
         return { value: null };
       };
 
@@ -4626,7 +4872,7 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           const quotaStartedAt2 = Date.now();
           const reserved2 = await reserveQuota(env, cred2, model, quotaMap, estTokens);
           quotaWaitMs += Date.now() - quotaStartedAt2;
-          if (!reserved2) {
+          if (!reserved2.ok) {
             quotaBlocked = true; quotaRejections += 1; hedgeLog("suppressed", "quota_rejected");
             const rec = computeEarliestQuotaRecoveryMs(quotaMap, model, estTokens);
             if (rec != null && (earliestQuotaRecoveryMs === null || rec < earliestQuotaRecoveryMs)) earliestQuotaRecoveryMs = rec;
@@ -4642,8 +4888,8 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
               model: model.provider_model_id, provider: model.provider_key,
               credential_ref: credentialRef(cred2.id), via: "hedge", outcome: "decrypt_failed", code: "invalid_credential",
             });
-            await applyFailure(env, cred2, classifyError(decErr), decErr, model, false);
-            settleReservation(env, cred2, model, quotaMap, estTokens, null);
+            await applyFailure(env, cred2, classifyError(decErr), decErr, model);
+            settleReservation(env, cred2, model, quotaMap, estTokens, null, false);
             return { which: 2, skipped: true };
           }
           return wrap(runAttempts(cred2, key2, "hedge"), 2);
@@ -4662,13 +4908,19 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
           if (!first.ok) throw first.error;
           if (first.nextModel) return { value: null, credential, nextModel: true, hedged: hedgeState.launched };
           if (first.value) return { value: first.value, credential, nextModel: false, hedged: hedgeState.launched };
-          return { value: null, credential, nextModel: false, hedged: hedgeState.launched };
+          return {
+            value: null, credential, nextModel: false,
+            rotateKey: !!first.rotateKey, hedged: hedgeState.launched,
+          };
         }
         if (first.skipped) {
           const p = await primaryWrapped;
           if (!p.ok) throw p.error;
           if (p.nextModel) return { value: null, credential, nextModel: true, hedged: false };
-          return { value: p.value || null, credential, nextModel: false, hedged: false };
+          return {
+            value: p.value || null, credential, nextModel: false,
+            rotateKey: !p.value && !!p.rotateKey, hedged: false,
+          };
         }
         // Hedge finished first.
         if (first.ok && first.value) {
@@ -4682,12 +4934,20 @@ async function executeWithRotation(env, { candidates, profile, invoke, preserveU
         const p = await primaryWrapped;
         if (!p.ok) throw p.error;
         if (p.nextModel) return { value: null, credential, nextModel: true, hedged: true };
-        return { value: p.value || null, credential, nextModel: false, hedged: true };
+        return {
+          value: p.value || null, credential, nextModel: false,
+          rotateKey: !p.value && (!!first.rotateKey || !!p.rotateKey), hedged: true,
+        };
       };
 
       const hedged = await runHedged();
       if (hedged.nextModel) break;
-      if (hedged.value == null) continue;
+      if (hedged.value == null) {
+        // Explicit RPD/daily exhaustion rotates to the next key. Same-key
+        // retry exhaustion never rotates: stop trying keys for this model.
+        if (hedged.rotateKey) continue;
+        break;
+      }
       markSuccess(env, hedged.credential);
       if (affinity?.sessionKey && hedged.credential?.id) {
         const servedId = hedged.credential.id;
@@ -4915,11 +5175,11 @@ async function handleDiagnostics(request, env, principal, profileRoute) {
       checks.push({ name: "provider_adapter", status: spec ? "pass" : "fail", detail: spec ? `${spec.key} (${spec.adapter})` : "provider not configured" });
       const baseUrl = spec ? await effectiveBaseUrl(env, spec, ctx.profile) : "";
       checks.push({ name: "provider_base_url", status: baseUrl ? "pass" : "fail", detail: baseUrl ? "configured" : "missing" });
-      const creds = await listCredentials(env, model.provider_key).catch(() => []);
+      const creds = await listCredentialsCached(env, model.provider_key, ctx.providerProjectId).catch(() => []);
       const available = creds.filter((c) => credentialAvailable(c)).length;
       checks.push({ name: "credentials_available", status: available ? "pass" : "warn", detail: `${available}/${creds.length} available` });
       try {
-        const qmap = await quotaRowsForModel(env, model.id);
+        const qmap = await quotaRowsForModelCached(env, model.id);
         const tpmModelHint = modelTpmHint(model);
         let minRemaining = null;
         let effLimit = tpmModelHint;
@@ -5828,13 +6088,26 @@ async function handleBridge(request, env, principal, pathname, search) {
   }
 
   const tried = new Set();
-  const verified = new Set();
   let lastProviderResponse = null;
   let quotaBlocked = false;
   let lastTransportError = false;
-  const maxAttempts = pinnedId ? 1 : 4;
+  const maxKeys = pinnedId ? 1 : 4;
+  const sameKeyAttempts = 4;
 
-  for (let i = 0; i < maxAttempts; i += 1) {
+  const successBridgeResponse = (resp) => {
+    const headers = new Headers();
+    for (const [k, v] of resp.headers.entries()) {
+      const low = k.toLowerCase();
+      if (["connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization"].includes(low)) continue;
+      if (low === "content-length" && method === "HEAD") continue;
+      headers.set(k, v);
+    }
+    headers.set("access-control-allow-origin", "*");
+    const body = method === "HEAD" || [204, 304].includes(resp.status) ? null : resp.body;
+    return new Response(body, { status: resp.status, statusText: resp.statusText, headers });
+  };
+
+  for (let i = 0; i < maxKeys; i += 1) {
     let credential = pinned;
     if (!pinnedId) {
       credential = await selectCredential(env, spec.key, rotation, tried, null);
@@ -5845,67 +6118,78 @@ async function handleBridge(request, env, principal, pathname, search) {
     try { apiKey = await decryptCredential(env, credential); }
     catch {
       const decErr = new ProviderError("Stored credential could not be decrypted.", { code: "invalid_credential", statusCode: 401 });
-      await applyFailure(env, credential, classifyError(decErr), decErr, null, false);
+      await applyFailure(env, credential, classifyError(decErr), decErr, null);
       continue;
     }
 
-    let resp;
-    try {
-      resp = await attempt(credential, apiKey);
-    } catch (err) {
-      const decision = classifyError(err);
-      await applyFailure(env, credential, decision, err, null, false);
-      lastTransportError = true;
-      if (BRIDGE_IDEMPOTENT.has(method) && !isSinglePass) continue;
+    let rotateKey = false;
+    let stopKeys = false;
+    for (let attempt = 0; attempt < sameKeyAttempts; attempt += 1) {
+      let resp;
+      try {
+        resp = await attempt(credential, apiKey);
+      } catch (err) {
+        const decision = classifyError(err);
+        await applyFailure(env, credential, decision, err, null);
+        lastTransportError = true;
+        // Temporary transport failures retry the SAME key; non-idempotent
+        // requests and exhausted attempts surface the failure immediately.
+        if (!BRIDGE_IDEMPOTENT.has(method) || isSinglePass) break;
+        if (attempt + 1 >= sameKeyAttempts || !decision.retryable) break;
+        await sleep(Math.min(50 * (attempt + 1), 500));
+        continue;
+      }
+
+      if (resp.status < 400) {
+        await markSuccess(env, credential);
+        return successBridgeResponse(resp);
+      }
+
+      // Upstream rejection: only explicit RPD/daily exhaustion (or an
+      // invalid key) rotates to another key. RPM/TPM throttles and temporary
+      // traffic errors wait on the same key; everything else is returned
+      // verbatim upstream.
+      lastProviderResponse = resp.clone();
+      const providerErr = await responseError(resp);
+      const decision = classifyError(providerErr);
+      const category = decision.category;
+      await applyFailure(env, credential, decision, providerErr, null);
+      if (resp.status === 429) quotaBlocked = true;
+
+      if (category === "permanent") break;
+      if (category === "account") {
+        // Account-wide limit: rotating keys cannot clear it.
+        stopKeys = true;
+        break;
+      }
+      if (decision.rotate) {
+        // Explicit rotation trigger (RPD daily exhaustion or invalid key).
+        tried.add(credential.id);
+        rotateKey = true;
+        break;
+      }
+      if (["rpm", "tpm"].includes(category)) {
+        // Provider RPM/TPM throttle: wait on the SAME key only.
+        if (attempt + 1 >= sameKeyAttempts) break;
+        const retryAfter = retryAfterSeconds(resp.headers.get("retry-after"));
+        const delayMs = Math.min(Math.max(Number(retryAfter ?? 1), 0.05), 60) * 1000;
+        await sleep(delayMs);
+        continue;
+      }
+      if (decision.retryable) {
+        // Temporary traffic/overload/server/timeout: retry the same key only
+        // for requests that are safe to repeat.
+        if (!BRIDGE_IDEMPOTENT.has(method) || isSinglePass) break;
+        if (attempt + 1 >= sameKeyAttempts) break;
+        await sleep(Math.min(50 * (attempt + 1), 500));
+        continue;
+      }
+      // Billing/credits and other non-rotating failures: return verbatim.
       break;
     }
-
-    if (resp.status < 400) {
-      await markSuccess(env, credential);
-      const headers = new Headers();
-      for (const [k, v] of resp.headers.entries()) {
-        const low = k.toLowerCase();
-        if (["connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization"].includes(low)) continue;
-        if (low === "content-length" && method === "HEAD") continue;
-        headers.set(k, v);
-      }
-      headers.set("access-control-allow-origin", "*");
-      const body = method === "HEAD" || [204, 304].includes(resp.status) ? null : resp.body;
-      return new Response(body, { status: resp.status, statusText: resp.statusText, headers });
-    }
-
-    // Upstream rejection: rotate only on auth/quota (401/403/429) or
-    // idempotent transient failures; otherwise surface verbatim upstream.
-    lastProviderResponse = resp.clone();
-    const providerErr = await responseError(resp);
-    const decision = classifyError(providerErr);
-    const category = decision.category;
-    const isAuthOrQuota = [401, 403, 429].includes(resp.status);
-    const shouldRotate = isAuthOrQuota || (BRIDGE_IDEMPOTENT.has(method) && decision.retryable);
-    await applyFailure(env, credential, decision, providerErr, null, false);
-
-    if (resp.status === 429 && ["rpm", "tpm", "daily", "monthly"].includes(category) && !pinnedId && !verified.has(credential.id)) {
-      // Same-key verification call before parking (bridge has no model hint
-      // rows here, so park on the confirmed second refusal via parkHinted).
-      verified.add(credential.id);
-      let retryResp;
-      try { retryResp = await attempt(credential, apiKey); } catch { continue; }
-      if (retryResp.status < 400) {
-        await markSuccess(env, credential);
-        const headers = new Headers(retryResp.headers);
-        headers.set("access-control-allow-origin", "*");
-        return new Response(retryResp.body, { status: retryResp.status, statusText: retryResp.statusText, headers });
-      }
-      lastProviderResponse = retryResp.clone();
-      const retryErr = await responseError(retryResp);
-      await applyFailure(env, credential, classifyError(retryErr), retryErr, null, true);
-      quotaBlocked = true;
-      continue;
-    }
-
-    if (resp.status === 429) quotaBlocked = true;
-    if (category === "account") break;
-    if (!shouldRotate) break;
+    if (stopKeys) break;
+    if (pinnedId) break; // a pinned key never silently rotates to siblings
+    if (!rotateKey) break; // same-key retry exhaustion does not rotate keys
   }
 
   if (lastProviderResponse) {

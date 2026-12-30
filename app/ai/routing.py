@@ -139,19 +139,23 @@ def _provider_allowed(instance: MCPInstance, provider_key: str) -> bool:
 
 
 async def _latency_by_model(db: AsyncSession) -> dict[str, float]:
+    from sqlalchemy import func
+
     from app.ai.models import AIUsageRecord
 
     rows = (
-        await db.scalars(
-            select(AIUsageRecord).where(AIUsageRecord.project_id == catalog.get_project_id(db))
+        await db.execute(
+            select(
+                AIUsageRecord.model_id,
+                func.avg(AIUsageRecord.latency_ms).label("avg_latency"),
+            )
+            .where(AIUsageRecord.project_id == catalog.get_project_id(db))
+            .where(AIUsageRecord.latency_ms.is_not(None))
+            .where(AIUsageRecord.model_id.is_not(None))
+            .group_by(AIUsageRecord.model_id)
         )
     ).all()
-    totals: dict[str, list[int]] = {}
-    for row in rows:
-        if row.latency_ms is None or not row.model_id:
-            continue
-        totals.setdefault(row.model_id, []).append(row.latency_ms)
-    return {key: sum(values) / len(values) for key, values in totals.items()}
+    return {str(model_id): float(avg_latency) for model_id, avg_latency in rows}
 
 
 async def resolve_candidates(
@@ -467,39 +471,31 @@ async def select_credential(
             f"No available API key for provider '{provider_key}'.",
             "credential_unavailable",
         )
-    never_used = datetime.min.replace(tzinfo=timezone.utc)
-
-    def _time(value: Any) -> Any:
-        # A key that has never been used is the least-recently-used, so it must
-        # sort before keys that were used moments ago.
-        return as_utc(value) if value is not None else never_used
+    def _time(value: Any) -> float:
+        # Keys stay selected until their RPD successful budget is exhausted.
+        # Most-recently-used therefore sorts first (sticky current key), with
+        # created_at preserving insertion order for a fresh pool.
+        return as_utc(value).timestamp() if value is not None else 0.0
 
     def order_key(row: AIProviderCredential) -> tuple[Any, ...]:
         if rotation == "health_based":
             rank = {"healthy": 0, "degraded": 1, "rate_limited": 1, "quota_exhausted": 1}
-            return (rank.get(row.status, 2), _time(row.last_used_at))
-        # Round-robin approximated by least-recently-used, which spreads load
-        # evenly and naturally rotates through the pool. Legacy "priority"
-        # configurations fall through to this same simple rotation: keys have
-        # no priority list, only usage order. created_at is the stable
-        # tie-breaker so a fresh pool starts with the first-added account.
-        return (_time(row.last_used_at), row.request_count, _time(row.created_at))
+            return (rank.get(row.status, 2), -_time(row.last_used_at), _time(row.created_at))
+        # Sticky selection: keep using the same key; only an exhausted RPD
+        # budget (selection preference below / reservation refusal) moves on.
+        return (-_time(row.last_used_at), _time(row.created_at))
 
     if model_id:
-        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
-        if rpm_hint is not None or rpd_hint is not None:
+        _rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
+        if rpd_hint is not None:
             usage = await limits.usage_by_credential(db, provider_key, model_id)
 
             def _has_budget(row: AIProviderCredential) -> bool:
                 entry = usage.get(row.id)
                 configured = entry is not None and not entry["advisory"]
-                rpm_limit = entry["rpm_limit"] if configured else rpm_hint
                 rpd_limit = entry["rpd_limit"] if configured else rpd_hint
-                rpm_usage = entry["rpm_usage"] if entry else 0
                 rpd_usage = entry["rpd_usage"] if entry else 0
-                return (rpm_limit is None or rpm_usage < rpm_limit) and (
-                    rpd_limit is None or rpd_usage < rpd_limit
-                )
+                return rpd_limit is None or rpd_usage < rpd_limit
 
             available.sort(key=lambda row: (0 if _has_budget(row) else 1, order_key(row)))
         else:
@@ -561,40 +557,18 @@ async def apply_quota_state(
         # administrator re-validates them.
         credential.status = "invalid"
         credential.cooldown_until = None
-    elif decision.pause is not None:
+    elif decision.rotate and decision.pause is not None:
+        # Only an explicit rotation trigger (daily/RPD exhaustion) parks the
+        # key. RPM/TPM throttles and traffic/overload errors keep the key
+        # healthy and are waited out instead of rotating.
         credential.status = decision.status
         credential.cooldown_until = utcnow() + decision.pause
-    elif credential.consecutive_failures >= _CIRCUIT_BREAKER_THRESHOLD:
-        # Repeated transient failures trip the circuit breaker even though the
-        # individual errors carried no cooldown.
-        credential.status = "degraded"
-        seconds = min(60.0 * credential.consecutive_failures, 600.0)
-        credential.cooldown_until = utcnow() + timedelta(seconds=seconds)
     else:
-        # A single transient blip must not retire a healthy key.
         credential.status = "healthy"
         credential.cooldown_until = None
 
-    # RPD rotation limit: once the same-key verification call confirms a model
-    # with provider-advertised RPM/RPD hints is really exhausted for this key,
-    # park it until the next UTC daily reset (~24 hours) instead of a short
-    # per-minute pause. The key returns to rotation automatically after the
-    # daily window rolls over. Billing, account-wide and invalid-key outcomes
-    # keep their own handling.
-    if park_hinted and model_id and decision.rotate and decision.category in (
-        quota.RPM,
-        quota.TPM,
-        quota.DAILY,
-        quota.MONTHLY,
-    ):
-        rpm_hint, rpd_hint = await limits.model_rate_hint(db, model_id)
-        if rpm_hint is not None or rpd_hint is not None:
-            reset = quota.next_utc_midnight()
-            credential.status = "quota_exhausted"
-            credential.cooldown_until = reset
-            credential.quota_reset_at = reset
-            credential.unavailable_reason = "rpd_rotation"
-
+    # `park_hinted` is retained for call-site compatibility; normal RPD
+    # rotation is driven solely by the daily classification above.
     await db.commit()
     await catalog.record_error(
         db,
@@ -683,11 +657,12 @@ async def execute(
 
     Resilience happens behind the scenes so callers usually just get a result:
 
-    * transient, non-key failures (provider overload, 5xx, timeout, network) are
-      retried on the same key with exponential backoff and jitter inside a total
-      deadline;
-    * key-scoped limits (RPM/TPM/daily/monthly/credits) pause that key and rotate
-      to another eligible key of the same provider;
+    * temporary traffic errors (provider overload, 5xx, timeout, network) and
+      RPM/TPM throttles are waited out on the same key with backoff/jitter;
+      they never rotate keys;
+    * RPM/TPM budget windows are waited for rather than rotated;
+    * only successful RPD (daily) exhaustion rotates to another eligible key of
+      the same provider;
     * account/org-wide limits stop rotation because another key would hit the
       same wall;
     * invalid keys are flagged for an administrator and never auto-healed;
@@ -723,7 +698,8 @@ async def execute(
     retry_policy = RetryPolicy.from_settings(settings)
     max_keys = max(1, min(int(settings.get("max_keys_per_model") or 8), 12))
     timeout = float(settings.get("timeout_seconds") or 45)
-    deadline = time.monotonic() + retry_policy.deadline
+    quota_wait_seconds = max(1.0, min(float(settings.get("quota_wait_seconds") or 65.0), 120.0))
+    deadline = time.monotonic() + max(retry_policy.deadline, quota_wait_seconds)
     affinity_mode = str(settings.get("affinity_mode") or "sticky")
     if affinity_mode not in {"sticky", "floating", "manual"}:
         affinity_mode = "sticky"
@@ -783,6 +759,20 @@ async def execute(
             status=status,
             latency_ms=latency,
             error_code=error_code,
+        )
+
+    async def _release_project_reservation(candidate: Any, est_tokens: int) -> None:
+        """Roll back a provisional project-level reservation when no provider
+        attempt was made (quota rotation, no eligible key, etc.)."""
+        if candidate.provider_project_id is None:
+            return
+        await limits.reconcile_project_quota(
+            db,
+            candidate.provider_project_id,
+            candidate.model_id,
+            reserved_tokens=est_tokens,
+            actual_tokens=None,
+            succeeded=False,
         )
 
     overload_seen = False
@@ -845,6 +835,7 @@ async def execute(
             # quota. All credentials from the same provider project share one
             # budget; if the project is exhausted, no credential from it may
             # be used. Never switch to another project's key.
+            project_reserved = False
             if candidate.provider_project_id is not None:
                 proj_ok, proj_reason = await limits.reserve_project_quota(
                     db,
@@ -873,8 +864,7 @@ async def execute(
                     # Mark all other candidates with the same project as blocked.
                     account_wide = True
                     break
-                    account_wide = True
-                    break
+                project_reserved = True
 
             credential = None
             # A profile may pin one specific credential. Honour it while it is
@@ -923,6 +913,11 @@ async def execute(
                         provider_project_id=candidate.provider_project_id,
                     )
                     credential = selection.credential
+                    if credential is not None:
+                        # select_affinity_credential reserves quota atomically
+                        # before returning the credential, so record the pair
+                        # as already reserved to avoid a double increment.
+                        reserved_pairs.add((credential.id, candidate.model_id))
                     if credential is None:
                         quota_blocked = True
                         await _conv.record_routing_event(
@@ -937,6 +932,9 @@ async def execute(
                             category=selection.reason,
                             detail=f"No eligible credential for {candidate.provider_key}/{candidate.model_id} ({selection.reason}).",
                         )
+                        if project_reserved:
+                            project_reserved = False
+                            await _release_project_reservation(candidate, est_tokens)
                         continue  # try the next candidate/model
                     if selection.failover:
                         await _conv.increment_failover(
@@ -974,9 +972,10 @@ async def execute(
                         credential_unavailable_reason = (
                             f"No eligible API key for provider '{candidate.provider_key}'"
                         )
+                        if project_reserved:
+                            project_reserved = False
+                            await _release_project_reservation(candidate, est_tokens)
                         break
-            tried_keys.add(credential.id)
-
             # (credential, model) quota gate: reserve RPM/RPD/TPM/concurrency
             # before dispatching so concurrent requests cannot oversubscribe.
             pair_key = (credential.id, candidate.model_id)
@@ -987,17 +986,57 @@ async def execute(
                 # select_affinity_credential; skip double-reservation.
                 already_reserved = turn_row is not None and pair_key in reserved_pairs
                 if not already_reserved:
-                    reserved, _reason = await limits.reserve_quota(
-                        db,
-                        credential.id,
-                        candidate.model_id,
-                        estimated_tokens=est_tokens,
-                        track_concurrency=True,
-                    )
-                    if not reserved:
+                    reserved = False
+                    reason = ""
+                    wait_rounds = 0
+                    while True:
+                        reserved, reason = await limits.reserve_quota(
+                            db,
+                            credential.id,
+                            candidate.model_id,
+                            estimated_tokens=est_tokens,
+                            track_concurrency=True,
+                        )
+                        if reserved:
+                            break
                         quota_blocked = True
-                        continue
+                        if reason in ("rpm", "tpm", "concurrency") and wait_rounds < 4:
+                            wait_rounds += 1
+                            now_mono = time.monotonic()
+                            remaining = deadline - now_mono
+                            wait_for = await limits.quota_retry_after_seconds(
+                                db, credential.id, candidate.model_id, reason
+                            )
+                            if remaining <= 0 or wait_for > remaining:
+                                break
+                            before_wait = time.monotonic()
+                            await asyncio.sleep(wait_for)
+                            if (
+                                time.monotonic() - before_wait < min(wait_for, 0.05)
+                                and wait_for > 0.05
+                            ):
+                                # Tests may stub sleep to a no-op; avoid a spin.
+                                break
+                            continue
+                        break
+                    if not reserved:
+                        tried_keys.add(credential.id)
+                        if project_reserved:
+                            project_reserved = False
+                            await _release_project_reservation(candidate, est_tokens)
+                        if reason in ("rpd", "disabled"):
+                            # Explicit RPD exhaustion rotates to the next key.
+                            continue
+                        # RPM/TPM/concurrency waited as long as possible: do not
+                        # rotate to another key; surface a retryable quota error.
+                        raise RoutingError(
+                            f"API key reached its {reason.upper()} limit for this model; retry after the window resets.",
+                            "quota_exhausted",
+                        )
+                    tried_keys.add(credential.id)
                     reserved_pairs.add(pair_key)
+            else:
+                tried_keys.add(credential.id)
 
             # Stateful conversation: create one generation row per selected
             # credential so quota, continuity and interruption are durably
@@ -1025,15 +1064,10 @@ async def execute(
             response: ProviderResponse | None = None
             started = time.monotonic()
             rotate = False
-            verified = False
-            # For a model with provider-advertised RPM/RPD hints, a key-scoped
-            # quota refusal gets exactly one more call on the same key to
-            # confirm it really cannot serve before rotation parks it until the
-            # next UTC daily reset. That confirmation is separate from transient
-            # retry budget; the overall request deadline still bounds it.
-            _rpm_hint, _rpd_hint = await limits.model_rate_hint(db, candidate.model_id)
-            model_has_hints = _rpm_hint is not None or _rpd_hint is not None
-            attempt_limit = max(retry_policy.max_attempts, 2) + int(model_has_hints)
+            permanent_error: RoutingError | None = None
+            # Transient traffic/RPM/TPM conditions get bounded same-key retries.
+            # Only RPD/daily exhaustion sets rotate=True (and parks the key).
+            attempt_limit = max(retry_policy.max_attempts, 5)
             for retry in range(attempt_limit):
                 if time.monotonic() > deadline:
                     break
@@ -1067,7 +1101,6 @@ async def execute(
                         exc,
                         instance_id=instance.id,
                         model_id=candidate.model_id,
-                        park_hinted=verified,
                     )
                     await _record(candidate, credential.id, latency, "error", exc.code)
 
@@ -1076,83 +1109,47 @@ async def execute(
 
                     if decision.category == quota.PERMANENT:
                         # A malformed request will fail identically everywhere.
-                        raise RoutingError(exc.message, exc.code)
+                        # Reconcile reservations through the common failure path
+                        # before returning the provider error.
+                        permanent_error = RoutingError(exc.message, exc.code)
+                        break
                     if decision.scope == "account":
                         account_wide = True
                         break
                     if decision.rotate:
-                        # When a profile has an active provider project set:
-                        # - RPD (daily) exhaustion: rotate to another project's key
-                        # - TPM/RPM exhaustion: stay within same project
-                        # - Credential-specific failures: rotate within same project
-                        if candidate.provider_project_id is not None:
-                            if decision.category == quota.DAILY:
-                                # RPD exhausted: rotate to another project's key
-                                rotate = True
-                                break
-                            if decision.category in (
-                                quota.RPM, quota.TPM, quota.MONTHLY,
-                                quota.CREDITS,
-                            ):
-                                # Other quota exhaustion: park this key and
-                                # surface the error. Stay within same project.
-                                break
-                            # Credential-specific failure (e.g. invalid key):
-                            # rotation to another credential is allowed.
-                        if (
-                            not verified
-                            and model_has_hints
-                            and decision.category
-                            in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
-                        ):
-                            # One more call on this same key to check it is
-                            # really at its limit. If the provider accepts it,
-                            # the key keeps working and nothing is parked.
-                            verified = True
-                            continue
-                        # Quota errors are key-scoped: park this key and try
-                        # another available key in the pool.
+                        # Only explicit RPD/daily exhaustion (or an invalid key)
+                        # is allowed to rotate to another credential. When a
+                        # profile has an active provider project, stay inside
+                        # that project's key pool.
                         rotate = True
-                        break  # pause this key, try another one
-                    if decision.category in (
-                        quota.TIMEOUT,
-                        quota.NETWORK,
-                        quota.OVERLOAD,
-                        quota.SERVER,
-                    ) and not quota.is_safe_to_repeat(operation):
-                        # The first attempt may already have been processed and
-                        # billed. Repeating a generation-style operation (image /
-                        # video / speech) could double-charge, so fail over to
-                        # another implementation instead of retrying in place.
                         break
-                    # Transient, not key-specific: back off and retry this key.
-                    retry_limit = (
-                        max(retry_policy.max_attempts, 2)
-                        if decision.category in (quota.OVERLOAD, quota.SERVER)
-                        else retry_policy.max_attempts
-                    )
-                    if retry >= retry_limit - 1:
-                        if (
-                            quota.is_safe_to_repeat(operation)
-                            and decision.category
-                            in (quota.OVERLOAD, quota.SERVER, quota.TIMEOUT, quota.NETWORK)
-                            and len(tried_keys) < max_keys
-                        ):
-                            # A persistent node or transport failure on one key
-                            # does not prove the provider is down for every
-                            # account: try another key before leaving the model.
-                            rotate = True
+                    if not quota.is_safe_to_repeat(operation):
+                        # Generation operations may already have been processed
+                        # and billed; never repeat them automatically.
                         break
-                    delay = backoff_delay(retry, exc, retry_policy)
+                    # RPM/TPM throttles and temporary traffic failures wait on
+                    # the same key. Back off and retry this key; never rotate.
+                    if retry >= attempt_limit - 1:
+                        break
+                    if decision.category in (quota.RPM, quota.TPM):
+                        retry_after = exc.retry_after
+                        if retry_after is not None and retry_after > 0:
+                            delay = min(float(retry_after), 60.0)
+                        else:
+                            delay = backoff_delay(retry, exc, retry_policy)
+                    else:
+                        delay = backoff_delay(retry, exc, retry_policy)
                     if time.monotonic() + delay > deadline:
                         break
                     await asyncio.sleep(delay)
                     continue
                 except Exception as exc:  # pragma: no cover - defensive boundary
                     logger.exception("Unexpected AI provider error")
-                    raise RoutingError(
+                    permanent_error = RoutingError(
                         f"Unexpected provider error: {exc}", "provider_error"
-                    ) from exc
+                    )
+                    permanent_error.__cause__ = exc
+                    break
                 break  # success
 
             if response is not None:
@@ -1300,18 +1297,22 @@ async def execute(
             # ── Project-level quota release on failure ──────────────────
             # Release the project-level reservation when leaving this key
             # without success, so it doesn't count against the project budget.
-            if candidate.provider_project_id is not None:
+            if project_reserved and candidate.provider_project_id is not None:
+                project_reserved = False
                 await limits.reconcile_project_quota(
                     db,
                     candidate.provider_project_id,
                     candidate.model_id,
                     reserved_tokens=est_tokens,
                     actual_tokens=None,
+                    succeeded=False,
                     rate_limited=any(
                         a.get("category") in (quota.RPM, quota.TPM, quota.DAILY, quota.MONTHLY)
                         for a in attempts
                     ),
                 )
+            if permanent_error is not None:
+                raise permanent_error
             if account_wide or not rotate:
                 # Account-wide, or a transient failure that is not key-specific:
                 # more keys of this provider will not help, so try the next model.
