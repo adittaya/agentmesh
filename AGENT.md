@@ -23,27 +23,25 @@ consolidated here.
 
 | Item | Value |
 | --- | --- |
-| Web UI / OAuth host | `https://agentmesh-aoq.pages.dev` (Cloudflare Pages + Worker, `cloudflare/pages/_worker.js`) |
-| Client AI API origin | `https://agentmesh-y4mf.onrender.com` (Render FastAPI, BIC-free) |
-| Backend fallback | Render FastAPI (`BACKEND_ORIGIN` is a Worker secret; empty by default) |
-| Metadata DB | Cloudflare D1 `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`), bound as `DB` |
-| Legacy DB | Supabase Postgres (`DATABASE_URL`) for the legacy dashboard/API |
+| Web UI / OAuth host | `https://agentmesh-aoq.pages.dev` (Cloudflare Pages + Workers) |
+| Client AI API origin | `https://agentmesh-aoq.pages.dev` (Cloudflare Gateway Worker) |
+| Backend fallback | None — live website/API is Cloudflare-native; unmatched routes return a Cloudflare 404 |
+| Metadata DB | Supabase Postgres for dashboard/auth/AI; Cloudflare D1 `agentmesh-db` (`156e2193-0e09-4144-b9bc-663bd78426fc`) for edge console/artifact metadata |
 | Object storage | Tigris S3-compatible bucket; metadata mirrored to `__agentmesh_meta/` |
 | Execution | Google Colab via the connected Google account |
 | Edge console | `https://agentmesh-aoq.pages.dev/console` |
 
-The Worker handles artifact/presign routes and the edge console itself; every
-other path is proxied to the FastAPI backend. Public MCP and artifact endpoints
-are intentionally **unauthenticated** — access is controlled by each project's
-website toggles and by capability tokens, not by a bearer token.
+The Pages Worker routes dashboard HTML to the Dashboard Worker, AI/API traffic
+to the Gateway and feature Workers, and serves artifact/presign routes directly.
+Public MCP and artifact endpoints are intentionally **unauthenticated** — access
+is controlled by each project's website toggles and by capability tokens, not by
+a bearer token.
 
-Client-facing `/v1` and `/p/{project_id}/{profile_slug}/v1` URLs shown and copied
-in the website always use the direct Render origin
-(`https://agentmesh-y4mf.onrender.com`, from `API_PUBLIC_BASE_URL` with
-`RENDER_EXTERNAL_HOSTNAME` fallback). The Pages worker's `rewriteText()` keeps
-those URLs on the Render origin; do not point OpenAI/Anthropic clients at
-`*.pages.dev`, where Cloudflare's Browser Integrity Check can return
-`403 / error code: 1010` before the worker runs.
+Client-facing `/v1` and `/p/{project_id}/{profile_slug}/v1` URLs use
+`https://agentmesh-aoq.pages.dev` and are served by the Gateway Worker. The
+Gateway sends a descriptive `AGENTMESH_USER_AGENT` when clients omit a
+User-Agent so Cloudflare Browser Integrity Check does not return `403 / 1010`.
+There is no Render fallback in the live website or API path.
 
 ### What is retired
 
@@ -515,12 +513,12 @@ Live checks:
 
 | Variable | Purpose |
 | --- | --- |
-| `SECRET_KEY` | Fernet encryption of legacy provider secrets (≥32 chars in prod) |
+| `SECRET_KEY` | Shared Cloudflare Worker Fernet key for provider/connection secrets and dashboard sessions (≥32 chars) |
 | `CONTROL_API_TOKEN` | Cross-project break-glass token |
 | `PUBLIC_BASE_URL` | Canonical URL for generated links |
 | `COOKIE_SECURE` | Secure cookies in production |
-| `DATABASE_URL` | Supabase/Neon Postgres pooler (legacy app) |
-| `SUPABASE_*` | Legacy Supabase configuration |
+| `DATABASE_URL` | Legacy Python app only (not used by the live website) |
+| `SUPABASE_*` | Shared Supabase Postgres for Dashboard and Gateway Workers |
 | `MAX_UPLOAD_BYTES` | Single-put artifact limit (default 2147483648) |
 | `FILE_TTL_DAYS` | Default artifact TTL (default 7) |
 | `S3_ENDPOINT_URL` | Tigris S3-compatible endpoint |
@@ -529,13 +527,14 @@ Live checks:
 | `S3_REGION` | Usually `auto` |
 | `S3_FORCE_PATH_STYLE` | Usually `true` |
 | `S3_PUBLIC_URL` | Optional public object base |
-| `AUTH_SECRET` | Edge AES-256-GCM key for OAuth secrets |
-| `BACKEND_ORIGIN` | Private Render origin used by the Worker proxy |
+| `AUTH_SECRET` | Edge AES-256-GCM key for D1 edge-console OAuth secrets |
+| `BACKEND_ORIGIN` | Retired; no Render fallback exists |
 | `BRIDGE_*` | Retired; ignore |
 
-Secrets live in `.env.local.sh` (git-ignored) locally and in Wrangler Pages
+Secrets live in `.env.local.sh` (git-ignored) locally and in Cloudflare Worker
 secrets in production. **Never commit secret values.** Rotate `SECRET_KEY` only
-with the understanding that it invalidates legacy encrypted provider tokens.
+with the understanding that it invalidates Fernet-encrypted provider and
+connection credentials; re-encrypt `ai_provider_credentials` when rotating.
 
 ---
 
@@ -590,8 +589,8 @@ Fast rules:
 - `403 model_not_allowed` on plain `/v1` → the token is scoped to one profile
   model; use the profile-qualified URL or that model's exact ID.
 - `403` / Cloudflare error `1010` on `*.pages.dev` → Browser Integrity Check
-  blocks generic or absent User-Agents; switch to the Render origin
-  `https://agentmesh-y4mf.onrender.com` (or set a descriptive `User-Agent`).
+  blocks generic or absent User-Agents; set a descriptive `User-Agent` (the
+  Gateway Worker sends `AGENTMESH_USER_AGENT` by default).
 - `403 provider_not_allowed` on `/v1/bridge/{provider}` → the profile token is
   scoped to a different provider.
 
@@ -599,14 +598,14 @@ Fast rules:
 
 ## 12. Decisions and open items
 
-- Keep Cloudflare Pages `https://agentmesh-aoq.pages.dev` as the web UI and
-  OAuth callback host, but serve client-facing AI API URLs from the BIC-free
-  Render origin `https://agentmesh-y4mf.onrender.com`.
+- Keep Cloudflare Pages `https://agentmesh-aoq.pages.dev` as the web UI, OAuth
+  callback host, and client AI API origin. The live website and API are
+  Cloudflare-native with no Render runtime dependency.
 - Keep direct Colab ↔ Tigris transfer; never reintroduce byte proxying.
 - `system_fix_guide` stays edge-handled so it survives backend degradation.
-- Open: retire Render/Supabase after parity; edge-native Colab execution;
-  delete D1/Tigris rows when a website project is removed; replace remaining
-  sandbox-backed package-install controls with Colab equivalents; gate the
-  public artifact listing described in §6.
+- Open: edge-native Colab execution; delete D1/Tigris rows when a website
+  project is removed; replace remaining sandbox-backed package-install
+  controls with Colab equivalents; gate the public artifact listing described
+  in §7.
 - Operational history, migration counts, and completed phases were folded into
   this guide; no separate memory/TODO/documentary files are needed.

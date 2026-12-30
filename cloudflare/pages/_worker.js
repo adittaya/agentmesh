@@ -2,11 +2,10 @@ import { AwsClient } from 'aws4fetch';
 import { handleConsoleApi, consoleAsset, handleGoogleStart, handleGoogleCallback } from './lib/edge_console.js';
 /* Cloudflare Worker: AgentMesh public front door.
  *
- * - Proxies most requests to the application backend (Render) preserving
- *   methods/headers/cookies/redirects/streaming bodies.
- * - Handles direct-to-Tigris (S3-compatible) presigned artifact endpoints on the
- *   edge so large file bytes never pass through Render/Worker bandwidth.
- *   Gemini MCP orchestrates small JSON; Colab uploads/downloads bytes directly.
+ * Cloudflare-native website and API router — no Render runtime dependency.
+ * Routes dashboard HTML to the Dashboard Worker, AI/API traffic to the
+ * Gateway/feature Workers, and serves direct-to-Tigris (S3-compatible)
+ * presigned artifact endpoints at the edge.
  */
 
 async function hmac(key, data) {
@@ -82,11 +81,6 @@ async function presignV4(env, method, key, expiresIn = 3600, extraQuery = {}) {
   return `${u.protocol}//${host}${canonicalUri}?${finalQuery}`;
 }
 
-const REWRITABLE_TYPE =
-  /^(?:text\/(?:html|plain|markdown|css)|application\/(?:json|javascript|xhtml\+xml|xml))/i;
-
-const MAX_REWRITE_BYTES = 2 * 1024 * 1024; // Never buffer >2 MiB responses in _worker.js
-
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -98,25 +92,14 @@ function publicOrigin(url) {
   return `${url.protocol}//${url.host}`;
 }
 
-function aliasesFor(env, backend) {
-  const values = [backend?.origin].filter(Boolean);
-  for (const value of String(env.LEGACY_ORIGINS || '').split(',')) {
-    const trimmed = value.trim().replace(/\/+$/, '');
-    if (trimmed) values.push(trimmed);
-  }
-  return [...new Set(values)];
-}
-
 export function rewriteText(text, aliases, frontendOrigin) {
   let result = text;
   for (const alias of aliases) {
     if (!alias || alias === frontendOrigin) continue;
     result = result.replaceAll(alias, (match, offset, whole) => {
       const after = whole.slice(offset + match.length, offset + match.length + 90);
-      // Client-facing AI API URLs intentionally point at the direct backend
-      // origin: Cloudflare BIC on *.pages.dev blocks Python-urllib and absent
-      // User-Agent with 403 / error 1010. Keep those URLs in the copy buttons,
-      // setup snippets and profile base URL cards.
+      // Client-facing AI API URLs intentionally keep explicit origin paths in
+      // copy buttons and setup snippets.
       if (/^\/v1(?:\/|\?|"|'|<|\s|$)/.test(after)
         || /^\/p\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/v1(?:\/|\?|"|'|<|\s|$)/.test(after)) {
         return match;
@@ -125,52 +108,6 @@ export function rewriteText(text, aliases, frontendOrigin) {
     });
   }
   return result;
-}
-
-function rewriteLocation(value, aliases, frontendOrigin) {
-  try {
-    const location = new URL(value);
-    if (aliases.includes(location.origin)) {
-      return `${frontendOrigin}${location.pathname}${location.search}${location.hash}`;
-    }
-  } catch {
-    // Relative Location headers already resolve against the public origin.
-  }
-  return value;
-}
-
-async function proxyResponse(response, requestUrl, aliases) {
-  const headers = new Headers(response.headers);
-  const frontendOrigin = publicOrigin(requestUrl);
-
-  for (const name of [...headers.keys()]) {
-    if (/^(?:rndr-|x-render-)/i.test(name)) headers.delete(name);
-  }
-
-  const location = headers.get('location');
-  if (location) headers.set('location', rewriteLocation(location, aliases, frontendOrigin));
-
-  const contentType = headers.get('content-type') || '';
-  const contentLength = parseInt(headers.get('content-length') || '0', 10) || 0;
-  const canRewrite =
-    response.body !== null &&
-    response.status !== 204 &&
-    response.status !== 304 &&
-    REWRITABLE_TYPE.test(contentType) &&
-    contentLength <= MAX_REWRITE_BYTES &&
-    aliases.some((alias) => alias && alias !== frontendOrigin);
-
-  if (!canRewrite) {
-    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-  }
-
-  const text = await response.text();
-  const rewritten = rewriteText(text, aliases, frontendOrigin);
-  headers.delete('content-length');
-  headers.delete('content-encoding');
-  headers.delete('etag');
-  headers.delete('last-modified');
-  return new Response(rewritten, { status: response.status, statusText: response.statusText, headers });
 }
 
 function s3Configured(env) {
@@ -1187,7 +1124,7 @@ export async function handleMcp(request, env, url, projectId = 'default') {
 
 /**
  * Returns true when the URL path is a human-facing dashboard HTML page that
- * should be served by the Dashboard Worker instead of the Render backend.
+ * should be served by the Dashboard Worker.
  * Matches both root-level routes (/dashboard, /keys, ...) and project-prefixed
  * routes (/{project_id}/dashboard, /{project_id}/keys, ...).
  */
@@ -1296,7 +1233,7 @@ export default {
         if (response) return response;
       }
       // The console opts in with edge=1. Route /auth/google/* to Dashboard Worker
-      // when not handled by edge_console so Google OAuth never falls back to Render.
+      // when not handled by edge_console so Google OAuth stays Cloudflare-native.
       if (request.method === 'GET' && path === '/auth/google/start' && requestUrl.searchParams.get('edge') === '1') {
         return await handleGoogleStart(request, env, requestUrl);
       }
@@ -1338,7 +1275,7 @@ export default {
       }
     }
 
-    // Direct-to-storage artifact endpoints (no Render byte proxy / no Worker limits)
+    // Direct-to-storage artifact endpoints (no byte proxy / no Worker limits)
     try {
       if (request.method === 'POST' && path === '/api/v1/agent/uploads/init') {
         return await handlePresign(request, env, requestUrl);
@@ -1370,8 +1307,8 @@ export default {
 
     // ── Route remaining API routes to Cloudflare Dashboard API Worker ─────
     // Universal API, integrations, projects, agent files (non-artifact), and
-    // AI admin routes are served by the Dashboard API Worker to replace the
-    // Render backend. Artifact upload/download routes are handled above.
+    // AI admin routes are served by the Dashboard API Worker. Artifact
+    // upload/download routes are handled above.
     const DASHBOARD_API_WORKER_URL = env.DASHBOARD_API_WORKER_URL;
     const isDashboardApiRoute =
       path.startsWith('/api/v1/universal-api') ||
@@ -1413,9 +1350,8 @@ export default {
 
     // ── Route AI API routes to Cloudflare Gateway Worker ──────────────────
     // AI gateway API routes (/v1/*, /p/*/v1/*, /models/*) are served by the
-    // Gateway Worker to replace Render bandwidth for all AI inference traffic.
-    // Dashboard HTML pages (/ai/*) are NOT routed here - they fall through to
-    // Render to preserve the exact existing dashboard UI/UX.
+    // Gateway Worker for all AI inference traffic. Dashboard HTML pages
+    // (/ai/*) are routed to the Dashboard Worker above.
     const GATEWAY_WORKER_URL = env.GATEWAY_WORKER_URL;
     const isAiApiRoute =
       path.startsWith('/v1/') ||
@@ -1456,8 +1392,8 @@ export default {
     }
 
     // ── Route Colab execution routes to Colab Worker ─────────────────────
-    // /api/v1/colab/* is served by the standalone Colab Worker to replace
-    // Render bandwidth for Colab GPU execution. The /api/v1 prefix is
+    // /api/v1/colab/* is served by the standalone Colab Worker for Colab GPU
+    // execution. The /api/v1 prefix is
     // stripped so the Colab Worker receives /colab/* paths.
     const COLAB_WORKER_URL = env.COLAB_WORKER_URL;
     const isColabRoute = path.startsWith('/api/v1/colab/');
@@ -1535,10 +1471,9 @@ export default {
     }
 
 
-        // ── Route Integrations API routes to Integrations Worker ────────────────
+    // ── Route Integrations API routes to Integrations Worker ────────────────
     // GitHub, Google Drive, and Universal API calls are proxied to the
-    // standalone Integrations Worker to replace Render bandwidth for external
-    // API proxying.
+    // standalone Integrations Worker for external API proxying.
     const INTEGRATIONS_WORKER_URL = env.INTEGRATIONS_WORKER_URL;
     const isIntegrationsRoute =
       path.startsWith('/api/v1/github/') ||
@@ -1578,9 +1513,8 @@ export default {
     }
 
     // ── Route File routes to Files Worker ──────────────────────────────────
-    // Artifact upload/download are served by the standalone Files Worker to
-    // replace Render bandwidth for file transfer. Bytes go directly to
-    // Tigris/S3 storage, never through Render.
+    // Artifact upload/download are served by the standalone Files Worker.
+    // Bytes go directly to Tigris/S3 storage, never through an app backend.
     const FILES_WORKER_URL = env.FILES_WORKER_URL;
     const isFilesRoute =
       path.startsWith('/api/v1/agent/uploads/') ||
@@ -1620,7 +1554,7 @@ export default {
     // ── Route dashboard HTML pages to Cloudflare Dashboard Worker ─────────
     // All human-facing dashboard pages (login, signup, dashboard, keys,
     // account, mcp, files, agent-guide, connections, projects, integrations,
-    // etc.) are served by the Dashboard Worker to remove Render dependency.
+    // etc.) are served by the Cloudflare Dashboard Worker.
     // Project-prefixed variants (/{project_id}/dashboard, etc.) are also
     // routed here. Static assets (/static/*, /favicon.ico, /robots.txt)
     // are handled above by the Pages build output.

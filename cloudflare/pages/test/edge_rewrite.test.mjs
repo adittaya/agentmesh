@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { rewriteText } from '../_worker.js';
 
-const backend = 'https://agentmesh-y4mf.onrender.com';
+const backend = 'https://legacy-backend.example.test';
 const frontend = 'https://agentmesh-aoq.pages.dev';
 const aliases = [backend];
 

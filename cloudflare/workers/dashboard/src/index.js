@@ -1,9 +1,9 @@
 /**
  * AgentMesh Dashboard Worker — Cloudflare Worker.
  *
- * Replaces the Render Python backend for all human-facing dashboard HTML
- * pages and session-based auth. Fetches data directly from Supabase REST
- * (same database as the Render backend and Gateway Worker).
+ * Serves all human-facing dashboard HTML pages and session-based auth.
+ * Fetches data directly from Supabase REST (shared with the Gateway Worker).
+ * The website has no Render runtime dependency.
  *
  * Routes handled:
  *   /auth/verify — API token verification
@@ -36,6 +36,7 @@ import {
   verifyPassword,
   setEncryptedSessionCookie,
   fernetEncrypt,
+  fernetDecrypt,
 } from "./auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete, sbGetById, sbCount } from "./supabase.js";
 import { baseLayout, APP_NAME, CURRENT_YEAR, escapeHtml, timeago } from "./templates.js";
@@ -749,23 +750,46 @@ async function handleDashboard(request, env, _executionCtx) {
         return new Response("Invalid CSRF token", { status: 403 });
       }
       try {
-        const patch = {
-          client_id: String(form.client_id || ""),
-          redirect_uri: String(form.redirect_uri || ""),
-          scopes: String(form.scopes || ""),
-          updated_at: new Date().toISOString(),
-        };
-        const secretInput = String(form.client_secret || "");
-        if (secretInput) {
-          patch.client_secret_encrypted = await fernetEncrypt(secretInput, env.SECRET_KEY || "default-secret");
-        }
+        const secretKey = env.SECRET_KEY || "default-secret";
         const existing = await sbSelect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
           select: "id,client_secret_encrypted",
           filters: { project_id: `eq.${projectId}` },
           limit: 1,
         });
-        if (Array.isArray(existing) && existing[0]) {
-          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", existing[0].id, patch);
+        const existingRow = Array.isArray(existing) && existing[0] ? existing[0] : null;
+        const secretInput = String(form.client_secret || "").trim();
+
+        // Never silently succeed with an empty secret field when the stored
+        // ciphertext cannot be read or no secret has been stored yet.
+        if (!secretInput) {
+          if (!existingRow || !existingRow.client_secret_encrypted) {
+            flash(authSession, "Google Client secret is required. Paste it to save the Google OAuth settings.", "error");
+            return redirectWithSession(`${ctx.projectPrefix}/connections#google-config`, authSession, env);
+          }
+          try {
+            await fernetDecrypt(existingRow.client_secret_encrypted, secretKey);
+          } catch (_) {
+            flash(
+              authSession,
+              "Google Client secret was not updated. Paste the Client secret again to re-encrypt it with the current server key.",
+              "error"
+            );
+            return redirectWithSession(`${ctx.projectPrefix}/connections#google-config`, authSession, env);
+          }
+        }
+
+        const now = new Date().toISOString();
+        const patch = {
+          client_id: String(form.client_id || ""),
+          redirect_uri: String(form.redirect_uri || ""),
+          scopes: String(form.scopes || ""),
+          updated_at: now,
+        };
+        if (secretInput) {
+          patch.client_secret_encrypted = await fernetEncrypt(secretInput, secretKey);
+        }
+        if (existingRow) {
+          await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", existingRow.id, patch);
         } else {
           await sbInsert(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "oauth_client_configs", {
             id: crypto.randomUUID(),
@@ -777,7 +801,7 @@ async function handleDashboard(request, env, _executionCtx) {
         flash(
           authSession,
           secretInput
-            ? "Google OAuth settings saved. The client secret is encrypted."
+            ? "Google OAuth settings saved. The client secret is now encrypted with the current server key."
             : "Google OAuth settings saved.",
           "success"
         );

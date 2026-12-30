@@ -1,6 +1,6 @@
 /**
  * Native Google OAuth flow for the Cloudflare Dashboard Worker (Supabase-backed).
- * Replaces Render's /auth/google/start and /auth/google/callback routes.
+ * Cloudflare-native /auth/google/start and /auth/google/callback routes.
  */
 
 import { fernetDecrypt, fernetEncrypt, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";

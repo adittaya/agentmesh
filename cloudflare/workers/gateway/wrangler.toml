@@ -8,13 +8,13 @@ account_id = "40adf5f43a83d5cb41d9afb9be672fb4"
 # Public frontend origin (Cloudflare Pages)
 PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
 API_PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"
-# Shared Supabase project (same database as the Render backend).
+# Shared Supabase project for the Cloudflare Dashboard and Gateway Workers.
 SUPABASE_URL = "https://reogjjrpbqpxiggohtgs.supabase.co"
 # Sent when a client omits a User-Agent (fixes Cloudflare BIC 403/1010)
 AGENTMESH_USER_AGENT = "AgentMesh-AI/1.0"
 ENVIRONMENT = "production"
 # Secrets (managed with `wrangler secret put`, never committed):
-#   SECRET_KEY               – Fernet key material matching the Render backend
+#   SECRET_KEY               – Fernet key material shared by Cloudflare Workers
 #                              (provider credentials are encrypted with it)
 #   CONTROL_API_TOKEN        – static control-plane token
 #   SUPABASE_SERVICE_ROLE_KEY – Supabase REST access

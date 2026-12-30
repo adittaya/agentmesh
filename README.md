@@ -15,15 +15,17 @@ and moves file bytes directly to/from Tigris S3-compatible storage.
 ## Architecture in brief
 
 ```
-Agent / Gemini ──POST JSON-RPC──► Cloudflare Worker (edge)
-                                    ├── artifacts + presign + MCP dispatch
-                                    └── other routes ──► Render FastAPI
+Agent / Gemini ──POST JSON-RPC──► Cloudflare Pages + Workers (edge)
+                                    ├── Dashboard Worker (website + auth)
+                                    ├── Gateway Worker (/v1, /p/*/v1, /models)
+                                    ├── feature Workers + Supabase
+                                    └── artifacts + presign + MCP dispatch
 Colab ─────────direct PUT/GET────► Tigris S3 (bytes never cross the backend)
 D1 agentmesh-db ─────────────────► edge auth + artifact metadata
 ```
 
-- Cloudflare Pages is the public front door; Render is a fallback via the
-  `BACKEND_ORIGIN` secret.
+- Cloudflare Pages is the public front door. The live website and API are
+  Cloudflare-native with no Render fallback or runtime dependency.
 - Public MCP endpoints need no bearer token: `/Collab/MCP`, `/Sandbox/MCP`,
   `/Package/MCP`, `/GitHub/MCP`, `/Drive/MCP`, `/UniversalAPI/MCP`, `/MCP`,
   and project-prefixed variants such as `/{project_id}/Collab/MCP`.
@@ -52,10 +54,12 @@ npx wrangler@4 pages deploy cloudflare/pages \
   --project-name agentmesh --branch main
 ```
 
-Render runs the backend from `render.yaml`/`Dockerfile`. Edge secrets are set
-with `npx wrangler@4 pages secret put ...`; never commit secret values.
-D1 migrations live in `worker/migrations/` and are applied with
-`make d1-migrations`. See `AGENT.md` §8–9 for the full sequence.
+Deploy the Dashboard and Gateway Workers with their `wrangler.toml` configs.
+Secrets are set with `wrangler secret put`; never commit secret values. The
+Python FastAPI app in `app/` and `render.yaml`/`Dockerfile` are legacy/local
+only and are not part of the live website path. D1 migrations live in
+`worker/migrations/` and are applied with `make d1-migrations`. See `AGENT.md`
+§8–9 for the full sequence.
 
 ## Database & migrations
 
@@ -89,13 +93,13 @@ CI runs Ruff, pytest, and a Node syntax check on pushes and pull requests.
 | Path | Purpose |
 | --- | --- |
 | `AGENT.md` | Unified agent/operations guide (single doc) |
-| `app/` | FastAPI backend, routers, services, templates, static UI |
+| `app/` | Legacy/local FastAPI backend, routers, services, templates |
 | `cloudflare/pages/` | Deployed edge worker, console, and frontend assets |
 | `worker/` | D1 schema/migrations and migration tooling |
 | `supabase/` | Postgres/Supabase migrations and schema operations guide |
 | `scripts/` | Dev/export/cleanup/E2E/MCP, D1 and database maintenance scripts |
 | `tests/` | Python test suite |
-| `render.yaml`, `Dockerfile` | Backend deployment |
+| `render.yaml`, `Dockerfile` | Legacy Python backend container (not used by the live website) |
 | `DESIGN.md`, `.agents/skills/stitch/` | UI design source of truth and design workflow |
 
 ## License

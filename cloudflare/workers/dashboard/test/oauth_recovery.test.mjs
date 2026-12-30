@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CredentialError, fernetDecrypt, fernetEncrypt } from "../src/auth.js";
+import { CredentialError, fernetDecrypt, fernetEncrypt, encryptSession, decryptSession } from "../src/auth.js";
 import { handleGoogleOAuthStart, handleGoogleOAuthCallback } from "../src/views/google_oauth.js";
 import { handleTokenManagerAction } from "../src/views/token_manager.js";
 import { renderConnections } from "../src/views/connections.js";
+import dashboardWorker from "../src/index.js";
 
-const CURRENT_KEY = "current-render-secret-key";
+const CURRENT_KEY = "current-cloudflare-secret-key";
 const OLD_KEY = "previous-lost-secret-key";
 const BASE_URL = "https://agentmesh-aoq.pages.dev";
 const SUPABASE_URL = "https://supabase.test";
@@ -390,7 +391,112 @@ test("connections page flags unreadable OAuth secret and provider credentials", 
     assert.match(html, /Reconnect required/);
     assert.match(html, /Stored credential can't be decrypted/);
     assert.match(html, /Stored token can't be decrypted/);
+    assert.match(html, /<input id="client_secret"[^>]*required/);
     assert.doesNotMatch(html, /\*\*\*configured\*\*\*/);
+  } finally {
+    restore();
+  }
+});
+
+async function sessionCookieFor(secretKey, session) {
+  const token = await encryptSession(secretKey, session);
+  return `agentmesh_session=${encodeURIComponent(token)}`;
+}
+
+async function flashedFromResponse(response, secretKey) {
+  const setCookie = response.headers.get("set-cookie") || "";
+  const match = setCookie.match(/agentmesh_session=([^;]+)/);
+  if (!match) return null;
+  return await decryptSession(secretKey, decodeURIComponent(match[1]));
+}
+
+function oauthSaveForm(fields) {
+  const body = new URLSearchParams({ csrf_token: "csrf-save", ...fields });
+  return new Request(`${BASE_URL}/dashboard/oauth/config`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+}
+
+test("oauth config save refuses to silently keep stale ciphertext when secret is empty", async () => {
+  const stale = await fernetEncrypt("old-client-secret", OLD_KEY);
+  const patches = [];
+  const restore = withMockFetch(async (url, method, init) => {
+    if (url.includes("/rest/v1/agentmesh_projects")) return jsonResponse([]);
+    if (url.includes("/rest/v1/oauth_client_configs?")) {
+      return jsonResponse([{ id: "cfg-1", client_secret_encrypted: stale }]);
+    }
+    if (url.includes("/rest/v1/oauth_client_configs?") && method === "PATCH") {
+      patches.push(JSON.parse(init.body));
+      return jsonResponse([{}]);
+    }
+    if (url.includes("/rest/v1/oauth_client_configs") && method === "PATCH") {
+      patches.push(JSON.parse(init.body));
+      return jsonResponse([{}]);
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  });
+  try {
+    const cookie = await sessionCookieFor(CURRENT_KEY, {
+      user_id: "user-1",
+      csrf: "csrf-save",
+      project_id: "default",
+      flashes: [],
+    });
+    const request = oauthSaveForm({ client_id: "cid", redirect_uri: `${BASE_URL}/auth/google/callback`, scopes: "" });
+    request.headers.set("cookie", cookie);
+    const response = await dashboardWorker.fetch(request, baseEnv(), {});
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "/connections#google-config");
+    assert.equal(patches.length, 0);
+    const savedSession = await flashedFromResponse(response, CURRENT_KEY);
+    const fl = savedSession?.flashes?.at(-1) || {};
+    assert.equal(fl.category, "error");
+    assert.match(fl.message, /not updated/i);
+  } finally {
+    restore();
+  }
+});
+
+test("oauth config save re-encrypts a new secret with the current key", async () => {
+  const stale = await fernetEncrypt("old-client-secret", OLD_KEY);
+  const patches = [];
+  const restore = withMockFetch(async (url, method, init) => {
+    if (url.includes("/rest/v1/agentmesh_projects")) return jsonResponse([]);
+    if (url.includes("/rest/v1/oauth_client_configs") && method === "GET") {
+      return jsonResponse([{ id: "cfg-1", client_secret_encrypted: stale }]);
+    }
+    if (url.includes("/rest/v1/oauth_client_configs") && method === "PATCH") {
+      patches.push(JSON.parse(init.body));
+      return jsonResponse([{}]);
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  });
+  try {
+    const cookie = await sessionCookieFor(CURRENT_KEY, {
+      user_id: "user-1",
+      csrf: "csrf-save",
+      project_id: "default",
+      flashes: [],
+    });
+    const request = oauthSaveForm({
+      client_id: "cid",
+      client_secret: "new-google-client-secret",
+      redirect_uri: `${BASE_URL}/auth/google/callback`,
+      scopes: "openid",
+    });
+    request.headers.set("cookie", cookie);
+    const response = await dashboardWorker.fetch(request, baseEnv(), {});
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "/connections");
+    assert.equal(patches.length, 1);
+    assert.equal(await fernetDecrypt(patches[0].client_secret_encrypted, CURRENT_KEY), "new-google-client-secret");
+    assert.match(patches[0].updated_at, /^\d{4}-\d{2}-\d{2}T/);
+    const savedSession = await flashedFromResponse(response, CURRENT_KEY);
+    const fl = savedSession?.flashes?.at(-1) || {};
+    assert.equal(fl.category, "success");
+    assert.match(fl.message, /now encrypted with the current server key/i);
   } finally {
     restore();
   }

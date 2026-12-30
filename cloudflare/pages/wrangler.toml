@@ -21,7 +21,7 @@ GATEWAY_WORKER_URL = "https://agentmesh-gateway.adityazyrogami.workers.dev"
 INTEGRATIONS_WORKER_URL = "https://agentmesh-integrations.adityazyrogami.workers.dev"
 # URL of the deployed Files Worker (upload/download)
 FILES_WORKER_URL = "https://agentmesh-files.adityazyrogami.workers.dev"
-# URL of the deployed Dashboard API Worker (remaining Render API routes)
+# URL of the deployed Dashboard API Worker (Cloudflare control-plane API routes)
 DASHBOARD_API_WORKER_URL = "https://agentmesh-dashboard-api.adityazyrogami.workers.dev"
 # URL of the deployed Sandbox & Orchestration Worker
 SANDBOX_WORKER_URL = "https://agentmesh-sandbox.adityazyrogami.workers.dev"

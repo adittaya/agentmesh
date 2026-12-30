@@ -5,7 +5,7 @@ compatibility_flags = ["nodejs_compat"]
 account_id = "40adf5f43a83d5cb41d9afb9be672fb4"
 
 [vars]
-# Same Supabase project as the Render backend and Gateway Worker.
+# Shared Supabase project for the Cloudflare Dashboard and Gateway Workers.
 SUPABASE_URL = "https://reogjjrpbqpxiggohtgs.supabase.co"
 # Public origin for building absolute URLs in emails/redirects.
 PUBLIC_BASE_URL = "https://agentmesh-aoq.pages.dev"

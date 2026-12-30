@@ -2,27 +2,23 @@
  * AgentMesh AI Gateway Worker — native edge gateway for all AI traffic.
  *
  * Serves OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini Native
- * protocols directly on Cloudflare so inference bandwidth never touches the
- * Render backend (which now only serves the dashboard/website):
+ * protocols directly on Cloudflare with no Render runtime dependency:
  *
  *   - Auth: static token, generated API keys and profile bearer tokens are
  *     verified against the shared Supabase database (SHA-256 key hashes).
  *   - Catalog: models/profiles/provider configs come from Supabase tables.
  *   - Credentials: provider API keys are Fernet-encrypted at rest with the
- *     same SECRET_KEY-derived key the Python backend uses; they are decrypted
- *     in-isolate and never logged. Rotation is least-recently-used (or
- *     health-ranked), with per-(credential, model) RPM/RPD quota tracking,
- *     failure classification, cooldowns and the same-key verification call
- *     for hinted models — mirroring app/ai/routing.py + quota.py + limits.py.
+ *     Worker SECRET_KEY; they are decrypted in-isolate and never logged.
+ *     Rotation is least-recently-used (or health-ranked), with
+ *     per-(credential, model) RPM/RPD quota tracking, failure classification,
+ *     cooldowns and the same-key verification call for hinted models.
  *   - Protocols: requests are translated to the upstream provider's native
  *     adapter (openai_compatible / gemini / anthropic) and responses back to
- *     the client's protocol, mirroring app/ai/adapters.py, protocols.py and
- *     anthropic_compat.py. When the client protocol matches the upstream
- *     adapter natively (e.g. Anthropic client → Anthropic provider, Gemini
- *     native → Gemini provider) the request/response pass through verbatim.
+ *     the client's protocol. When the client protocol matches the upstream
+ *     adapter natively the request/response pass through verbatim.
  *
- * If the Supabase/Fernet secrets are absent the worker falls back to a
- * transparent proxy to the Render backend so traffic keeps flowing.
+ * If the Supabase/Fernet secrets are absent the worker fails closed with a
+ * clear configuration error.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -6237,7 +6233,7 @@ async function handleGatewayHealth(env) {
   }, ok ? 200 : 503);
 }
 
-// ── Missing secrets guard (no Render fallback) ───────────────────────────────
+// ── Missing secrets guard ────────────────────────────────────────────────────
 // ── Router ───────────────────────────────────────────────────────────────────
 function routeNotFound(env, method, path) {
   const base = String(env.API_PUBLIC_BASE_URL || env.PUBLIC_BASE_URL || "https://agentmesh-aoq.pages.dev").replace(/\/+$/, "");
