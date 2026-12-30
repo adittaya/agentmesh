@@ -662,6 +662,7 @@ async function handleDashboard(request, env, _executionCtx) {
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
+        secretKey: env.SECRET_KEY || "default-secret",
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
@@ -773,9 +774,15 @@ async function handleDashboard(request, env, _executionCtx) {
             project_id: projectId,
           });
         }
-        flash(authSession, "Google OAuth settings saved.", "success");
+        flash(
+          authSession,
+          secretInput
+            ? "Google OAuth settings saved. The client secret is encrypted."
+            : "Google OAuth settings saved.",
+          "success"
+        );
       } catch (err) {
-        flash(authSession, `Failed to save OAuth settings: ${escapeHtml(err.message)}`, "error");
+        flash(authSession, `Failed to save OAuth settings: ${String(err?.message || err)}`, "error");
       }
       return redirectWithSession(`${ctx.projectPrefix}/connections`, authSession, env);
     }
@@ -833,7 +840,7 @@ async function handleDashboard(request, env, _executionCtx) {
         supabaseUrl: env.SUPABASE_URL,
         serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
         projectId,
-        secretKey: env.SECRET_KEY || "",
+        secretKey: env.SECRET_KEY || "default-secret",
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
     }

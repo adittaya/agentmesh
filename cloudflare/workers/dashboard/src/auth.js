@@ -291,17 +291,37 @@ export async function fernetEncrypt(plaintext, secretKey) {
   return fernetBase64UrlEncode(token);
 }
 
-/** Decrypt a Fernet token. Throws on bad signature/format. */
+/**
+ * Raised when a stored secret cannot be decrypted with the current SECRET_KEY
+ * (wrong key, legacy key, or corrupt ciphertext). Callers should ask the owner
+ * to re-enter or reconnect the credential instead of exposing crypto details.
+ */
+export class CredentialError extends Error {
+  constructor(message = "Stored secret could not be decrypted with the current server key. Re-enter or reconnect it, then try again.") {
+    super(message);
+    this.name = "CredentialError";
+    this.code = "credential_decrypt_failed";
+  }
+}
+
+/** Decrypt a Fernet token. Throws CredentialError on bad signature/format. */
 export async function fernetDecrypt(token, secretKey) {
-  const raw = fernetBase64UrlDecode(token);
-  if (raw.length < 1 + 8 + 16 + 32) throw new Error("Fernet token too short");
-  const { signingKey, encryptionKey } = await fernetKeys(secretKey);
-  const body = raw.slice(0, raw.length - 32);
-  const signature = raw.slice(raw.length - 32);
-  const valid = await crypto.subtle.verify("HMAC", signingKey, signature, body);
-  if (!valid) throw new Error("Fernet signature verification failed");
-  const iv = raw.slice(9, 25);
-  const ciphertext = raw.slice(25, raw.length - 32);
-  const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
-  return new TextDecoder().decode(plain);
+  try {
+    const raw = fernetBase64UrlDecode(token);
+    if (raw.length < 1 + 8 + 16 + 32) throw new Error("Fernet token too short");
+    const { signingKey, encryptionKey } = await fernetKeys(secretKey);
+    const body = raw.slice(0, raw.length - 32);
+    const signature = raw.slice(raw.length - 32);
+    const valid = await crypto.subtle.verify("HMAC", signingKey, signature, body);
+    if (!valid) throw new Error("Fernet signature verification failed");
+    const iv = raw.slice(9, 25);
+    const ciphertext = raw.slice(25, raw.length - 32);
+    const plain = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
+    return new TextDecoder().decode(plain);
+  } catch (err) {
+    if (err instanceof CredentialError) throw err;
+    const wrapped = new CredentialError();
+    wrapped.cause = err;
+    throw wrapped;
+  }
 }

@@ -1,7 +1,7 @@
 /** Connections page (port of app/routers/connections.py). */
 
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
-import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
+import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie, fernetDecrypt } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
 
 async function redirectWithSession(url, session, env, status = 303) {
@@ -26,12 +26,21 @@ export async function renderConnections({
   flashes = [],
   environment = "production",
   staticVersion = "0000000000",
+  secretKey = "",
 }) {
   let googleConnections = [];
   let githubConnections = [];
-  let oauthConfig = { client_id: "", client_secret: "", redirect_uri: "", scopes: "", secret_configured: false, configured: false };
-  let googleStatus = { tone: "warn", label: "Not configured", account: "", detail: "Save Google OAuth settings to connect." };
-  let githubStatus = { tone: "warn", label: "Not connected", account: "", detail: "Add a GitHub personal access token to enable repository tools." };
+  let oauthConfig = {
+    client_id: "",
+    client_secret: "",
+    redirect_uri: "",
+    scopes: "",
+    secret_configured: false,
+    secret_stored: false,
+    secret_readable: false,
+    needs_reentry: false,
+    configured: false,
+  };
 
   try {
     const rows = await sbSelect(supabaseUrl, serviceRoleKey, "provider_connections", {
@@ -41,7 +50,19 @@ export async function renderConnections({
     });
     const now = new Date().toISOString();
     for (const c of Array.isArray(rows) ? rows : []) {
-      const entry = { ...c, is_active: Boolean(c.is_active && c.is_enabled && (!c.expires_at || c.expires_at > now)), is_enabled: !!c.is_enabled };
+      const entry = {
+        ...c,
+        is_active: Boolean(c.is_active && c.is_enabled && (!c.expires_at || c.expires_at > now)),
+        is_enabled: !!c.is_enabled,
+        needs_reconnect: false,
+      };
+      if (c.credential_encrypted) {
+        try {
+          await fernetDecrypt(c.credential_encrypted, secretKey);
+        } catch (_) {
+          entry.needs_reconnect = true;
+        }
+      }
       if (c.provider === "google" || c.provider === "colab") googleConnections.push(entry);
       else if (c.provider === "github") githubConnections.push(entry);
     }
@@ -53,25 +74,91 @@ export async function renderConnections({
     });
     if (Array.isArray(rows) && rows[0]) {
       oauthConfig = rows[0];
-      oauthConfig.secret_configured = !!oauthConfig.client_secret_encrypted;
-      oauthConfig.configured = !!oauthConfig.client_id && !!oauthConfig.client_secret_encrypted;
+      oauthConfig.secret_stored = Boolean(oauthConfig.client_secret_encrypted);
+      let secretReadable = false;
+      if (oauthConfig.secret_stored) {
+        try {
+          await fernetDecrypt(oauthConfig.client_secret_encrypted, secretKey);
+          secretReadable = true;
+        } catch (_) {}
+      }
+      oauthConfig.secret_readable = secretReadable;
+      oauthConfig.needs_reentry = oauthConfig.secret_stored && !secretReadable;
+      oauthConfig.secret_configured = secretReadable;
+      oauthConfig.configured = Boolean(oauthConfig.client_id && secretReadable);
     }
   } catch (_) {}
 
-  const googleStatusTone = oauthConfig.configured && googleConnections.length > 0 ? "ok" : "warn";
-  googleStatus = {
-    tone: googleStatusTone,
-    label: oauthConfig.configured ? (googleConnections.length > 0 ? "Configured" : "Not connected") : "Not configured",
-    account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
-    detail: oauthConfig.configured ? "Google OAuth client is configured." : "Save Google client ID and secret to enable connections.",
-  };
+  let googleStatus;
+  const googleNeedsReconnect = googleConnections.some((c) => c.needs_reconnect);
+  if (oauthConfig.needs_reentry) {
+    googleStatus = {
+      tone: "warn",
+      label: "Needs secret re-entry",
+      account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
+      detail: "The saved Google Client secret can't be decrypted with the current server key. Paste it again below and save it.",
+    };
+  } else if (!oauthConfig.configured) {
+    googleStatus = {
+      tone: "warn",
+      label: "Not configured",
+      account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
+      detail: "Save Google client ID and secret to enable connections.",
+    };
+  } else if (googleConnections.length === 0) {
+    googleStatus = {
+      tone: "warn",
+      label: "Not connected",
+      account: "",
+      detail: "Google OAuth client is configured. Connect a Google account.",
+    };
+  } else if (googleNeedsReconnect) {
+    googleStatus = {
+      tone: "warn",
+      label: "Needs reconnect",
+      account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
+      detail: "One or more saved Google accounts can't be decrypted with the current server key. Reconnect them below.",
+    };
+  } else {
+    googleStatus = {
+      tone: "ok",
+      label: "Configured",
+      account: googleConnections.find((c) => c.is_active)?.account || googleConnections[0]?.account || "",
+      detail: "Google OAuth client is configured.",
+    };
+  }
 
-  const activeGh = githubConnections.find((c) => c.is_active && c.is_enabled) || githubConnections.find((c) => c.is_enabled) || null;
-  githubStatus = {
-    tone: activeGh ? "ok" : "warn",
-    label: activeGh ? "Connected" : "Not connected",
-    account: activeGh?.account || "",
-    detail: activeGh ? "GitHub token is active and encrypted." : "Add a GitHub personal access token to enable repository tools.",
+  const activeGh =
+    githubConnections.find((c) => !c.needs_reconnect && c.is_active && c.is_enabled) ||
+    githubConnections.find((c) => !c.needs_reconnect && c.is_enabled) ||
+    null;
+  const githubNeedsReconnect = githubConnections.some((c) => c.needs_reconnect);
+  const githubStatus = activeGh
+    ? {
+        tone: "ok",
+        label: "Connected",
+        account: activeGh.account || "",
+        detail: "GitHub token is active and encrypted.",
+      }
+    : {
+        tone: "warn",
+        label: githubNeedsReconnect ? "Reconnect required" : "Not connected",
+        account: githubConnections[0]?.account || "",
+        detail: githubNeedsReconnect
+          ? "The saved GitHub token can't be decrypted with the current server key. Add the token again below."
+          : "Add a GitHub personal access token to enable repository tools.",
+      };
+
+  const connectionStatus = (item) => {
+    if (item.needs_reconnect) {
+      return { label: "Reconnect required", badge: "status-bad", dot: "status-error" };
+    }
+    const attention = item.status && ["error", "expired", "disconnected"].includes(item.status);
+    return {
+      label: attention ? "Needs attention" : item.is_active ? "In use" : "Saved",
+      badge: attention ? "status-bad" : item.is_active ? "status-ok" : "",
+      dot: item.is_active ? "status-active" : item.is_enabled ? "status-sleeping" : "status-error",
+    };
   };
 
   const body = `
@@ -99,7 +186,7 @@ export async function renderConnections({
           <div class="field-group">
             <p class="field-group-title">OAuth client</p>
         <div class="field"><label for="client_id">Client ID</label><div class="input-with-action"><textarea id="client_id" name="client_id" class="input mono" rows="2">${escapeHtml(oauthConfig.client_id || "")}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.client_id || "")}">Copy</button></div></div>
-            <div class="field"><label for="client_secret">Client secret</label><div class="input-with-action"><input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="${oauthConfig.secret_configured ? "***configured***" : "Paste client secret"}"></div><p class="hint"><span class="status-label ${oauthConfig.secret_configured ? "status-ok" : ""}">${oauthConfig.secret_configured ? "Saved" : "Not set"}</span> Leave empty to keep the saved value.</p></div>
+            <div class="field"><label for="client_secret">Client secret</label><div class="input-with-action"><input id="client_secret" name="client_secret" type="password" class="input mono" placeholder="${oauthConfig.secret_configured ? "***configured***" : oauthConfig.needs_reentry ? "Paste client secret again" : "Paste client secret"}"></div><p class="hint"><span class="status-label ${oauthConfig.secret_configured ? "status-ok" : oauthConfig.needs_reentry ? "status-bad" : ""}">${oauthConfig.secret_configured ? "Saved" : oauthConfig.needs_reentry ? "Needs re-entry" : "Not set"}</span> ${oauthConfig.needs_reentry ? "The saved secret can't be decrypted with the current server key. Paste it again to re-encrypt it." : "Leave empty to keep the saved value."}</p></div>
           </div>
           <div class="field-group">
             <p class="field-group-title">Redirect and permissions</p>
@@ -109,7 +196,7 @@ export async function renderConnections({
           <button type="submit" class="btn btn-primary">Save Google settings</button>
         </form>
         <div class="list-actions mt-3">
-          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">Save a Google client ID and client secret above.</p>`}
+          ${oauthConfig.configured ? `<a href="${projectPrefix}/auth/google/start" class="btn btn-primary">Connect Google account</a>` : `<button type="button" class="btn btn-primary" disabled>Connect Google account</button><p class="hint">${oauthConfig.needs_reentry ? "Re-enter the Google Client secret above to enable Google sign-in." : "Save a Google client ID and client secret above."}</p>`}
         </div>
       </div>
     </section>
@@ -117,17 +204,20 @@ export async function renderConnections({
     <section class="card">
       <div class="card-head"><div><h2>Google accounts</h2><p>${googleConnections.length} saved</p></div><div class="list-actions"><a class="btn btn-sm" href="${projectPrefix}/token-manager">Token Manager</a></div></div>
       <div class="list">
-        ${googleConnections.map((item) => `
+        ${googleConnections.map((item) => {
+          const st = connectionStatus(item);
+          return `
         <article class="list-item">
-          <div class="list-main"><span class="status-dot ${item.is_active ? "status-active" : item.is_enabled ? "status-sleeping" : "status-error"}"></span><div><strong>${escapeHtml(item.label || item.account || "Google account")}</strong><code>${escapeHtml(item.account || "Waiting for Google")}</code><div class="list-meta"><span class="status-label ${item.status && ["error","expired","disconnected"].includes(item.status) ? "status-bad" : item.is_active ? "status-ok" : ""}">${item.status && ["error","expired","disconnected"].includes(item.status) ? "Needs attention" : item.is_active ? "In use" : "Saved"}</span>${item.expires_at ? `<span>expires ${item.expires_at}</span>` : ""}</div></div></div>
+          <div class="list-main"><span class="status-dot ${st.dot}"></span><div><strong>${escapeHtml(item.label || item.account || "Google account")}</strong><code>${escapeHtml(item.account || "Waiting for Google")}</code><div class="list-meta"><span class="status-label ${st.badge}">${st.label}</span>${item.expires_at ? `<span>expires ${item.expires_at}</span>` : ""}</div>${item.needs_reconnect ? `<p class="hint text-danger inline-note">Stored credential can't be decrypted. Click Reconnect.</p>` : ""}</div></div>
           <div class="list-actions">
             <a class="btn btn-sm" href="${projectPrefix}/auth/google/start">Reconnect</a>
-            ${!item.is_active ? `<form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/activate"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm">Use this</button></form>` : ""}
+            ${!item.is_active && !item.needs_reconnect ? `<form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/activate"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm">Use this</button></form>` : ""}
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/toggle"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><input type="hidden" name="enabled" value="${item.is_enabled ? "false" : "true"}"><button type="submit" class="btn btn-sm btn-ghost">${item.is_enabled ? "Turn off" : "Turn on"}</button></form>
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/delete"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm btn-ghost">Remove</button></form>
           </div>
         </article>
-        `).join("") || `<div class="empty"><strong>No Google accounts yet</strong><p>Connect one above to use Colab and Drive through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#google-config">Connect Google</a></div>`}
+        `;
+        }).join("") || `<div class="empty"><strong>No Google accounts yet</strong><p>Connect one above to use Colab and Drive through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#google-config">Connect Google</a></div>`}
       </div>
     </section>
 
@@ -146,16 +236,20 @@ export async function renderConnections({
         </details>
       </div>
       <div class="list">
-        ${githubConnections.map((item) => `
+        ${githubConnections.map((item) => {
+          const st = connectionStatus(item);
+          return `
         <article class="list-item">
-          <div class="list-main"><span class="status-dot ${item.is_active ? "status-active" : item.is_enabled ? "status-sleeping" : "status-error"}"></span><div><strong>${escapeHtml(item.label)}</strong><code>${escapeHtml(item.account || "Not verified yet")}</code><div class="list-meta"><span class="status-label ${item.status && ["error","expired","disconnected"].includes(item.status) ? "status-bad" : item.is_active ? "status-ok" : ""}">${item.status && ["error","expired","disconnected"].includes(item.status) ? "Needs attention" : item.is_active ? "In use" : "Saved"}</span></div></div></div>
+          <div class="list-main"><span class="status-dot ${st.dot}"></span><div><strong>${escapeHtml(item.label)}</strong><code>${escapeHtml(item.account || "Not verified yet")}</code><div class="list-meta"><span class="status-label ${st.badge}">${st.label}</span></div>${item.needs_reconnect ? `<p class="hint text-danger inline-note">Stored token can't be decrypted. Add the token again below.</p>` : ""}</div></div>
           <div class="list-actions">
-            ${!item.is_active ? `<form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/activate"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm">Use this</button></form>` : ""}
+            ${item.needs_reconnect ? `<a class="btn btn-sm" href="#github-config">Reconnect</a>` : ""}
+            ${!item.is_active && !item.needs_reconnect ? `<form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/activate"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm">Use this</button></form>` : ""}
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/toggle"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><input type="hidden" name="enabled" value="${item.is_enabled ? "false" : "true"}"><button type="submit" class="btn btn-sm btn-ghost">${item.is_enabled ? "Turn off" : "Turn on"}</button></form>
             <form method="POST" action="${projectPrefix}/dashboard/connections/${escapeHtml(item.id)}/delete"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm btn-ghost">Remove</button></form>
           </div>
         </article>
-        `).join("") || `<div class="empty"><strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#github-config">Add GitHub account</a></div>`}
+        `;
+        }).join("") || `<div class="empty"><strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#github-config">Add GitHub account</a></div>`}
       </div>
     </section>
   `;

@@ -177,7 +177,13 @@ async function runIntegrationLiveCheck(env, projectId, key, row) {
       const parsed = dec.startsWith("{") ? JSON.parse(dec) : { token: dec };
       token = parsed.token || parsed.access_token || dec;
     } catch (_) {
-      return { ok: false, status: "error", error: "Failed to decrypt GitHub credential.", checkedAt, health: { state: "decrypt_error" } };
+      return {
+        ok: false,
+        status: "error",
+        error: "Stored GitHub credential could not be decrypted with the current server key. Add the GitHub token again in Connected accounts.",
+        checkedAt,
+        health: { state: "decrypt_error" },
+      };
     }
     const resp = await fetch("https://api.github.com/user", {
       headers: {
@@ -203,6 +209,17 @@ async function runIntegrationLiveCheck(env, projectId, key, row) {
     const conn = Array.isArray(conns) ? conns[0] : null;
     if (!conn || !conn.credential_encrypted) {
       return { ok: false, status: "disconnected", error: "No enabled Google connection found.", checkedAt, health: { state: "missing_credential" } };
+    }
+    try {
+      await fernetDecrypt(conn.credential_encrypted, secretKey);
+    } catch (_) {
+      return {
+        ok: false,
+        status: "error",
+        error: "Stored Google credential could not be decrypted with the current server key. Reconnect the Google account in Connected accounts.",
+        checkedAt,
+        health: { state: "decrypt_error" },
+      };
     }
     if (conn.expires_at && conn.expires_at <= checkedAt) {
       return { ok: false, status: "configured", error: "Access token expired; refresh it in Token Manager.", checkedAt, health: { state: "token_expired", expires_at: conn.expires_at } };

@@ -6,6 +6,10 @@ import { sbSelect, sbUpdate } from "../supabase.js";
 
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const OAUTH_SECRET_REENTRY_MESSAGE =
+  "Stored Google OAuth client secret could not be decrypted with the current server key. Re-enter the Client secret in Connected accounts and save it again.";
+const GOOGLE_CONNECTION_RECONNECT_MESSAGE =
+  "Stored Google account credential could not be decrypted with the current server key. Reconnect the account in Connected accounts.";
 const DEFAULT_SCOPES = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.email",
@@ -62,8 +66,9 @@ export async function renderTokenManager({
     scope_ok: false,
     drive_scope_ok: false,
     has_refresh_token: false,
+    needs_reconnect: false,
   };
-  let oauthConfig = { configured: false, client_id: "" };
+  let oauthConfig = { configured: false, client_id: "", needs_reentry: false };
 
   try {
     const rows = await sbSelect(supabaseUrl, serviceRoleKey, "provider_connections", {
@@ -79,33 +84,40 @@ export async function renderTokenManager({
       const active = Boolean(conn.is_enabled && !expired);
       let scopeStr = "";
       let hasRefresh = false;
+      let credentialReadable = Boolean(conn.credential_encrypted && secretKey);
       if (conn.credential_encrypted && secretKey) {
         try {
           const decoded = JSON.parse(await fernetDecrypt(conn.credential_encrypted, secretKey));
           scopeStr = String(decoded.scope || "");
           hasRefresh = Boolean(decoded.refresh_token);
-        } catch (_) {}
+        } catch (_) {
+          credentialReadable = false;
+        }
       }
+      const needsReconnect = Boolean(conn.credential_encrypted) && !credentialReadable;
       const scopeOk = !scopeStr || scopeStr.includes("colaboratory");
       const driveScopeOk = !scopeStr || scopeStr.includes("/drive");
       tokenStatus = {
-        status: active ? "Active" : expired ? "Expired" : "Inactive",
+        status: needsReconnect ? "Needs reconnect" : active ? "Active" : expired ? "Expired" : "Inactive",
         account: conn.account || conn.label || "Not captured",
         account_id: conn.account_id || "",
         expires_at: conn.expires_at || "",
         expires_label: conn.expires_at
           ? (expired ? `Expired (${conn.expires_at.slice(0, 19).replace("T", " ")})` : conn.expires_at.slice(0, 19).replace("T", " "))
           : "—",
-        detail: active
-          ? "Google account is connected and ready."
-          : hasRefresh
-            ? "Access token expired; click Generate New Google Access Token to refresh it."
-            : "Reconnect your Google account to capture a refresh token.",
+        detail: needsReconnect
+          ? "Stored Google credential can't be decrypted with the current server key. Reconnect your Google account in Connected accounts."
+          : active
+            ? "Google account is connected and ready."
+            : hasRefresh
+              ? "Access token expired; click Generate New Google Access Token to refresh it."
+              : "Reconnect your Google account to capture a refresh token.",
         expired,
         connected: Boolean(conn.is_enabled),
         scope_ok: scopeOk,
         drive_scope_ok: driveScopeOk,
         has_refresh_token: hasRefresh,
+        needs_reconnect: needsReconnect,
       };
     }
   } catch (_) {}
@@ -117,7 +129,19 @@ export async function renderTokenManager({
       limit: 1,
     });
     if (Array.isArray(rows) && rows[0]) {
-      oauthConfig = { configured: Boolean(rows[0].client_id && rows[0].client_secret_encrypted), client_id: rows[0].client_id || "" };
+      const stored = Boolean(rows[0].client_id && rows[0].client_secret_encrypted);
+      let readable = false;
+      if (rows[0].client_secret_encrypted && secretKey) {
+        try {
+          await fernetDecrypt(rows[0].client_secret_encrypted, secretKey);
+          readable = true;
+        } catch (_) {}
+      }
+      oauthConfig = {
+        configured: Boolean(rows[0].client_id && readable),
+        client_id: rows[0].client_id || "",
+        needs_reentry: Boolean(rows[0].client_secret_encrypted) && !readable,
+      };
     }
   } catch (_) {}
 
@@ -143,6 +167,7 @@ export async function renderTokenManager({
             <span>Refresh token: <strong>${tokenStatus.has_refresh_token ? "Stored" : "Missing"}</strong></span>
           </div>
           <p class="hint mt-2">${escapeHtml(tokenStatus.detail)}</p>
+          ${tokenStatus.needs_reconnect ? `<p class="notice notice-warn mt-2">The stored Google credential can't be decrypted with the current server key. Reconnect the account in <a href="${escapeHtml(pfx)}/connections">Connected accounts</a>.</p>` : ""}
           ${tokenStatus.expired ? `<p class="notice notice-warn mt-2">The displayed access token has expired. Generate a new one below or reconnect Google.</p>` : ""}
           ${!tokenStatus.scope_ok && tokenStatus.connected ? `<p class="notice notice-warn mt-2">This connection is missing the Colab scope. Reconnect it in <a href="${escapeHtml(pfx)}/connections">Connected accounts</a>.</p>` : ""}
           ${!tokenStatus.drive_scope_ok && tokenStatus.connected ? `<p class="notice notice-warn mt-2">This connection was authorized without Google Drive scopes. Reconnect it in <a href="${escapeHtml(pfx)}/connections">Connected accounts</a>.</p>` : ""}
@@ -157,7 +182,7 @@ export async function renderTokenManager({
           <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
           <button type="submit" class="btn btn-primary">Generate Google Refresh Token</button>
         </form>
-        ${!oauthConfig.configured ? `<p class="notice notice-warn">Save the Google OAuth client ID and secret in <a href="${escapeHtml(pfx)}/connections">Connected accounts</a> first.</p>` : ""}
+        ${oauthConfig.needs_reentry ? `<p class="notice notice-warn">The stored Google OAuth client secret can't be decrypted with the current server key. Re-enter it in <a href="${escapeHtml(pfx)}/connections#google-config">Connected accounts</a> first.</p>` : !oauthConfig.configured ? `<p class="notice notice-warn">Save the Google OAuth client ID and secret in <a href="${escapeHtml(pfx)}/connections">Connected accounts</a> first.</p>` : ""}
         ${refreshToken ? `
         <div class="panel" role="group" aria-label="New Google refresh token">
           <div class="field"><span class="field-label">New Google refresh token</span><div class="copy-field"><code>${escapeHtml(refreshToken)}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(refreshToken)}">Copy</button></div></div>
@@ -217,6 +242,12 @@ export async function handleTokenManagerAction(request, env, authSession, projec
         flash(authSession, "Save your Google OAuth client ID and client secret in Connected accounts first.", "error");
         return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
       }
+      try {
+        await fernetDecrypt(cfg.client_secret_encrypted, secretKey);
+      } catch (_) {
+        flash(authSession, OAUTH_SECRET_REENTRY_MESSAGE, "error");
+        return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
+      }
       const state = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
       const redirectUri = (cfg.redirect_uri || "").trim() || `${ctx.baseUrl}${pfx}/auth/google/callback`;
       authSession.oauth_state = state;
@@ -266,8 +297,20 @@ export async function handleTokenManagerAction(request, env, authSession, projec
         flash(authSession, "No Google connection found. Connect a Google account first.", "error");
         return redirectWithSession(`${pfx}/token-manager`, authSession, env);
       }
-      const clientSecret = await fernetDecrypt(cfg.client_secret_encrypted, secretKey);
-      const cred = JSON.parse(await fernetDecrypt(conn.credential_encrypted, secretKey));
+      let clientSecret;
+      try {
+        clientSecret = await fernetDecrypt(cfg.client_secret_encrypted, secretKey);
+      } catch (_) {
+        flash(authSession, OAUTH_SECRET_REENTRY_MESSAGE, "error");
+        return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
+      }
+      let cred;
+      try {
+        cred = JSON.parse(await fernetDecrypt(conn.credential_encrypted, secretKey));
+      } catch (_) {
+        flash(authSession, GOOGLE_CONNECTION_RECONNECT_MESSAGE, "error");
+        return redirectWithSession(`${pfx}/connections`, authSession, env);
+      }
       if (!cred.refresh_token) {
         flash(authSession, "Stored Google connection has no refresh token. Click Generate Google Refresh Token to reconnect.", "error");
         return redirectWithSession(`${pfx}/token-manager`, authSession, env);
@@ -296,6 +339,7 @@ export async function handleTokenManagerAction(request, env, authSession, projec
         scope: tokenData.scope || cred.scope || "",
         token_type: tokenData.token_type || "Bearer",
         expires_in: tokenData.expires_in || null,
+        expires_at: expiresAt || cred.expires_at || "",
         obtained_at: new Date().toISOString(),
       };
       await sbUpdate(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, "provider_connections", conn.id, {

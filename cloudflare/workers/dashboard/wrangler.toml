@@ -2,6 +2,7 @@ name = "agentmesh-dashboard"
 main = "src/index.js"
 compatibility_date = "2026-12-29"
 compatibility_flags = ["nodejs_compat"]
+account_id = "40adf5f43a83d5cb41d9afb9be672fb4"
 
 [vars]
 # Same Supabase project as the Render backend and Gateway Worker.
