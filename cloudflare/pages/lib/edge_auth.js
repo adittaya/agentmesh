@@ -304,10 +304,11 @@ export function mergeGoogleScopes(_saved) {
   return DEFAULT_GOOGLE_SCOPES;
 }
 
-export function defaultRedirectUri(host, projectId) {
-  const root = `https://${host}`;
-  if (projectId && projectId !== 'default') return `${root}/${projectId}/auth/google/callback`;
-  return `${root}/auth/google/callback`;
+export function defaultRedirectUri(host, _projectId) {
+  // One canonical callback URL for every project. Google requires exact
+  // redirect URI matching and does not support wildcards; the project is
+  // stored server-side in the edge session/state and restored after callback.
+  return `https://${host}/auth/google/callback`;
 }
 
 export function getOAuthConfig(env, projectId, host = '') {

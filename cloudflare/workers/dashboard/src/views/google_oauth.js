@@ -52,11 +52,12 @@ export async function handleGoogleOAuthStart(request, env, authSession, projectI
     }
 
     const state = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
-    const redirectUri = defaultGoogleRedirectUri(ctx.baseUrl, pfx);
+    const redirectUri = defaultGoogleRedirectUri(ctx.baseUrl);
     authSession.oauth_state = state;
     authSession.oauth_project_id = projectId;
     authSession.oauth_redirect_uri = redirectUri;
     authSession.oauth_created_at = Date.now();
+    authSession.oauth_return_path = `${pfx}/connections`;
 
     const params = new URLSearchParams({
       client_id: shared.clientId,
@@ -78,20 +79,30 @@ export async function handleGoogleOAuthStart(request, env, authSession, projectI
 export async function handleGoogleOAuthCallback(request, env, authSession, projectId, ctx) {
   const url = new URL(request.url);
   const pfx = ctx.projectPrefix || "";
+  const targetProject = authSession.oauth_project_id || projectId;
+  const fallbackConnectionsPath =
+    targetProject && targetProject !== "default" ? `/${encodeURIComponent(targetProject)}/connections` : "/connections";
+  const returnPath = authSession.oauth_return_path || fallbackConnectionsPath;
+  const connectionsPath = returnPath.endsWith("/connections") ? returnPath : fallbackConnectionsPath;
+  const configPath = `${connectionsPath}#google-config`;
+
   const errorParam = url.searchParams.get("error");
   if (errorParam) {
+    delete authSession.oauth_state;
+    delete authSession.oauth_project_id;
+    delete authSession.oauth_redirect_uri;
+    delete authSession.oauth_created_at;
+    delete authSession.oauth_return_path;
     flash(authSession, `Google sign-in failed: ${errorParam}`, "error");
-    return redirectWithSession(`${pfx}/connections`, authSession, env);
+    return redirectWithSession(returnPath, authSession, env);
   }
 
   const code = url.searchParams.get("code") || "";
   const state = url.searchParams.get("state") || "";
   const expectedState = authSession.oauth_state || "";
   const createdAt = Number(authSession.oauth_created_at || 0);
-  const targetProject = authSession.oauth_project_id || projectId;
-  const redirectUri = authSession.oauth_redirect_uri || defaultGoogleRedirectUri(ctx.baseUrl, pfx);
+  const redirectUri = authSession.oauth_redirect_uri || defaultGoogleRedirectUri(ctx.baseUrl);
 
-  const returnPath = authSession.oauth_return_path || `${pfx}/connections`;
   delete authSession.oauth_state;
   delete authSession.oauth_project_id;
   delete authSession.oauth_redirect_uri;
@@ -107,7 +118,7 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
     const shared = getSharedGoogleClient(env);
     if (!shared) {
       flash(authSession, GOOGLE_OAUTH_NOT_CONFIGURED_MESSAGE, "error");
-      return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
+      return redirectWithSession(configPath, authSession, env);
     }
 
     const secretKey = env.SECRET_KEY || "default-secret";
@@ -131,15 +142,15 @@ export async function handleGoogleOAuthCallback(request, env, authSession, proje
           "Google rejected this OAuth client (invalid_client). Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Cloudflare Worker secrets.",
           "error"
         );
-        return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
+        return redirectWithSession(configPath, authSession, env);
       }
       if (oauthError === "redirect_uri_mismatch") {
         flash(
           authSession,
-          "Google rejected the redirect address. Copy the exact redirect URI from Connected accounts into the shared Google Cloud OAuth client.",
+          "Google rejected the redirect address. Add the exact shared redirect URI from Connected accounts to the Google Cloud OAuth client once; it works for every project.",
           "error"
         );
-        return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
+        return redirectWithSession(configPath, authSession, env);
       }
       if (oauthError === "invalid_grant") {
         flash(authSession, "Google rejected the sign-in code. Please try connecting the account again.", "error");

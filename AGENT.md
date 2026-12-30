@@ -440,8 +440,11 @@ by-token download public.
 - Google OAuth uses one deployment-wide Web client configured in Cloudflare
   Worker secrets (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`). There are no
   per-project OAuth client IDs or secrets in the UI or database. Every project
-  uses the same client and has its own redirect URI
-  (`/{project}/auth/google/callback`) and encrypted provider tokens.
+  uses the same client and one canonical redirect URI
+  (`/auth/google/callback`). The project is carried in the signed OAuth
+  session/state and restored after the callback, so creating a new project
+  never requires editing Google Cloud redirect URIs. Provider tokens remain
+  per-project and encrypted.
 - `/console` manages the owner account, Google connections, and MCP endpoint
   URLs. Provider credentials are stored AES-256-GCM encrypted (`v1:` prefix)
   with `AUTH_SECRET`; the browser never receives them back.
@@ -449,9 +452,11 @@ by-token download public.
   (`edge_sessions`), cookie `agentmesh_edge_session`, HttpOnly/Secure/SameSite=Lax,
   12h. PBKDF2-SHA256 uses 100k iterations (Cloudflare WebCrypto cap); legacy
   240k Python hashes are verified once through the backend and rehashed to 100k.
-- OAuth flow: `/auth/google/start` → Google → `/auth/google/callback` (or
-  `/{project}/auth/google/callback`). Edge console starts use `?edge=1` so the
-  dashboard's Connect button is not intercepted.
+- OAuth flow: `/auth/google/start` → Google → `/auth/google/callback`. The
+  shared callback is registered once in Google Cloud; legacy
+  `/{project}/auth/google/callback` routes remain accepted for in-flight flows
+  but are not generated. Edge console starts use `?edge=1` so the dashboard's
+  Connect button is not intercepted.
 - OAuth scopes are fixed to `openid`, `userinfo.email`, `colaboratory`,
   `drive.readonly`, and `drive.file`. Full `auth/drive` is never requested.
 - Migrated Python/Fernet provider tokens cannot be decrypted at the edge:

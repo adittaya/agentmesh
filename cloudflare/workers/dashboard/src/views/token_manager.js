@@ -212,7 +212,7 @@ export async function handleTokenManagerAction(request, env, authSession, projec
         return redirectWithSession(`${pfx}/connections#google-config`, authSession, env);
       }
       const state = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "");
-      const redirectUri = defaultGoogleRedirectUri(ctx.baseUrl, pfx);
+      const redirectUri = defaultGoogleRedirectUri(ctx.baseUrl);
       authSession.oauth_state = state;
       authSession.oauth_project_id = projectId;
       authSession.oauth_redirect_uri = redirectUri;

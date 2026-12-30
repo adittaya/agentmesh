@@ -3,7 +3,7 @@
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
 import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie, fernetDecrypt } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
-import { GOOGLE_SCOPE_STRING } from "../google_config.js";
+import { defaultGoogleRedirectUri, GOOGLE_SCOPE_STRING } from "../google_config.js";
 
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
@@ -36,7 +36,7 @@ export async function renderConnections({
   const oauthConfig = {
     configured: Boolean(sharedOAuthConfigured),
     client_id: sharedOAuthClientId || "",
-    redirect_uri: `${baseUrl}${projectPrefix || ""}/auth/google/callback`,
+    redirect_uri: defaultGoogleRedirectUri(baseUrl),
     scopes: GOOGLE_SCOPE_STRING,
   };
 
@@ -157,7 +157,7 @@ export async function renderConnections({
         </div>
         <div class="field-group">
           <p class="field-group-title">Redirect and permissions</p>
-          <div class="field"><label for="redirect_uri">Authorized redirect URI</label><div class="input-with-action"><textarea id="redirect_uri" class="input mono" rows="2" readonly>${escapeHtml(oauthConfig.redirect_uri)}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.redirect_uri)}">Copy</button></div><p class="hint">Add this exact URI to the shared Google Cloud OAuth client's Authorized redirect URIs.</p></div>
+          <div class="field"><label for="redirect_uri">Authorized redirect URI (all projects)</label><div class="input-with-action"><textarea id="redirect_uri" class="input mono" rows="2" readonly>${escapeHtml(oauthConfig.redirect_uri)}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.redirect_uri)}">Copy</button></div><p class="hint">Add this exact URI once to the shared Google Cloud OAuth client. It works for every project — creating a new project does not require changing Google Cloud. The project is routed through the signed OAuth session.</p></div>
           <div class="field"><span class="field-label">Required scopes</span><div class="input-with-action"><textarea id="scopes" class="input mono" rows="3" readonly>${escapeHtml(oauthConfig.scopes)}</textarea><button type="button" class="btn btn-sm" data-copy="${escapeHtml(oauthConfig.scopes)}">Copy</button></div><p class="hint">These fixed scopes match the app's Google verification request.</p></div>
         </div>
         <div class="list-actions mt-3">

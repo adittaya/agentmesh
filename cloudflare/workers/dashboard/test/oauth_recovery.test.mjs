@@ -113,7 +113,7 @@ test("Google OAuth start uses shared Worker secrets and ignores project-level co
   }
 });
 
-test("Google OAuth start is project scoped but shares the deployment OAuth client", async () => {
+test("Google OAuth start is project scoped but shares the deployment client and callback", async () => {
   const restore = withMockFetch(async (url) => {
     throw new Error(`Unexpected fetch: ${url}`);
   });
@@ -127,8 +127,57 @@ test("Google OAuth start is project scoped but shares the deployment OAuth clien
     assert.equal(response.status, 302);
     const location = new URL(response.headers.get("location"));
     assert.equal(location.searchParams.get("client_id"), SHARED_CLIENT_ID);
-    assert.equal(location.searchParams.get("redirect_uri"), `${BASE_URL}/ritam-gaming/auth/google/callback`);
+    assert.equal(location.searchParams.get("redirect_uri"), `${BASE_URL}/auth/google/callback`);
     assert.equal(session.oauth_project_id, "ritam-gaming");
+    assert.equal(session.oauth_return_path, "/ritam-gaming/connections");
+    assert.equal(session.oauth_redirect_uri, `${BASE_URL}/auth/google/callback`);
+  } finally {
+    restore();
+  }
+});
+
+test("shared Google callback finishes the flow for the originating project", async () => {
+  let inserted = null;
+  let tokenBody = null;
+  let connQuery = "";
+  const restore = withMockFetch(async (url, method, init) => {
+    if (url.startsWith("https://oauth2.googleapis.com/token")) {
+      tokenBody = new URLSearchParams(String(init.body));
+      return jsonResponse({ access_token: "a", refresh_token: "r", expires_in: 3600, scope: "" });
+    }
+    if (url.startsWith("https://openidconnect.googleapis.com/")) {
+      return jsonResponse({ email: "project@example.com", sub: "sub-project" });
+    }
+    if (url.includes("/rest/v1/provider_connections?")) {
+      connQuery = url;
+      return jsonResponse([]);
+    }
+    if (url.endsWith("/rest/v1/provider_connections") && method === "POST") {
+      inserted = JSON.parse(init.body);
+      return jsonResponse([{}], 201);
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  });
+  try {
+    const session = baseSession({
+      oauth_state: "state-project",
+      oauth_project_id: "ritam-gaming",
+      oauth_return_path: "/ritam-gaming/connections",
+      oauth_redirect_uri: `${BASE_URL}/auth/google/callback`,
+      oauth_created_at: Date.now(),
+    });
+    const request = new Request(`${BASE_URL}/auth/google/callback?code=code-project&state=state-project`);
+    const response = await handleGoogleOAuthCallback(request, baseEnv(), session, "default", {
+      projectPrefix: "",
+      baseUrl: BASE_URL,
+    });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get("location"), "/ritam-gaming/connections");
+    assert.match(connQuery, /project_id=eq\.ritam-gaming/);
+    assert.ok(inserted);
+    assert.equal(inserted.project_id, "ritam-gaming");
+    assert.equal(inserted.account, "project@example.com");
+    assert.equal(tokenBody.get("redirect_uri"), `${BASE_URL}/auth/google/callback`);
   } finally {
     restore();
   }
@@ -484,6 +533,32 @@ test("connections page shows shared client configured when Google connection is 
     assert.match(html, /status-label status-ok">Configured/);
     assert.match(html, /Using the shared Google OAuth client configured in Cloudflare Worker secrets/);
     assert.doesNotMatch(html, /Not configured/);
+  } finally {
+    restore();
+  }
+});
+
+test("connections page shows the same shared redirect URI for every project", async () => {
+  const restore = withMockFetch(async (url) => {
+    if (url.includes("/rest/v1/provider_connections")) return jsonResponse([]);
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+  try {
+    const html = await renderConnections({
+      supabaseUrl: SUPABASE_URL,
+      serviceRoleKey: "service-role-test",
+      projectId: "ritam-gaming",
+      csrfToken: "csrf",
+      baseUrl: BASE_URL,
+      projectPrefix: "/ritam-gaming",
+      secretKey: CURRENT_KEY,
+      sharedOAuthConfigured: true,
+      sharedOAuthClientId: SHARED_CLIENT_ID,
+    });
+    assert.match(html, /Authorized redirect URI \(all projects\)/);
+    assert.match(html, /https:\/\/agentmesh-aoq\.pages\.dev\/auth\/google\/callback/);
+    assert.doesNotMatch(html, /\/ritam-gaming\/auth\/google\/callback/);
+    assert.match(html, /creating a new project does not require changing Google Cloud/);
   } finally {
     restore();
   }

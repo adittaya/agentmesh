@@ -3,6 +3,7 @@
 import { baseLayout, escapeHtml, timeago } from "../templates.js";
 import { validateCsrf, flash, setEncryptedSessionCookie, clearSessionCookie } from "../auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete } from "../supabase.js";
+import { defaultGoogleRedirectUri } from "../google_config.js";
 
 async function redirectWithSession(url, session, env, status = 303) {
   const headers = new Headers({ Location: url });
@@ -61,7 +62,7 @@ export async function renderProjects({
       <div class="list-actions">
         ${!active ? `<form method="POST" action="${projectPrefix}/projects/${escapeHtml(p.id)}/select"><input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}"><button type="submit" class="btn btn-sm btn-primary">Switch</button></form>` : ""}
         <details class="disclosure"><summary>Links &amp; settings</summary><div class="disclosure-body stack">
-          <div class="field"><span class="field-label">Google sign-in redirect for this project</span><div class="copy-field"><code>${escapeHtml(p.oauth_redirect_uri || "")}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(p.oauth_redirect_uri || "")}">Copy</button></div></div>
+          <div class="field"><span class="field-label">Google sign-in redirect (same for all projects)</span><div class="copy-field"><code>${escapeHtml(defaultGoogleRedirectUri(baseUrl))}</code><button type="button" class="btn btn-sm" data-copy="${escapeHtml(defaultGoogleRedirectUri(baseUrl))}">Copy</button></div><p class="hint">Register this once in Google Cloud. New projects reuse it automatically.</p></div>
           <div class="field"><span class="field-label">MCP links for this project</span><div class="list">${endpointsHtml}</div></div>
           <form method="POST" action="${projectPrefix}/projects/${escapeHtml(p.id)}/rename" class="stack">
             <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">

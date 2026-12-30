@@ -30,6 +30,14 @@ export function getSharedGoogleClient(env) {
   return { clientId, clientSecret };
 }
 
-export function defaultGoogleRedirectUri(baseUrl, projectPrefix) {
-  return `${baseUrl}${projectPrefix || ""}/auth/google/callback`;
+export const GOOGLE_CALLBACK_PATH = "/auth/google/callback";
+
+/**
+ * One canonical callback URL shared by every project. Google OAuth requires
+ * exact redirect URI matching and does not support wildcards, so per-project
+ * callback paths would require editing Google Cloud for every new project.
+ * The project is carried in the signed OAuth session/state instead.
+ */
+export function defaultGoogleRedirectUri(baseUrl) {
+  return `${baseUrl}${GOOGLE_CALLBACK_PATH}`;
 }

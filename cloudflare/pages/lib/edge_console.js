@@ -309,9 +309,9 @@ export async function handleGoogleCallback(request, env, url) {
   if (!session) return null;
   const error = url.searchParams.get('error');
   const state = url.searchParams.get('state') || '';
-  // The legacy dashboard starts Google OAuth on the same callback path. Only
+  // The dashboard and edge console share one canonical callback path. Only
   // claim the callback when this edge session has a matching pending state;
-  // otherwise fall through so the backend can finish its own flow.
+  // otherwise fall through so the dashboard can finish its own flow.
   if (!session.oauthState) return null;
   if (!error && !oauthStateValid(session, state)) return null;
   const projectId = session.oauthProject || session.projectId || 'default';
@@ -393,7 +393,7 @@ export function consoleHtml() {
 
     <section class="card">
       <h2>Google OAuth client</h2>
-      <p class="muted">Google OAuth is configured once for the whole deployment with Cloudflare Worker secrets <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code>. No project-level client ID or secret is stored here. Add the redirect URI below to <strong>Authorized redirect URIs</strong> in Google Cloud.</p>
+      <p class="muted">Google OAuth is configured once for the whole deployment with Cloudflare Worker secrets <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code>. No project-level client ID or secret is stored here. Add the single redirect URI below once to <strong>Authorized redirect URIs</strong> in Google Cloud; it works for every project, so new projects need no Google Cloud changes.</p>
       <div class="stack">
         <div class="statusline">Status: <span id="oauth-status">not configured</span></div>
         <label>Redirect URI <input id="redirect_uri" spellcheck="false" readonly></label>

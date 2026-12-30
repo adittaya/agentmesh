@@ -111,7 +111,7 @@ test('shared Google OAuth client comes from Worker secrets and ignores project r
   assert.equal(config.scopes, DEFAULT_GOOGLE_SCOPES);
   assert.equal(
     config.redirect_uri,
-    'https://agentmesh.example/project-a/auth/google/callback',
+    'https://agentmesh.example/auth/google/callback',
   );
   assert.equal(getOAuthSecret(sharedEnv), 'shared-client-secret');
 
@@ -151,14 +151,14 @@ test('authorize URL uses PKCE-free offline consent with a state', () => {
   assert.equal(url.searchParams.get('redirect_uri'), 'https://agentmesh.example/auth/google/callback');
 });
 
-test('default redirect URIs are project scoped', () => {
+test('default redirect URI is shared by all projects', () => {
   assert.equal(
     defaultRedirectUri('agentmesh.example', 'default'),
     'https://agentmesh.example/auth/google/callback',
   );
   assert.equal(
     defaultRedirectUri('agentmesh.example', 'project-a'),
-    'https://agentmesh.example/project-a/auth/google/callback',
+    'https://agentmesh.example/auth/google/callback',
   );
 });
 
