@@ -38,11 +38,13 @@ from sqlalchemy.dialects import postgresql
 
 _PG_DIALECT = postgresql.dialect()
 
-# Tables intentionally owned by SQL migrations rather than SQLAlchemy models.
-# 20261229000000_resilient_supervisor.sql creates these durable-worker tables;
-# the runtime only talks to them through Supabase REST/gateway helpers.
+# Tables intentionally owned by SQL migrations/runtime rather than SQLAlchemy
+# models. 20261229000000_resilient_supervisor.sql creates the durable-worker
+# tables; the runtime only talks to them through Supabase REST/gateway helpers.
+# ``render_keepalive`` is a pre-existing hosted-only heartbeat table kept for
+# backward compatibility with external Render ping jobs.
 DEFAULT_ALLOW_EXTRA_TABLES: frozenset[str] = frozenset(
-    {"ai_supervisor_events", "ai_supervisor_requests"}
+    {"ai_supervisor_events", "ai_supervisor_requests", "render_keepalive"}
 )
 
 

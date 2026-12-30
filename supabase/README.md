@@ -27,8 +27,9 @@ deployments in parity:
 Migrations are additive and replay-safe: fresh installs, legacy databases
 originally created by SQLAlchemy `create_all`, and re-runs of the full chain
 should all converge to the same schema. `ai_supervisor_events` and
-`ai_supervisor_requests` are intentionally migration-owned and allowlisted by
-the parity checker.
+`ai_supervisor_requests` are intentionally migration-owned, and the legacy
+hosted-only `render_keepalive` heartbeat table is preserved for external ping
+jobs; all three are allowlisted by the parity checker.
 
 ## Apply migrations
 
