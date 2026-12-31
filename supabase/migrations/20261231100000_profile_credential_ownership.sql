@@ -18,4 +18,4 @@ UPDATE ai_provider_credentials SET owner_profile_id =
     (SELECT p.id FROM ai_model_profiles p WHERE p.credential_id = ai_provider_credentials.id
      AND p.credential_id IS NOT NULL LIMIT 1)
 WHERE owner_profile_id IS NULL
-AND credential_id IS NOT NULL;
+AND id IS NOT NULL;
