@@ -669,10 +669,15 @@ Fast rules:
 - Committed in this session:
   - `c9dd5d6` (2 files): Select all credential delete fixes (3 bugs fixed in views/ai.js). Provider creation code path reviewed — no code bug found.
   - `155cdab` (1 file): Fixed broken ownership migration — `credential_id` -> `id` in WHERE clause of `20261231100000_profile_credential_ownership.sql:21`.
-- **Deployment status — NOT deployed:**
-  - Wrangler CLI not authenticated (`npx wrangler auth token` returns no token; `wrangler login` requires browser-based OAuth which this environment cannot perform).
-  * Supabase DB not reachable: direct host `db.reogjjrpbqpxiggohtgs.supabase.co` resolves to IPv6 only (no IPv6 connectivity in this environment); pooler host `aws-0-us-east-1.pooler.supabase.com` reachable but user format `postgres.<project_ref>` not recognized (ENOTFOUND).
-  - Migrations fixed and committed but NOT yet applied to the database.
+- **Deployment status — Supabase migrations DEPLOYED:**
+  - Supabase CLI installed and logged in; project `reogjjrpbqpxiggohtgs` linked.
+  - All 4 migrations applied to production via `supabase db push --remote --yes`:
+    - `20261231100000_profile_credential_ownership.sql` (credential_id->id fix applied)
+    - `20261231120000_colab_jobs.sql` (colab_jobs table + claim/reap RPCs)
+    - `20261231121000_colab_job_resume.sql` (colab job resumable claim RPC)
+    - `20261231123000_drive_jobs.sql` (drive_jobs table + claim/reap RPCs)
+  - Verified: `colab_jobs.last_error`, `colab_jobs.progress_message`, `colab_jobs.max_attempts`, `drive_jobs.last_error`, `drive_jobs.progress_message`, `drive_jobs.max_attempts` all exist via Supabase REST API.
+- **Still NOT deployed to Cloudflare Workers:** Wrangler CLI not authenticated (`npx wrangler auth token` returns no token; browser-based `wrangler login` not possible in headless environment). Code is committed on `main` but Worker code changes (gateway fix, MCP prefix fix, token/MCP separation, select-all fix) are not yet live on the deployed Workers.
 - Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
 ### 13.2 What the uncommitted changes add
