@@ -664,10 +664,10 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `22f46ad` ("Fix MCP project-prefix URLs, separate token/MCP concerns, fix gateway deploy blocker", committed 2026-12-31).
-- Working tree: 1 modified tracked file (`cloudflare/workers/dashboard/src/views/ai.js`) plus untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
-- Fixes applied in this session (not yet committed):
-  - **Select all credential delete** (`views/ai.js:261-307,658`): Fixed 3 bugs — (1) `<script>` ran `querySelectorAll` BEFORE checkboxes were rendered (moved script after `renderCredRow` output), (2) inner `<section class="card">` was never closed (invalid HTML), (3) bulk-delete path check `path === "/ai/credentials/bulk-delete"` didn't match project-prefixed paths (changed to `path.endsWith("/ai/credentials/bulk-delete")`).
+- Branch: `main`; HEAD: `c9dd5d6` ("Fix select-all credential delete in AI bulk delete", committed 2026-12-31).
+- Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- Committed in this session (commit `c9dd5d6`, 2 files):
+  - **Select all credential delete** (`views/ai.js:261-307,658`): Fixed 3 bugs — (1) `<script>` ran `querySelectorAll` BEFORE checkboxes were rendered (moved script after credential rows), (2) inner `<section class="card">` was never closed (invalid HTML), (3) bulk-delete path check `path === "/ai/credentials/bulk-delete"` didn't match project-prefixed paths (changed to `path.endsWith("/ai/credentials/bulk-delete")`).
   - **Provider creation** (`views/ai.js:754-790`): Code path reviewed — path matching, form fields, CSRF, and `sbInsert` all correct. Issue may be environment-specific (missing migration, RLS policy, DB error swallowed by catch block redirecting to `${pfx}/ai` instead of providers page). No code change made; verified syntax + all 61 JS tests pass.
 - Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
