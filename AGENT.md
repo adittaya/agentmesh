@@ -664,20 +664,21 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `155cdab` ("Fix broken ownership migration credential_id -> id reference", committed 2026-12-31).
+- Branch: `main`; HEAD: `41a8b77` ("Update AGENT.md checkpoint after Supabase migrations deployed", committed 2026-12-31).
 - Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
-- Committed in this session:
-  - `c9dd5d6` (2 files): Select all credential delete fixes (3 bugs fixed in views/ai.js). Provider creation code path reviewed — no code bug found.
-  - `155cdab` (1 file): Fixed broken ownership migration — `credential_id` -> `id` in WHERE clause of `20261231100000_profile_credential_ownership.sql:21`.
-- **Deployment status — Supabase migrations DEPLOYED:**
-  - Supabase CLI installed and logged in; project `reogjjrpbqpxiggohtgs` linked.
-  - All 4 migrations applied to production via `supabase db push --remote --yes`:
+- **Deployment status — FULLY DEPLOYED:**
+  - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`):
     - `20261231100000_profile_credential_ownership.sql` (credential_id->id fix applied)
     - `20261231120000_colab_jobs.sql` (colab_jobs table + claim/reap RPCs)
     - `20261231121000_colab_job_resume.sql` (colab job resumable claim RPC)
     - `20261231123000_drive_jobs.sql` (drive_jobs table + claim/reap RPCs)
-  - Verified: `colab_jobs.last_error`, `colab_jobs.progress_message`, `colab_jobs.max_attempts`, `drive_jobs.last_error`, `drive_jobs.progress_message`, `drive_jobs.max_attempts` all exist via Supabase REST API.
-- **Still NOT deployed to Cloudflare Workers:** Wrangler CLI not authenticated (`npx wrangler auth token` returns no token; browser-based `wrangler login` not possible in headless environment). Code is committed on `main` but Worker code changes (gateway fix, MCP prefix fix, token/MCP separation, select-all fix) are not yet live on the deployed Workers.
+    - Verified all new columns exist via Supabase REST API.
+  - **Cloudflare Workers** (deployed via `npx wrangler deploy`):
+    - `agentmesh-dashboard` → `https://agentmesh-dashboard.adityazyrogami.workers.dev` (Version ID: ec5a7705-a59b-4192-983b-66fed83c6355, cron `* * * * *` active)
+    - `agentmesh-gateway` → `https://agentmesh-gateway.adityazyrogami.workers.dev` (Version ID: 8c4af65e-f6bb-411b-bd12-5cb4ac869a93)
+  - Committed code changes now live:
+    - Gateway: duplicate `resolveProvider` removed — `node --check` passes, Worker deploys successfully.
+    - Dashboard: MCP project-prefix URLs, token/MCP separation, select-all credential delete fix.
 - Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
 ### 13.2 What the uncommitted changes add

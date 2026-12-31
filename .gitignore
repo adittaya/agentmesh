@@ -64,6 +64,7 @@ cloudflare/workers/sandbox/
 
 # Scratch / temporary work (all scratch belongs in /tmp/opencode, not home)
 tmp/
+supabase/.temp/
 
 # Local secrets and credentials (never commit)
 credential.txt
