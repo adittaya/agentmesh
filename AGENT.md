@@ -664,20 +664,17 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `b2cd7c6` ("Fix project switch not changing active project", committed 2026-12-31).
+- Branch: `main`; HEAD: `ef857e1` ("Fix bulk delete not sending selected credential IDs", committed 2026-12-31).
 - Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
-- **Deployment status — Supabase DEPLOYED, Workers NEED REDEPLOY:**
-  - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`):
-    - `20261231100000_profile_credential_ownership.sql` (credential_id->id fix applied)
-    - `20261231120000_colab_jobs.sql` (colab_jobs table + claim/reap RPCs)
-    - `20261231121000_colab_job_resume.sql` (colab job resumable claim RPC)
-    - `20261231123000_drive_jobs.sql` (drive_jobs table + claim/reap RPCs)
-    - Verified all new columns exist via Supabase REST API.
-  - **Cloudflare Workers** — Dashboard Worker needs redeploy (app.js project switch fix committed but not yet deployed):
-    - `agentmesh-dashboard` → `https://agentmesh-dashboard.adityazyrogami.workers.dev` (Version ID: ec5a7705-a59b-4192-983b-66fed83c6355, cron `* * * * *` active) — STALE, missing project switch fix
-    - `agentmesh-gateway` → `https://agentmesh-gateway.adityazyrogami.workers.dev` (Version ID: 8c4af65e-f6bb-411b-bd12-5cb4ac869a93) — current
-- **Bug fixed** (commit b2cd7c6): Project switch JS handler in `cloudflare/pages/static/js/app.js` kept the current URL path (with old project prefix) after switching, so `getProjectId()` read the stale project from the URL segment instead of the session's newly-set `project_id`. Both form-submit and click handlers now redirect to `/dashboard` without a project prefix, so the session's `project_id` takes effect and the project chip/MCP URLs reflect the newly selected project.
-- Next instruction: **redeploy Dashboard Worker** (run `npx wrangler deploy` in `cloudflare/workers/dashboard/`), then verify project switching works end-to-end.
+- **Deployment status — FULLY DEPLOYED:**
+  - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`): all verified via REST API.
+  - **Cloudflare Workers** (deployed via `npx wrangler deploy`):
+    - `agentmesh-dashboard` → `https://agentmesh-dashboard.adityazyrogami.workers.dev` (cron `* * * * *` active) — redeployed with bulk delete fix + project switch fix
+    - `agentmesh-gateway` → `https://agentmesh-gateway.adityazyrogami.workers.dev` — current
+  - **Bug fixes deployed:**
+    - `b2cd7c6`: Project switch now correctly uses session's `project_id` (redirects to `/dashboard` without stale URL prefix).
+    - `ef857e1`: Bulk delete now sends checked credential IDs — checkboxes live outside the `<form>`, so a submit listener appends checked values as hidden inputs before POST.
+- Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
 ### 13.2 What the uncommitted changes add
 
