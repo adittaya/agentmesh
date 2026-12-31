@@ -302,6 +302,24 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
               }
             });
           });
+
+          // When the delete form submits, append checked checkbox values as
+          // hidden inputs so they are included in the POST body (the checkboxes
+          // live outside the <form> element).
+          const bulkDeleteForm = document.getElementById('bulk-delete-form');
+          if (bulkDeleteForm) {
+            bulkDeleteForm.addEventListener('submit', function () {
+              bulkDeleteForm.querySelectorAll('input[name="credential_ids"]._bd_hidden').forEach((el) => el.remove());
+              document.querySelectorAll('input[name="credential_ids"]:checked').forEach((cb) => {
+                const hidden = document.createElement('input');
+                hidden.type = 'hidden';
+                hidden.name = 'credential_ids';
+                hidden.value = cb.value;
+                hidden.classList.add('_bd_hidden');
+                bulkDeleteForm.appendChild(hidden);
+              });
+            });
+          }
         })();
       </script>
       ` : ""}
