@@ -277,13 +277,16 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
         </div>
       </section>
       ` : ""}
+      ${list.map((c, idx) => renderCredRow(pfx, csrfToken, c, idx)).join("")}
+        </div>
+      </section>
       ${!focusCred ? `
       <script>
         (function() {
           const selectAllBtn = document.getElementById('select-all-toggle');
           const checkboxes = document.querySelectorAll('input[name="credential_ids"]');
           
-          if (selectAllBtn) {
+          if (selectAllBtn && checkboxes.length) {
             selectAllBtn.addEventListener('click', function() {
               const allChecked = Array.from(checkboxes).every(cb => cb.checked);
               checkboxes.forEach(cb => cb.checked = !allChecked);
@@ -302,9 +305,6 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
         })();
       </script>
       ` : ""}
-      ${list.map((c, idx) => renderCredRow(pfx, csrfToken, c, idx)).join("")}
-        </div>
-      </section>
       ${focusCred ? `
         <section class="card mt-4">
           <div class="card-head"><div><h2>Model quotas</h2><p>Edit RPM, RPD, TPM, or concurrency limits per model.</p></div></div>
@@ -655,7 +655,7 @@ export async function handleAiAction(request, env, authSession, projectId, ctx, 
     }
 
     // Bulk delete credentials (with cascade to profiles, tokens, quotas)
-    if (path === "/ai/credentials/bulk-delete") {
+    if (path.endsWith("/ai/credentials/bulk-delete")) {
       const ids = form.getAll("credential_ids");
       if (ids.length === 0) {
         flash(authSession, "Select at least one credential to delete.", "error");
