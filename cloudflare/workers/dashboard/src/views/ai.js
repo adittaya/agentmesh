@@ -139,15 +139,15 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <tbody>
               ${snap.supRequests.slice(0, 15).map((r) => `
                 <tr>
-                  <td><code class="mono">${escapeHtml(String(r.request_id || "").slice(0, 16))}…</code></td>
-                  <td><code>${escapeHtml(r.requested_model || "")}</code></td>
-                  <td>${escapeHtml(r.supervisor_backend || "")}</td>
-                  <td>${escapeHtml(r.provider_status || "")}${r.error_code ? ` <small class="text-danger">(${escapeHtml(r.error_code)})</small>` : ""}</td>
-                  <td>${escapeHtml(r.persistence_status || "")}</td>
-                  <td>${escapeHtml(r.delivery_status || "")}</td>
-                  <td>${Number(r.total_tokens || 0)}</td>
-                  <td>${r.total_ms != null ? `${r.total_ms}ms` : "—"}</td>
-                  <td>${timeago(r.created_at)}</td>
+                  <td data-label="Request ID"><code class="mono">${escapeHtml(String(r.request_id || "").slice(0, 16))}…</code></td>
+                  <td data-label="Model"><code>${escapeHtml(r.requested_model || "")}</code></td>
+                  <td data-label="Backend">${escapeHtml(r.supervisor_backend || "")}</td>
+                  <td data-label="Provider">${escapeHtml(r.provider_status || "")}${r.error_code ? ` <small class="text-danger">(${escapeHtml(r.error_code)})</small>` : ""}</td>
+                  <td data-label="Persistence">${escapeHtml(r.persistence_status || "")}</td>
+                  <td data-label="Delivery">${escapeHtml(r.delivery_status || "")}</td>
+                  <td data-label="Tokens">${Number(r.total_tokens || 0)}</td>
+                  <td data-label="Latency">${r.total_ms != null ? `${r.total_ms}ms` : "—"}</td>
+                  <td data-label="When">${timeago(r.created_at)}</td>
                 </tr>
               `).join("") || `<tr><td colspan="9">No supervised requests recorded yet.</td></tr>`}
             </tbody>
@@ -166,12 +166,12 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       const pCount = snap.profiles.filter((p) => p.provider_key === pk).length;
       return `
         <tr>
-          <td><a href="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(pk)}"><strong>${escapeHtml(pk)}</strong></a></td>
-          <td>${cfg?.name ? escapeHtml(cfg.name) : "Built-in"}</td>
-          <td>${hCount} / ${creds.length}</td>
-          <td>${mCount}</td>
-          <td>${pCount}</td>
-          <td>${cfg?.base_url ? `<code>${escapeHtml(cfg.base_url)}</code>` : "default"}</td>
+          <td data-label="Provider"><a href="${escapeHtml(pfx)}/ai/providers/${encodeURIComponent(pk)}"><strong>${escapeHtml(pk)}</strong></a></td>
+          <td data-label="Type">${cfg?.name ? escapeHtml(cfg.name) : "Built-in"}</td>
+          <td data-label="Healthy Creds">${hCount} / ${creds.length}</td>
+          <td data-label="Models">${mCount}</td>
+          <td data-label="Profiles">${pCount}</td>
+          <td data-label="Base URL">${cfg?.base_url ? `<code>${escapeHtml(cfg.base_url)}</code>` : "default"}</td>
         </tr>
       `;
     }).join("");
@@ -260,7 +260,49 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
       ${renderAiSubnav(pfx, "credentials")}
       <section class="card">
         <div class="list">
-          ${list.map((c) => renderCredRow(pfx, csrfToken, c)).join("") || `<div class="empty"><p>No credentials stored.</p></div>`}
+          ${!focusCred ? `
+      <section class="card">
+        <div class="card-head">
+          <div><h2>All credentials</h2></div>
+          <div class="list-actions">
+            <button type="button" class="btn btn-sm btn-ghost" id="select-all-toggle">Select all</button>
+            <form method="POST" action="${escapeHtml(pfx)}/ai/credentials/bulk-delete" id="bulk-delete-form" data-confirm="Delete selected credentials and all associated quotas, tokens, and profiles. This cannot be undone.">
+              <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+              <button type="submit" class="btn btn-sm btn-danger">Delete selected</button>
+            </form>
+          </div>
+        </div>
+        <div class="card-body">
+          <p class="hint">Check credentials to select them. Each deletion removes the API key, all tokens, and all associated profiles.</p>
+        </div>
+      </section>
+      ` : ""}
+      ${!focusCred ? `
+      <script>
+        (function() {
+          const selectAllBtn = document.getElementById('select-all-toggle');
+          const checkboxes = document.querySelectorAll('input[name="credential_ids"]');
+          
+          if (selectAllBtn) {
+            selectAllBtn.addEventListener('click', function() {
+              const allChecked = Array.from(checkboxes).every(cb => cb.checked);
+              checkboxes.forEach(cb => cb.checked = !allChecked);
+              selectAllBtn.textContent = allChecked ? 'Select all' : 'Deselect all';
+            });
+          }
+          
+          checkboxes.forEach(cb => {
+            cb.addEventListener('change', function() {
+              const allChecked = Array.from(checkboxes).every(cb => cb.checked);
+              if (selectAllBtn) {
+                selectAllBtn.textContent = allChecked ? 'Deselect all' : 'Select all';
+              }
+            });
+          });
+        })();
+      </script>
+      ` : ""}
+      ${list.map((c, idx) => renderCredRow(pfx, csrfToken, c, idx)).join("")}
         </div>
       </section>
       ${focusCred ? `
@@ -316,13 +358,13 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <tbody>
               ${list.map((m) => `
                 <tr>
-                  <td>${escapeHtml(m.provider_key)}</td>
-                  <td><a href="${escapeHtml(pfx)}/ai/models/${encodeURIComponent(m.id)}"><code>${escapeHtml(m.provider_model_id)}</code></a></td>
-                  <td>${escapeHtml(m.display_name || "")}</td>
-                  <td>${m.context_window ? Number(m.context_window).toLocaleString() : "—"}</td>
-                  <td>${m.max_output_tokens ? Number(m.max_output_tokens).toLocaleString() : "—"}</td>
-                  <td><span class="status-label ${m.enabled ? "status-ok" : "status-warn"}">${m.enabled ? "Enabled" : "Disabled"}</span></td>
-                  <td>
+                  <td data-label="Provider">${escapeHtml(m.provider_key)}</td>
+                  <td data-label="Model ID"><a href="${escapeHtml(pfx)}/ai/models/${encodeURIComponent(m.id)}"><code>${escapeHtml(m.provider_model_id)}</code></a></td>
+                  <td data-label="Display Name">${escapeHtml(m.display_name || "")}</td>
+                  <td data-label="Context">${m.context_window ? Number(m.context_window).toLocaleString() : "—"}</td>
+                  <td data-label="Max Out">${m.max_output_tokens ? Number(m.max_output_tokens).toLocaleString() : "—"}</td>
+                  <td data-label="Status"><span class="status-label ${m.enabled ? "status-ok" : "status-warn"}">${m.enabled ? "Enabled" : "Disabled"}</span></td>
+                  <td data-label="Action">
                     <form method="POST" action="${escapeHtml(pfx)}/ai/models/${encodeURIComponent(m.id)}/toggle" class="inline-form">
                       <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
                       <button type="submit" class="btn btn-sm btn-ghost">${m.enabled ? "Disable" : "Enable"}</button>
@@ -439,14 +481,14 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <tbody>
               ${snap.errors.map((e) => `
                 <tr>
-                  <td>${escapeHtml(e.provider_key || "")}</td>
-                  <td><code>${escapeHtml(e.model_id || "")}</code></td>
-                  <td>${escapeHtml(e.stage || "")}</td>
-                  <td><code>${escapeHtml(e.code || "")}</code></td>
-                  <td>${e.status_code || "—"}</td>
-                  <td>${e.occurrences || 1}</td>
-                  <td style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(String(e.message || "").slice(0, 220))}</td>
-                  <td>${timeago(e.updated_at || e.created_at)}</td>
+                  <td data-label="Provider">${escapeHtml(e.provider_key || "")}</td>
+                  <td data-label="Model"><code>${escapeHtml(e.model_id || "")}</code></td>
+                  <td data-label="Stage">${escapeHtml(e.stage || "")}</td>
+                  <td data-label="Code"><code>${escapeHtml(e.code || "")}</code></td>
+                  <td data-label="HTTP">${e.status_code || "—"}</td>
+                  <td data-label="Count">${e.occurrences || 1}</td>
+                  <td data-label="Message" style="max-width:340px;overflow-wrap:anywhere;">${escapeHtml(String(e.message || "").slice(0, 220))}</td>
+                  <td data-label="Updated">${timeago(e.updated_at || e.created_at)}</td>
                 </tr>
               `).join("") || `<tr><td colspan="8">No errors logged.</td></tr>`}
             </tbody>
@@ -483,16 +525,16 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
             <tbody>
               ${snap.supRequests.map((r) => `
                 <tr>
-                  <td><code class="mono">${escapeHtml(String(r.request_id || "").slice(0, 16))}…</code></td>
-                  <td>${escapeHtml(r.execution_mode || "")}</td>
-                  <td><code>${escapeHtml(r.requested_model || "")}</code></td>
-                  <td>${escapeHtml(r.supervisor_backend || "")}</td>
-                  <td>${escapeHtml(r.provider_status || "")}</td>
-                  <td>${escapeHtml(r.persistence_status || "")}</td>
-                  <td>${escapeHtml(r.delivery_status || "")}</td>
-                  <td>${Number(r.total_tokens || 0)}</td>
-                  <td>${r.error_code ? `<code>${escapeHtml(r.error_code)}</code>` : "—"}</td>
-                  <td>${timeago(r.created_at)}</td>
+                  <td data-label="Request ID"><code class="mono">${escapeHtml(String(r.request_id || "").slice(0, 16))}…</code></td>
+                  <td data-label="Mode">${escapeHtml(r.execution_mode || "")}</td>
+                  <td data-label="Model"><code>${escapeHtml(r.requested_model || "")}</code></td>
+                  <td data-label="Backend">${escapeHtml(r.supervisor_backend || "")}</td>
+                  <td data-label="Provider">${escapeHtml(r.provider_status || "")}</td>
+                  <td data-label="Persistence">${escapeHtml(r.persistence_status || "")}</td>
+                  <td data-label="Delivery">${escapeHtml(r.delivery_status || "")}</td>
+                  <td data-label="Tokens">${Number(r.total_tokens || 0)}</td>
+                  <td data-label="Error">${r.error_code ? `<code>${escapeHtml(r.error_code)}</code>` : "—"}</td>
+                  <td data-label="When">${timeago(r.created_at)}</td>
                 </tr>
               `).join("") || `<tr><td colspan="10">No supervised requests recorded yet.</td></tr>`}
             </tbody>
@@ -518,9 +560,12 @@ export async function renderAiPage({ env, ctx, projectId, section, subId = null 
   });
 }
 
-function renderCredRow(pfx, csrfToken, c) {
+function renderCredRow(pfx, csrfToken, c, idx) {
   return `
     <article class="list-item">
+      <label class="checkbox-wrapper" style="margin-right: 12px;">
+        <input type="checkbox" name="credential_ids" value="${escapeHtml(c.id)}">
+      </label>
       <div class="list-main">
         <div>
           <a href="${escapeHtml(pfx)}/ai/credentials/${encodeURIComponent(c.id)}"><strong>${escapeHtml(c.label || c.id)}</strong></a>
@@ -606,6 +651,47 @@ export async function handleAiAction(request, env, authSession, projectId, ctx, 
     if (credDelete) {
       await sbDelete(sbUrl, srk, "ai_provider_credentials", decodeURIComponent(credDelete[1]));
       flash(authSession, "Credential deleted.", "success");
+      return redirectWithSession(`${pfx}/ai/credentials`, authSession, env);
+    }
+
+    // Bulk delete credentials (with cascade to profiles, tokens, quotas)
+    if (path === "/ai/credentials/bulk-delete") {
+      const ids = form.getAll("credential_ids");
+      if (ids.length === 0) {
+        flash(authSession, "Select at least one credential to delete.", "error");
+        return redirectWithSession(`${pfx}/ai/credentials`, authSession, env);
+      }
+      const deleted = [];
+      for (const id of ids) {
+        const credentialId = decodeURIComponent(id);
+        
+        // Find all profiles using this credential
+        const profiles = await sbSelect(sbUrl, srk, "ai_model_profiles", {
+          select: "id",
+          filters: { project_id: `eq.${projectId}`, credential_id: `eq.${credentialId}` },
+        }).catch(() => []);
+        
+        // Delete tokens for all profiles using this credential
+        for (const profile of profiles || []) {
+          await sbDeleteWhere(sbUrl, srk, "ai_profile_tokens", { profile_id: `eq.${profile.id}` });
+        }
+        
+        // Delete quotas for this credential
+        await sbDeleteWhere(sbUrl, srk, "ai_credential_model_quotas", {
+          project_id: `eq.${projectId}`,
+          credential_id: `eq.${credentialId}`,
+        });
+        
+        // Delete the profiles themselves
+        for (const profile of profiles || []) {
+          await sbDelete(sbUrl, srk, "ai_model_profiles", profile.id);
+        }
+        
+        // Finally delete the credential
+        await sbDelete(sbUrl, srk, "ai_provider_credentials", credentialId);
+        deleted.push(credentialId);
+      }
+      flash(authSession, `${deleted.length} credential${deleted.length > 1 ? "s" : ""} deleted with all associated tokens, quotas, and profiles.`, "success");
       return redirectWithSession(`${pfx}/ai/credentials`, authSession, env);
     }
 

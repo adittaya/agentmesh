@@ -187,6 +187,28 @@ button {
   cursor: pointer;
 }
 
+/* Remove the legacy double-tap-zoom delay on interactive elements. Pinch
+   zoom stays available; the viewport meta never disables it. */
+button,
+a,
+summary,
+label,
+input,
+select,
+textarea,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  a,
+  button,
+  summary,
+  [role="button"] {
+    -webkit-tap-highlight-color: var(--focus-ring);
+  }
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -621,11 +643,26 @@ h3 {
 /* ── Cards and lists ───────────────────────────────────────────────────── */
 .card {
   margin-top: 14px;
-  overflow: hidden;
+  /* Cards never clip their content: long tokens and URLs wrap (overflow-wrap
+     below), tables scroll inside .table-wrap, and textareas auto-grow. */
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+
+/* Long values must wrap inside cards instead of overflowing on phones. */
+.card-head,
+.card-body,
+.list,
+.empty {
+  overflow-wrap: anywhere;
+}
+
+/* Flush direct children keep their corners inside the card's rounded border. */
+.card > .panel--full,
+.card > .table-wrap {
+  border-radius: calc(var(--radius) - 1px);
 }
 
 .card--narrow {
@@ -1031,6 +1068,7 @@ textarea.input[aria-invalid="true"] {
   padding: 12px;
   overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--input-bg);
@@ -2283,6 +2321,7 @@ details.disclosure > .disclosure-body {
 .table-wrap {
   overflow-x: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
@@ -2802,7 +2841,15 @@ body.sheet-open .bottom-nav > .more-sheet > summary {
 .danger-text { color: var(--danger); }
 .search-empty { padding: 18px; color: var(--muted); font-size: 0.8rem; text-align: center; }
 .mono, code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-textarea.input { min-height: 84px; resize: vertical; }
+textarea.input {
+  min-height: 84px;
+  max-height: 70vh;
+  resize: vertical;
+  /* Auto-grow to fit content (Baseline 2026); older browsers keep the
+     scrollable textarea fallback. */
+  field-sizing: content;
+  overflow-wrap: anywhere;
+}
 fieldset.field { margin: 0; padding: 0; border: 0; }
 fieldset.field legend { padding: 0 0 5px; color: var(--muted); font-size: var(--fs-label); font-weight: 700; letter-spacing: 0.04em; }
 
@@ -3812,6 +3859,22 @@ body.sheet-open .bottom-nav > .more-sheet > .more-panel {
 .input-with-action > .input {
   flex: 1;
   min-width: 0;
+}
+
+/* Phones: the field gets a full row and the action button drops below it. */
+@media (max-width: 560px) {
+  .input-with-action {
+    flex-wrap: wrap;
+  }
+
+  .input-with-action > .input {
+    flex: 1 1 100%;
+  }
+
+  .input-with-action > .btn,
+  .input-with-action > .token-toggle {
+    margin-left: auto;
+  }
 }
 
 .field > .field-error {

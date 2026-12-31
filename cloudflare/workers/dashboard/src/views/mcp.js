@@ -1,6 +1,6 @@
 /** MCP connections page (port of app/routers/dashboard.py GET /mcp). */
 
-import { baseLayout, escapeHtml } from "../templates.js";
+import { baseLayout, escapeHtml, projectUrlPrefix } from "../templates.js";
 import { sbSelect } from "../supabase.js";
 
 export async function renderMcp({
@@ -16,7 +16,9 @@ export async function renderMcp({
   environment = "production",
   staticVersion = "0000000000",
 }) {
-  const pfx = projectPrefix || "";
+  // Derive the URL prefix from the active project, not from the current URL:
+  // project switching updates session.project_id while keeping the page path.
+  const pfx = projectUrlPrefix(projectId) || projectPrefix || "";
   let keys = [];
   try {
     const rows = await sbSelect(

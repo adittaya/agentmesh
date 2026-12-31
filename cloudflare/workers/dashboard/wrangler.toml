@@ -25,5 +25,9 @@ DASHBOARD_AUTH_ENABLED = "false"
 #   GOOGLE_CLIENT_ID         – deployment-wide Google OAuth Web client ID
 #   GOOGLE_CLIENT_SECRET     – deployment-wide Google OAuth Web client secret
 
+# Cron Trigger: processes queued long-running Colab MCP jobs (colab_jobs).
+[triggers]
+crons = ["* * * * *"]
+
 [observability]
 enabled = true

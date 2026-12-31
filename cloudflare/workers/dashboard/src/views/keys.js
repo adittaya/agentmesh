@@ -79,15 +79,10 @@ export async function renderKeys({
             <button type="button" class="btn btn-sm" data-copy="${escapeHtml(newKey.raw)}">Copy</button>
           </div>
         </div>
-        ${newKey.mcpUrl ? `
         <div class="field">
-          <span class="field-label">MCP capability URL</span>
-          <div class="copy-field">
-            <code>${escapeHtml(newKey.mcpUrl)}</code>
-            <button type="button" class="btn btn-sm" data-copy="${escapeHtml(newKey.mcpUrl)}">Copy</button>
-          </div>
+          <span class="field-label">AI profile base URLs</span>
+          <p class="hint">Each AI profile exposes its own base URL at <code>${escapeHtml(baseUrl)}/${escapeHtml(projectId)}/p/{profile-slug}/v1</code>. Open <a href="${escapeHtml(pfx)}/ai/profiles">AI profiles</a> to copy a profile base URL and mint a bearer token for it.</p>
         </div>
-        ` : ""}
       </div>
     </section>
   ` : "";
@@ -97,7 +92,7 @@ export async function renderKeys({
       <div>
         <p class="eyebrow">Agent &amp; API</p>
         <h1>Access keys</h1>
-        <p class="page-subtitle">Least-privilege bearer credentials and MCP capability links for <code>${escapeHtml(projectId)}</code>.</p>
+        <p class="page-subtitle">Least-privilege bearer credentials for AI infrastructure for <code>${escapeHtml(projectId)}</code>. Tokens authenticate against AI profile base URLs — MCP endpoints are public and need no key.</p>
         <p class="status-summary">
           <span class="status-label status-ok">${activeCount} active</span>
           <span class="status-label">${keys.length} total</span>
@@ -151,7 +146,7 @@ export async function renderKeys({
       <div class="card-head">
         <div>
           <h2>Issued keys</h2>
-          <p>Revoking a key blocks API and MCP access immediately.</p>
+          <p>Revoking a key blocks AI infrastructure API access immediately.</p>
         </div>
       </div>
       <div class="table-wrap">

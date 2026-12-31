@@ -132,6 +132,7 @@ export async function renderConnections({
   };
 
   const body = `
+    <div class="connections-page">
     <header class="page-head">
       <div>
         <p class="eyebrow">Workspace</p>
@@ -217,6 +218,7 @@ export async function renderConnections({
         }).join("") || `<div class="empty"><strong>No GitHub accounts yet</strong><p>Add one above to use GitHub through AgentMesh.</p><a class="btn btn-sm btn-primary" href="#github-config">Add GitHub account</a></div>`}
       </div>
     </section>
+    </div>
   `;
 
   return baseLayout({

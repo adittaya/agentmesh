@@ -353,7 +353,7 @@ export function consoleHtml() {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AgentMesh edge console</title>
 <link rel="stylesheet" href="/console/app.css">
 </head>
@@ -472,8 +472,10 @@ export function consoleCss() {
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; }
 body {
   min-height: 100vh;
+  min-height: 100dvh;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background: radial-gradient(1200px 600px at 10% -10%, #16304a 0%, transparent 60%), var(--bg);
   color: var(--text);
@@ -501,7 +503,7 @@ label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
 label.inline { display: inline-flex; align-items: center; gap: 10px; }
 input, select {
   width: 100%; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--line);
-  background: #0b1220; color: var(--text); font-size: 14px; outline: none;
+  background: #0b1220; color: var(--text); font-size: 16px; outline: none;
 }
 input:focus, select:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
 label.inline select { width: auto; min-width: 180px; }
@@ -530,7 +532,7 @@ button.danger { background: transparent; border-color: rgba(248,113,113,.4); col
 .connection .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
 .badge { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .badge.active { color: var(--accent); border-color: rgba(94,234,212,.45); }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 13px; line-height: 1.9; padding-left: 18px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); font-size: 13px; line-height: 1.9; padding-left: 18px; max-width: 100%; overflow-wrap: anywhere; }
 .storage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .storage-stat { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: #0b1220; }
 .storage-stat .v { font-size: 20px; font-weight: 700; }
@@ -552,9 +554,20 @@ button.danger { background: transparent; border-color: rgba(248,113,113,.4); col
 .token { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 .hidden { display: none !important; }
 @media (max-width: 620px) {
+  .topbar { padding: calc(12px + env(safe-area-inset-top)) 16px 12px; }
+  main { padding: 20px 14px calc(48px + env(safe-area-inset-bottom)); }
+  .card { padding: 18px 16px; }
+  h1 { font-size: 21px; }
   .toolbar { flex-wrap: wrap; }
   .connection { flex-wrap: wrap; }
 }
+@media (pointer: coarse) {
+  button, .button { min-height: 44px; }
+  input, select { min-height: 48px; }
+  .storage-row button { min-height: 40px; padding: 9px 12px; font-size: 13px; }
+  a, button { -webkit-tap-highlight-color: rgba(94, 234, 212, 0.16); }
+}
+button, .button, a, summary, input, select, textarea { touch-action: manipulation; }
 `;
 }
 

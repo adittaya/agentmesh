@@ -9,6 +9,11 @@
 export const APP_NAME = "AgentMesh";
 export const CURRENT_YEAR = new Date().getFullYear();
 
+/** URL prefix for the active project (port of app/templating.py project_prefix). */
+export function projectUrlPrefix(projectId) {
+  return projectId && projectId !== "default" ? `/${encodeURIComponent(projectId)}` : "";
+}
+
 /** Escape HTML special characters. */
 export function escapeHtml(unsafe) {
   if (unsafe == null) return "";
@@ -153,6 +158,7 @@ export function authLayout({
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F4F5F2">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentMesh">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="description" content="Sign in to AgentMesh or set up your account.">
@@ -258,6 +264,7 @@ export function baseLayout({
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F4F5F2">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="AgentMesh">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="description" content="AgentMesh — manage accounts, integrations and agent connections in one place.">

@@ -688,6 +688,292 @@ const ARTIFACT_TOOLS = [
   },
 ];
 
+// Colab tools exposed publicly at /Collab/MCP (and /<project>/Collab/MCP).
+// Calls are executed server-side by the Cloudflare Dashboard Worker, which uses
+// the project's connected Google account. No AgentMesh token is required.
+function colabTool(name, description, properties = {}, required = []) {
+  return {
+    name,
+    description,
+    inputSchema: {
+      type: 'object',
+      properties,
+      ...(required.length ? { required } : {}),
+    },
+  };
+}
+const S = (description) => ({ type: 'string', description });
+const I = (description) => ({ type: 'integer', description });
+const B = (description) => ({ type: 'boolean', description });
+const ASYNC_PROP = B('Queue as a background job and return a job_id immediately. Poll with colab_job_status.');
+
+const COLAB_TARGET_PROPS = {
+  runtime: S('Colab runtime resource name, e.g. runtimes/{id}.'),
+  runtime_name: S('Alternative runtime resource name.'),
+  session: S('Colab session resource name, e.g. runtimes/{r}/sessions/{s}.'),
+};
+
+const COLAB_TOOLS = [
+  colabTool('colab_start_runtime', 'Start a Colab runtime.', {
+    runtime: { type: 'object', description: 'Runtime definition with runtimeSpec {variant, accelerator, shape}.' },
+    requestId: S('Optional UUID v4 request id.'),
+    runtimeId: S('Optional caller-supplied runtime id.'),
+  }),
+  colabTool('colab_list_runtimes', 'List available Colab runtimes.'),
+  colabTool('colab_get_runtime', 'Retrieve information about a runtime.', {
+    name: S('Runtime resource name, e.g. runtimes/{id}.'),
+    runtime: S('Alternative runtime id.'),
+    runtime_name: S('Alternative runtime resource name.'),
+    parent: S('Alternative parent resource name.'),
+  }),
+  colabTool('colab_check_gpu', 'Inspect available GPU runtime specs.'),
+  colabTool('colab_create_session', 'Create a Python execution session in a runtime.', {
+    parent: S('Parent runtime, e.g. runtimes/{id}.'),
+    sessionId: S('Optional session id (ignored).'),
+  }, ['parent']),
+  colabTool('colab_execute_code', 'Execute Python code in a Colab runtime or session. Long timeouts (90s or more) are queued as background jobs automatically unless async=false.', {
+    ...COLAB_TARGET_PROPS,
+    code: S('Python source to execute.'),
+    executionId: S('Optional execution id for resuming a previous run.'),
+    timeout_seconds: I('Optional timeout in seconds for long-running executions.'),
+    async: ASYNC_PROP,
+  }, ['code']),
+  colabTool('colab_get_execution', 'Retrieve status and result of a code execution.', {
+    ...COLAB_TARGET_PROPS,
+    code: S('Python source to execute or resume.'),
+    executionId: S('Optional execution id for resuming a previous run.'),
+  }, ['code']),
+  colabTool('colab_install_packages', 'Install Python packages in a runtime with pip.', {
+    ...COLAB_TARGET_PROPS,
+    packages: { description: 'Package names or pip specifiers.', oneOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string' }] },
+    executionId: S('Optional execution id.'),
+  }, ['packages']),
+  colabTool('colab_upload_file', 'Upload a text or base64 file to a runtime.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Destination path inside the runtime (content/...).'),
+    name: S('Runtime resource name.'),
+    content: S('Text content to upload.'),
+    content_base64: S('Base64 content to upload.'),
+    format: S('Content format: text or base64.'),
+  }, ['path']),
+  colabTool('colab_upload_file_from_agent_file', 'Upload an AgentMesh artifact file into a Colab runtime.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Destination path inside the runtime (content/...).'),
+    name: S('Runtime resource name.'),
+    file_token: S('AgentMesh artifact token.'),
+    max_bytes: I('Maximum bytes to transfer (default 5242880).'),
+  }, ['path', 'file_token']),
+  colabTool('colab_download_file', 'Download a file from a Colab runtime. Large files are saved to AgentMesh storage.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Path of the file in the runtime.'),
+    name: S('Runtime resource name.'),
+    encoding: S('Output encoding: text or base64.'),
+    save_to_dropzone: B('Store the file in AgentMesh storage and return a download URL.'),
+    expires_in: S('Retention when saved: 1d, 7d, 30d or never.'),
+  }, ['path']),
+  colabTool('colab_list_sessions', 'List active sessions in a runtime.', { parent: S('Parent runtime, e.g. runtimes/{id}.') }, ['parent']),
+  colabTool('colab_delete_session', 'Delete a Colab session.', { name: S('Session resource name.') }, ['name']),
+  colabTool('colab_stop_runtime', 'Stop and delete a Colab runtime.', { name: S('Runtime resource name.'), allowMissing: B('Treat an already-deleted runtime as success.') }, ['name']),
+  colabTool('colab_get_subscription', 'Check the connected Colab subscription tier.'),
+  colabTool('colab_run_parallel', 'Run independent code tasks in parallel.', {
+    tasks: { type: 'array', description: 'Independent tasks: {name, code, session, runtime, timeout}.', items: { type: 'object' } },
+    runtime: S('Default runtime/session target for tasks.'),
+    max_concurrency: I('Maximum tasks running at once (default 4).'),
+    timeout: I('Default per-task timeout in seconds.'),
+    async: ASYNC_PROP,
+  }, ['tasks']),
+  colabTool('colab_execute_script', 'Execute a script from inline code, a URL or a runtime path.', {
+    ...COLAB_TARGET_PROPS,
+    code: S('Python source to execute.'),
+    script: S('Alias of code.'),
+    url: S('http(s) URL to download and execute.'),
+    file_token: S('AgentMesh artifact token whose text is executed.'),
+    path: S('Optional runtime script path to execute.'),
+    async: ASYNC_PROP,
+  }),
+  colabTool('colab_download_file_to_dropzone', 'Download a runtime file into AgentMesh storage.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Path of the file in the runtime.'),
+    name: S('Runtime resource name.'),
+    expires_in: S('Retention: 1d, 7d, 30d or never.'),
+  }, ['path']),
+  colabTool('colab_upload_file_from_url', 'Download a URL and upload it to a runtime path.', {
+    ...COLAB_TARGET_PROPS,
+    url: S('http(s) URL to download.'),
+    path: S('Destination path inside the runtime (content/...).'),
+    name: S('Runtime resource name.'),
+    max_bytes: I('Maximum inline bytes (default 5242880).'),
+  }, ['url', 'path']),
+  colabTool('colab_list_files', 'List files in a Colab session (names and sizes only).', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Directory path inside the runtime (default content/).'),
+  }),
+  colabTool('colab_file_info', 'Get file size and SHA-256 computed inside Colab.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('File path inside the runtime.'),
+  }, ['path']),
+  colabTool('colab_read_range', 'Read a bounded byte range of a file (max 1 MB per call).', {
+    ...COLAB_TARGET_PROPS,
+    path: S('File path inside the runtime.'),
+    offset: I('Byte offset to start reading.'),
+    max_bytes: I('Max bytes to return (1-1000000).'),
+    encoding: S('Content encoding: text or base64.'),
+  }, ['path']),
+  colabTool('colab_write_chunk', 'Write one chunk to a file (append, overwrite or at-offset).', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Destination path inside the runtime.'),
+    mode: S('Write mode: append, overwrite or offset.'),
+    offset: I('Byte offset for mode=offset.'),
+    content: S('Text chunk content.'),
+    content_base64: S('Base64 chunk content.'),
+  }, ['path']),
+  colabTool('colab_manage_file', 'Copy, move, delete or create a directory inside Colab.', {
+    ...COLAB_TARGET_PROPS,
+    action: S('One of: copy, move, delete, mkdir.'),
+    source: S('Source path inside the runtime.'),
+    dest: S('Destination path (copy/move).'),
+  }, ['action', 'source']),
+  colabTool('colab_grep_files', 'Search file contents inside Colab (capped match previews).', {
+    ...COLAB_TARGET_PROPS,
+    paths: { type: 'array', items: { type: 'string' }, description: 'Files/directories to search.' },
+    path: S('Single path to search.'),
+    pattern: S('Regular expression pattern.'),
+    case_sensitive: B('Case-sensitive matching.'),
+    max_matches: I('Max matches to return (1-100).'),
+  }, ['pattern']),
+  colabTool('colab_zip_files', 'Zip files/directories inside Colab.', {
+    ...COLAB_TARGET_PROPS,
+    sources: { type: 'array', items: { type: 'string' }, description: 'Files/directories to archive.' },
+    dest: S('Destination zip path (default content/archive.zip).'),
+  }, ['sources']),
+  colabTool('colab_unzip_file', 'Extract a zip archive inside Colab.', {
+    ...COLAB_TARGET_PROPS,
+    archive: S('Zip archive path inside the runtime.'),
+    dest_dir: S('Extraction directory (default content/extracted).'),
+  }, ['archive']),
+  colabTool('colab_system_info', 'Get Python version, CPU, disk, memory and installed packages from Colab.', COLAB_TARGET_PROPS),
+  colabTool('colab_run_file', 'Execute an existing script file in a Colab session.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('Script path inside the runtime.'),
+    args: { type: 'array', items: { type: 'string' }, description: 'Arguments for sys.argv[1:].' },
+    async: ASYNC_PROP,
+  }, ['path']),
+  colabTool('colab_upload_file_to_dropzone', 'Upload a Colab file straight to AgentMesh storage.', {
+    ...COLAB_TARGET_PROPS,
+    path: S('File path inside the runtime.'),
+    filename: S('Artifact file name.'),
+    expires_in: S('Retention: 1d, 7d, 30d or never.'),
+  }, ['path']),
+  colabTool('colab_fetch_url_to_dropzone', 'Download a URL inside Colab and upload it straight to AgentMesh storage.', {
+    ...COLAB_TARGET_PROPS,
+    url: S('http(s) URL to download inside Colab.'),
+    filename: S('Artifact file name.'),
+    path: S('Destination path inside the runtime.'),
+    expires_in: S('Retention: 1d, 7d, 30d or never.'),
+  }, ['url']),
+  colabTool('colab_job_status', 'Get status, progress and result of a background Colab job.', {
+    job_id: S('Job id returned by an async Colab tool call.'),
+  }, ['job_id']),
+  colabTool('colab_job_cancel', 'Cancel a pending background Colab job.', {
+    job_id: S('Job id to cancel.'),
+  }, ['job_id']),
+  colabTool('colab_job_list', 'List recent background Colab jobs for this project.', {
+    status: S('Optional status filter: pending, running, completed, failed, cancelled.'),
+    limit: I('Maximum jobs to return (1-50).'),
+  }),
+];
+
+// All Colab tool names accepted by /Collab/MCP: website tool names plus the
+// canonical Colab MCP tool names.
+const COLAB_TOOL_NAMES = new Set([
+  ...COLAB_TOOLS.map((tool) => tool.name),
+  'colab_create_runtime', 'colab_delete_runtime', 'colab_list_runtime_specs',
+  'create_runtime', 'list_runtimes', 'get_runtime', 'delete_runtime',
+  'create_session', 'list_sessions', 'delete_session', 'execute_code',
+  'get_subscription', 'list_runtime_specs',
+]);
+
+// Google Drive tools exposed publicly at /Drive/MCP (and /<project>/Drive/MCP).
+// Calls run server-side in the Cloudflare Dashboard Worker with the project's
+// connected Google account. No AgentMesh token is required.
+const DRIVE_FILE_ID = S('Exact Drive file ID from search_files, list_recent_files or the user prompt.');
+const DRIVE_PAGE_PROPS = {
+  pageSize: I('Maximum number of files to return (1-1000, default 100).'),
+  pageToken: S('Token from a previous response for pagination.'),
+  excludeContentSnippets: B('Exclude generated content snippets from the response.'),
+};
+const DRIVE_ASYNC_PROP = B('Queue as a background job and return a job_id immediately. Poll with drive_job_status.');
+const DRIVE_TOOLS = [
+  colabTool('drive_search_files', 'Search Drive files with a structured query (name, fullText, mimeType, owner, ...).', {
+    query: S("Structured Drive query, e.g. \"title contains 'Report' and modifiedTime > '2024-01-01T00:00:00Z'\". String values must be single-quoted."),
+    ...DRIVE_PAGE_PROPS,
+    async: DRIVE_ASYNC_PROP,
+  }, ['query']),
+  colabTool('drive_list_recent_files', 'List recent Drive files sorted by recency or last modification.', {
+    orderBy: S('Sort order: recency (default), lastModified or lastModifiedByMe.'),
+    ...DRIVE_PAGE_PROPS,
+    async: DRIVE_ASYNC_PROP,
+  }),
+  colabTool('drive_get_file_metadata', 'Get metadata for a Drive file by file ID.', {
+    fileId: DRIVE_FILE_ID,
+    excludeContentSnippets: B('Exclude content snippets.'),
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_get_file_permissions', 'List the sharing permissions of a Drive file.', {
+    fileId: DRIVE_FILE_ID,
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_read_file_content', 'Read a Drive file\'s content as text.', {
+    fileId: DRIVE_FILE_ID,
+    includeComments: B('Inline comment threads in the returned text.'),
+    exportMimeType: S('Export MIME type for Google native files (ignored otherwise).'),
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_download_file_content', 'Download a Drive file\'s content. Small files return base64; files over 4 MB, or any file with save_to_dropzone=true, are saved to AgentMesh storage and returned as a download_url.', {
+    fileId: DRIVE_FILE_ID,
+    exportMimeType: S('Export MIME type for Google native files (ignored otherwise).'),
+    save_to_dropzone: B('Save the file to AgentMesh storage and return a download_url instead of inline base64 (automatic for files over 4 MB).'),
+    expires_in: S('Storage retention when saved: 1d, 7d, 30d or never (default 7d).'),
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_create_file', 'Create or upload a file in Drive. Content is optional.', {
+    title: S('Title of the new file.'),
+    textContent: S('UTF-8 text content to upload (preferred for text files).'),
+    base64Content: S('Base64 encoded content for non-UTF8 files.'),
+    contentMimeType: S('MIME type of the uploaded content; required when content is provided.'),
+    parentId: S('Parent folder ID (defaults to My Drive).'),
+    disableConversionToGoogleType: B('Keep the original content MIME type instead of converting.'),
+    async: DRIVE_ASYNC_PROP,
+  }, ['title']),
+  colabTool('drive_copy_file', 'Copy an existing Drive file.', {
+    fileId: DRIVE_FILE_ID,
+    title: S("Title for the copy (defaults to 'Copy of <original title>')."),
+    parentId: S('Destination folder ID (defaults to the original file\'s parent).'),
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_delete_file', 'Permanently delete a Drive file by ID.', {
+    fileId: DRIVE_FILE_ID,
+    async: DRIVE_ASYNC_PROP,
+  }, ['fileId']),
+  colabTool('drive_job_status', 'Get status, progress and result of a background Drive job.', {
+    job_id: S('Job id returned by an async Drive tool call.'),
+  }, ['job_id']),
+  colabTool('drive_job_cancel', 'Cancel a pending background Drive job.', {
+    job_id: S('Job id to cancel.'),
+  }, ['job_id']),
+  colabTool('drive_job_list', 'List recent background Drive jobs for this project.', {
+    status: S('Optional status filter: pending, running, completed, failed, cancelled.'),
+    limit: I('Maximum jobs to return (1-50).'),
+  }),
+];
+
+// Drive tool names accepted at /Drive/MCP: website names plus canonical names.
+const DRIVE_TOOL_NAMES = new Set([
+  ...DRIVE_TOOLS.map((tool) => tool.name),
+  'search_files', 'list_recent_files', 'get_file_metadata', 'get_file_permissions',
+  'read_file_content', 'download_file_content', 'create_file', 'copy_file', 'delete_file',
+]);
+
 function mcpResult(id, result) { return json({ jsonrpc: '2.0', result, id: id ?? null }); }
 function mcpError(id, code, message) { return json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null }); }
 
@@ -896,6 +1182,20 @@ export function mcpProjectForPath(path) {
   return MCP_INTEGRATION_ROOTS.has(first) ? '' : first;
 }
 
+function mcpPathExposesColab(pathname) {
+  if (pathname === '/Collab/MCP' || pathname === '/MCP' || pathname === '/mcp') return true;
+  const match = pathname.match(/^\/([^/]+)\/(?:Collab\/)?MCP$/);
+  return !!(match && !MCP_INTEGRATION_ROOTS.has(decodeURIComponent(match[1])));
+}
+
+function mcpPathExposesDrive(pathname) {
+  if (pathname === '/Drive/MCP' || pathname === '/MCP' || pathname === '/mcp') return true;
+  const driveMatch = pathname.match(/^\/([^/]+)\/Drive\/MCP$/);
+  if (driveMatch) return !MCP_INTEGRATION_ROOTS.has(decodeURIComponent(driveMatch[1]));
+  const generic = pathname.match(/^\/([^/]+)\/MCP$/);
+  return !!(generic && !MCP_INTEGRATION_ROOTS.has(decodeURIComponent(generic[1])));
+}
+
 export async function handleMcp(request, env, url, projectId = 'default') {
   let body;
   try { body = await request.json(); } catch { return mcpError(null, -32700, 'Parse error'); }
@@ -912,7 +1212,14 @@ export async function handleMcp(request, env, url, projectId = 'default') {
   }
   if (method === 'ping') return mcpResult(id, {});
   if (method === 'tools/list') {
-    return mcpResult(id, { tools: ARTIFACT_TOOLS });
+    const exposeColab = mcpPathExposesColab(url.pathname);
+    const exposeDrive = mcpPathExposesDrive(url.pathname);
+    const tools = [
+      ...ARTIFACT_TOOLS,
+      ...(exposeColab ? COLAB_TOOLS : []),
+      ...(exposeDrive ? DRIVE_TOOLS : []),
+    ];
+    return mcpResult(id, { tools });
   }
   if (method === 'tools/call') {
     const name = params?.name;
@@ -1113,6 +1420,60 @@ export async function handleMcp(request, env, url, projectId = 'default') {
       }
       if (name === 'system_fix_guide' || name === 'agentmesh_system_fix_guide') {
         return await handleSystemFixGuide(id, args, env, url, projectId);
+      }
+      // Colab tools: forwarded to the Dashboard Worker's public Colab bridge.
+      // No AgentMesh authorization token is needed; the project's connected
+      // Google account authorizes the call.
+      if (COLAB_TOOL_NAMES.has(name) && env.DASHBOARD_WORKER_URL) {
+        let upstream;
+        try {
+          upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/colab/mcp`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              project_id: projectId,
+              tool: name,
+              arguments: args && typeof args === 'object' ? args : {},
+              public_origin: publicOrigin(url),
+            }),
+          });
+        } catch (err) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Colab bridge unavailable: ${String(err?.message || err)}` }) }], isError: true });
+        }
+        const data = await upstream.json().catch(() => null);
+        if (!data) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Colab bridge failed (${upstream.status}).` }) }], isError: true });
+        }
+        if (data.ok) return mcpResult(id, data.result || {});
+        const code = typeof data.error?.code === 'number' ? data.error.code : -32000;
+        return mcpError(id, code, data.error?.message || 'Colab tool failed.');
+      }
+      // Google Drive tools: forwarded to the Dashboard Worker's public Drive bridge.
+      // No AgentMesh authorization token is needed; the project's connected
+      // Google account authorizes the call.
+      if (DRIVE_TOOL_NAMES.has(name) && env.DASHBOARD_WORKER_URL) {
+        let upstream;
+        try {
+          upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/drive/mcp`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              project_id: projectId,
+              tool: name,
+              arguments: args && typeof args === 'object' ? args : {},
+              public_origin: publicOrigin(url),
+            }),
+          });
+        } catch (err) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Drive bridge unavailable: ${String(err?.message || err)}` }) }], isError: true });
+        }
+        const data = await upstream.json().catch(() => null);
+        if (!data) {
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Drive bridge failed (${upstream.status}).` }) }], isError: true });
+        }
+        if (data.ok) return mcpResult(id, data.result || {});
+        const code = typeof data.error?.code === 'number' ? data.error.code : -32000;
+        return mcpError(id, code, data.error?.message || 'Drive tool failed.');
       }
       return mcpError(id, -32601, `Unknown tool: ${name}`);
     } catch (err) {
@@ -1393,6 +1754,27 @@ export default {
       }
     }
 
+    // ── Public Colab async job status: GET /api/v1/colab/jobs/{id} ───────
+    // No auth token required. Returns the job row (status, progress, result).
+    const colabJobMatch = path.match(/^\/api\/v1\/colab\/jobs\/([^/]+)$/);
+    if (colabJobMatch && request.method === 'GET' && env.DASHBOARD_WORKER_URL) {
+      try {
+        const jobId = decodeURIComponent(colabJobMatch[1]);
+        const projectId = requestUrl.searchParams.get('project_id') || 'default';
+        const target = new URL(
+          `/internal/colab/jobs/${encodeURIComponent(jobId)}?project_id=${encodeURIComponent(projectId)}`,
+          env.DASHBOARD_WORKER_URL,
+        );
+        const upstream = await fetch(target, { method: 'GET', headers: { accept: 'application/json' } });
+        return new Response(upstream.body, {
+          status: upstream.status,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      } catch (err) {
+        return json({ ok: false, error: { code: 'colab_job_status_error', message: String(err?.message || err) } }, 502);
+      }
+    }
+
     // ── Route Colab execution routes to Colab Worker ─────────────────────
     // /api/v1/colab/* is served by the standalone Colab Worker for Colab GPU
     // execution. The /api/v1 prefix is
@@ -1472,6 +1854,24 @@ export default {
       }
     }
 
+
+    // Public Drive job status polling (no AgentMesh token needed).
+    const driveJobMatch = path.match(/^\/api\/v1\/drive\/jobs\/([^/]+)$/);
+    if (driveJobMatch && request.method === 'GET' && env.DASHBOARD_WORKER_URL) {
+      try {
+        const target = new URL(
+          `/internal/drive/jobs/${driveJobMatch[1]}${requestUrl.search}`,
+          String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, ''),
+        );
+        const upstream = await fetch(target.toString(), { method: 'GET', headers: { accept: 'application/json' } });
+        return new Response(upstream.body, {
+          status: upstream.status,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        });
+      } catch (err) {
+        return json({ ok: false, error: { code: 'drive_job_status_failed', message: String(err?.message || err) } }, 502);
+      }
+    }
 
     // ── Route Integrations API routes to Integrations Worker ────────────────
     // GitHub, Google Drive, and Universal API calls are proxied to the

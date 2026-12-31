@@ -13,30 +13,45 @@ const CSRF_SESSION_KEY = "_csrf_token";
 const FLASH_SESSION_KEY = "_flashes";
 const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
 
+/** Cache derived session keys per SECRET_KEY so each isolate pays PBKDF2 once, not on every request. */
+const derivedKeyCache = new Map();
+
 /** Derive a 32-byte encryption key from SECRET_KEY (SHA-256, matching Python _fernet). */
 export async function deriveKeys(secretKey) {
-  const keyMaterial = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secretKey),
-    { name: "PBKDF2", hash: "SHA-256" },
-    false,
-    ["deriveKey"]
-  );
-  const encKey = await crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: new TextEncoder().encode("agentmesh-session-enc"), iterations: 100000, hash: "SHA-256" },
-    keyMaterial,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"]
-  );
-  const signKey = await crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: new TextEncoder().encode("agentmesh-session-sig"), iterations: 100000, hash: "SHA-256" },
-    keyMaterial,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"]
-  );
-  return { encKey, signKey };
+  const cacheKey = String(secretKey ?? "");
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+  const pending = (async () => {
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secretKey),
+      { name: "PBKDF2", hash: "SHA-256" },
+      false,
+      ["deriveKey"]
+    );
+    const encKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: new TextEncoder().encode("agentmesh-session-enc"), iterations: 100000, hash: "SHA-256" },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    const signKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: new TextEncoder().encode("agentmesh-session-sig"), iterations: 100000, hash: "SHA-256" },
+      keyMaterial,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign", "verify"]
+    );
+    return { encKey, signKey };
+  })();
+  derivedKeyCache.set(cacheKey, pending);
+  try {
+    return await pending;
+  } catch (err) {
+    derivedKeyCache.delete(cacheKey);
+    throw err;
+  }
 }
 
 /** Encrypt + sign a JSON session value into a cookie string. */

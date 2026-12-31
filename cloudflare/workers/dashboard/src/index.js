@@ -38,7 +38,7 @@ import {
   fernetEncrypt,
 } from "./auth.js";
 import { sbSelect, sbInsert, sbUpdate, sbDelete, sbGetById, sbCount } from "./supabase.js";
-import { baseLayout, APP_NAME, CURRENT_YEAR, escapeHtml, timeago } from "./templates.js";
+import { baseLayout, projectUrlPrefix, APP_NAME, CURRENT_YEAR, escapeHtml, timeago } from "./templates.js";
 import { renderLogin } from "./views/login.js";
 import { renderSignup } from "./views/signup.js";
 import { renderDashboard } from "./views/dashboard.js";
@@ -57,6 +57,8 @@ import { renderWorkspacePage } from "./views/workspace.js";
 import { handleGoogleOAuthStart, handleGoogleOAuthCallback } from "./views/google_oauth.js";
 import { renderPublicHome, renderPrivacyPolicy, renderTermsOfService } from "./views/public_pages.js";
 import { getSharedGoogleClient } from "./google_config.js";
+import { handleColabMcpCall, handleColabJobStatusHttp, runPendingColabJobs } from "./colab_mcp.js";
+import { handleDriveMcpCall, handleDriveJobStatusHttp, runPendingDriveJobs } from "./drive_mcp.js";
 
 const SESSION_COOKIE_NAME = "agentmesh_session";
 const SESSION_TTL_SECONDS = 12 * 60 * 60;
@@ -79,14 +81,6 @@ function getProjectId(path, session) {
   return (session && session.project_id) || DEFAULT_PROJECT_ID;
 }
 
-function getProjectPrefix(path) {
-  const segments = path.split("/").filter(Boolean);
-  if (segments.length >= 2 && !RESERVED_ROOT_SEGMENTS.has(segments[0])) {
-    return `/${encodeURIComponent(segments[0])}`;
-  }
-  return "";
-}
-
 function getBaseUrl(request) {
   const forwardedHost = request.headers.get("x-forwarded-host");
   if (forwardedHost) {
@@ -103,8 +97,8 @@ function getBaseUrl(request) {
 const sessionByRequest = new WeakMap();
 
 async function buildContext(request, env, session, path, extra = {}) {
-  const projectPrefix = getProjectPrefix(path);
   const projectId = getProjectId(path, session);
+  const projectPrefix = projectUrlPrefix(projectId);
   const baseUrl = getBaseUrl(request);
   if (session) sessionByRequest.set(request, session);
   const csrfToken = session ? getCsrfToken(session) : "";
@@ -245,6 +239,29 @@ async function handleDashboard(request, env, _executionCtx) {
         }
       } catch (_) {}
       return new Response(JSON.stringify({ valid: false, error: { message: "Invalid or missing API token.", code: "invalid_token" } }), { status: 401, headers: { "content-type": "application/json" } });
+    }
+
+    // ── Public Colab MCP bridge (called by Cloudflare Pages /Collab/MCP) ──
+    // No AgentMesh authorization token is required. The project's connected
+    // Google account (Supabase provider_connections) authorizes Colab calls.
+    if (path === "/internal/colab/mcp" && method === "POST") {
+      return await handleColabMcpCall(request, env);
+    }
+    // ── Public Google Drive MCP bridge (called by Cloudflare Pages /Drive/MCP) ──
+    // No AgentMesh authorization token is required. The project's connected
+    // Google account (Supabase provider_connections) authorizes Drive calls.
+    if (path === "/internal/drive/mcp" && method === "POST") {
+      return await handleDriveMcpCall(request, env);
+    }
+    // Plain HTTP status polling for background Drive jobs (public, read-only).
+    const driveJobStatusMatch = path.match(/^\/internal\/drive\/jobs\/([^/]+)$/);
+    if (driveJobStatusMatch && method === "GET") {
+      return await handleDriveJobStatusHttp(request, env, decodeURIComponent(driveJobStatusMatch[1]));
+    }
+    // Plain HTTP status polling for background Colab jobs (public, read-only).
+    const colabJobStatusMatch = path.match(/^\/internal\/colab\/jobs\/([^/]+)$/);
+    if (colabJobStatusMatch && method === "GET") {
+      return await handleColabJobStatusHttp(request, env, decodeURIComponent(colabJobStatusMatch[1]));
     }
 
     // ── Public AI instance MCP info endpoint (/AI/:slug/MCP) ──────
@@ -555,7 +572,7 @@ async function handleDashboard(request, env, _executionCtx) {
             supabaseUrl: env.SUPABASE_URL,
             serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
             projectId,
-            newKey: { record, raw, mcpUrl: `${ctx.baseUrl}${ctx.projectPrefix}/MCP?token=${raw}` },
+            newKey: { record, raw },
           });
           return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
         } catch (err) {
@@ -1087,5 +1104,18 @@ export default {
     } catch {
       return response;
     }
+  },
+  // Cron Trigger (every minute): run queued long-running Colab MCP jobs.
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(
+      runPendingColabJobs(env, 4).catch((err) => {
+        console.error("colab jobs cron failed", err);
+      }),
+    );
+    ctx.waitUntil(
+      runPendingDriveJobs(env, 4).catch((err) => {
+        console.error("drive jobs cron failed", err);
+      }),
+    );
   },
 };

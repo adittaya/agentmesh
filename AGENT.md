@@ -1,8 +1,9 @@
 # AgentMesh — Unified Agent & Operations Guide
 
-> **Updated 2026-12-26** — profile-centric AI gateway, profile bearer tokens,
-> OpenAI/Anthropic client compatibility, BIC-free client API URLs, HEAD health
-> checks, and the `test-gemini` launcher. See §13 for today's change log.
+> **Updated 2026-12-31** — standing AGENT.md update + session-continuity rule
+> (`AGENTS.md` + global `~/.config/opencode/AGENTS.md`), and analysis of the
+> uncommitted public Colab/Drive MCP bridge, async job queues, mobile CSS/layout
+> polish, and bulk credential deletion. See §13 for the exact session checkpoint.
 
 AgentMesh is an MCP bridge, AI gateway, and control plane for AI agents. It gives
 clients a stable JSON/HTTPS surface for OpenAI-compatible and Anthropic model
@@ -618,6 +619,28 @@ Fast rules:
 
 ## 12. Decisions and open items
 
+- **Standing rule — workspace layout:** the home code directory
+  (`/home/adityahalder829/agentmesh`) is for **saving code only**. All other
+  work (probes, downloads, screenshots, logs, scratch, temporary reports) goes
+  in `/tmp/opencode` (currently `/tmp/opencode/agentmesh-tmp/`), and **all
+  build/test caches** go to temp via `TMPDIR=/tmp/opencode`,
+  `XDG_CACHE_HOME=/tmp/opencode/cache`, and pytest
+  `-o cache_dir=/tmp/opencode/pytest_cache`. `scripts/cleanup_home.sh` uses
+  `/tmp/opencode` by default; `tmp/` is git-ignored.
+- **Standing rule — public MCP is intentionally unauthenticated.** Every MCP
+  endpoint (`/MCP`, `/Collab/MCP`, `/Drive/MCP`, `/{project_id}/...`, and any
+  future integration MCP) is public by design: no AgentMesh bearer token, no
+  session, no API key. The owner connects a Google account (or another
+  provider), selects the project, and publishes the public MCP URL; calls run
+  with that project's connected account and encrypted server-side credentials.
+  MCP can expose **any** connected capability (Google Colab, Google Drive, and
+  future integrations), not just one fixed tool group. **Never "fix" public MCP
+  by adding bearer/session authentication, and never narrow it to a single
+  provider.** What still matters inside this model: honoring explicit
+  integration/tool disable toggles, never trusting caller-supplied origins or
+  URLs for server-side fetches/byte uploads, protecting backend SQL RPCs from
+  the public Supabase anon key, bounding memory/time, and making async jobs
+  reliable.
 - Keep Cloudflare Pages `https://agentmesh-aoq.pages.dev` as the web UI, OAuth
   callback host, and client AI API origin. The live website and API are
   Cloudflare-native with no Render runtime dependency.
@@ -629,3 +652,75 @@ Fast rules:
   in §7.
 - Operational history, migration counts, and completed phases were folded into
   this guide; no separate memory/TODO/documentary files are needed.
+
+---
+
+## 13. Session continuity and change log (2026-12-31)
+
+> **Standing rule:** every session MUST update this section before finishing.
+> OpenCode loads the standing instructions from `AGENTS.md` (project) and
+> `~/.config/opencode/AGENTS.md` (global). A new session resumes from this
+> section plus `git status`; chat history is not a source of truth.
+
+### 13.1 Exact checkpoint
+
+- Branch: `main`; HEAD: `9e61cbf` ("Use one canonical Google OAuth callback for all projects", 2026-12-30 20:06 UTC).
+- Working tree: 13 modified tracked files, 1 deleted (`storage/drops/.gitkeep`), plus untracked sources listed below. Nothing from this session is committed or deployed yet.
+- Modified: `.gitignore`, `AGENT.md`, `cloudflare/pages/_worker.js`, `cloudflare/pages/lib/edge_console.js`, `cloudflare/pages/static/css/app.css`, `cloudflare/workers/dashboard/src/{auth.js,index.js,templates.js,views/ai.js,views/agent_guide.js,views/connections.js,views/keys.js,views/mcp.js}`, `cloudflare/workers/dashboard/wrangler.toml`, `cloudflare/workers/gateway/src/index.js`.
+- New source/config: `AGENTS.md`, `cloudflare/workers/dashboard/src/colab_mcp.js` (1810 lines), `cloudflare/workers/dashboard/src/drive_mcp.js` (1259 lines), `cloudflare/pages/test/mobile_css.test.mjs`, `cloudflare/workers/dashboard/test/{mobile_layout.test.mjs,mcp_project_urls.test.mjs}`, `supabase/migrations/20261231100000_profile_credential_ownership.sql`, `20261231120000_colab_jobs.sql`, `20261231121000_colab_job_resume.sql`, `20261231123000_drive_jobs.sql`, `scripts/cleanup_home.sh`.
+- Untracked scratch / non-source in home: `ACR_RESEARCH_REPORT.md`, `audit_acr.py`, `client` (empty), `credential.env` (empty), `ID` (empty), `Web`, `Supabase_credential.env`. The old `tmp/` (live probes, screenshots, `INFRA_TEST_RESULTS.md`) was moved to `/tmp/opencode/agentmesh-tmp/` and `tmp/` added to `.gitignore`.
+- User-confirmed rules (2026-12-31): **public MCP is intentional** — no auth, project-scoped to the connected Google account, any capability (Colab, Drive, future integrations); and **home is for code only, all other work + build caches in `/tmp/opencode`**. Recorded in §12 and `AGENTS.md`.
+- User report (2026-12-31): after switching the active project to `ritam-gaming`, the "MCP connections" page still displayed unprefixed MCP URLs (`/MCP`, `/Collab/MCP`, …) which route to `default` on Pages. **Fixed** — `projectPrefix` now derives from the active `projectId` (ports `app/templating.py`).
+- User instruction (2026-12-31): access keys/tokens are for AI infrastructure only — each AI profile provides its own base URL (`/p/{project}/{slug}/v1`) — NOT for public MCP. **Applied** — separated token/MCP concerns across the dashboard.
+- Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
+
+### 13.2 What the uncommitted changes add
+
+- **Public Colab + Drive MCP bridges** (`cloudflare/pages/_worker.js`, `cloudflare/workers/dashboard/src/index.js`, `colab_mcp.js`, `drive_mcp.js`): `tools/list` on `/Collab/MCP`, `/Drive/MCP`, `/MCP`, `/mcp`, and project-prefixed paths now advertises `COLAB_TOOLS` / `DRIVE_TOOLS` in addition to `ARTIFACT_TOOLS`; `tools/call` forwards to `/internal/colab/mcp` and `/internal/drive/mcp` on the Dashboard Worker using the project's connected Google account, with no AgentMesh bearer token. Public HTTP polling proxies `/api/v1/colab/jobs/{id}` and `/api/v1/drive/jobs/{id}` map to `/internal/{colab,drive}/jobs/{id}`.
+- **Durable async job queues**: `colab_jobs` and `drive_jobs` tables with RLS, `SECURITY DEFINER` claim/reap RPCs, `async: true` tool submission, `*_job_status` / `*_job_cancel` / `*_job_list` MCP tools, and Dashboard Worker cron `* * * * *` (`wrangler.toml`) running `runPendingColabJobs(env, 4)` and `runPendingDriveJobs(env, 4)`. `20261231121000_colab_job_resume.sql` redefines the claim RPC to exclude sessions already active in the same invocation and supports resumable executions.
+- **Mobile/layout polish**: `app.css` (`touch-action: manipulation`, `.card` no longer clips, `overflow-wrap: anywhere`, `field-sizing: content` textareas, `.input-with-action` stacking at ≤560px, thin scrollbars), `edge_console.js` (viewport-fit, 100dvh, 16px inputs, safe-area padding, 44/48px touch targets), `templates.js` (`mobile-web-app-capable`), `views/ai.js` (`data-label` on stacked table cells), `views/connections.js` (`.connections-page` wrapper). New assertion tests in `cloudflare/pages/test/mobile_css.test.mjs` and `cloudflare/workers/dashboard/test/mobile_layout.test.mjs`.
+- **Dashboard auth**: `auth.js` caches PBKDF2-derived WebCrypto keys per `SECRET_KEY` in `derivedKeyCache`.
+- **AI credentials bulk delete**: `views/ai.js` adds select-all checkboxes, `POST /ai/credentials/bulk-delete`, and cascading deletion of tokens/quotas/profiles.
+- **Gateway**: `gateway/src/index.js` has a duplicate `resolveProvider` helper (broken).
+- **MCP connections project prefix fix**: `templates.js:projectUrlPrefix(projectId)` (port of `app/templating.py:159-164`) now derives `projectPrefix` from the active project in `index.js:buildContext` and `views/mcp.js:renderMcp`, instead of from the URL path. Switching project updates `session.project_id` while keeping `/mcp` unprefixed (`views/projects.js:140-143`, `cloudflare/pages/static/js/app.js:828-834`), so the URL table now shows `/ritam-gaming/MCP`, `/ritam-gaming/Collab/MCP`, `/ritam-gaming/Drive/MCP`, etc. — all of which Pages resolves to `ritam-gaming` via `mcpProjectForPath` and `mcpIntegrationProjectMatch` (`cloudflare/pages/_worker.js:1177-1183,1625-1628`). Default project stays unprefixed.
+- **Token/MCP separation (user instruction)**: access keys/tokens are for AI infrastructure only — each AI profile provides its own base URL (`/p/{project}/{slug}/v1`) — NOT for public MCP.
+  - `index.js:575`: removed `mcpUrl: ...?token=${raw}` from newly created keys (MCP needs no token).
+  - `views/keys.js`: removed "MCP capability URL" block; subtitle now says bearer credentials are for AI infrastructure and MCP is public; revoke hint says "blocks AI infrastructure API access"; added AI profile base URL hint.
+  - `views/agent_guide.js`: Path 1 is now public MCP with no token; Path 2 covers AI infrastructure with bearer token + per-profile base URL; `renderAgentMd` documents MCP as authentication-none and AI infra as bearer-token-only.
+  - MCP design rule (§12) unchanged: public, tokenless, any capability.
+
+### 13.3 Known breakages and risks (exact locations)
+
+> **Scope rule (§12):** tokenless public MCP, project-scoped execution with the
+> connected Google account, and any-capability tool exposure (Colab, Drive, and
+> future integrations) are **intended design**, not vulnerabilities. Items
+> below are defects *within* that model.
+
+1. **Deploy blocker — Gateway syntax error:** `cloudflare/workers/gateway/src/index.js` declares `resolveProvider` twice (`:362` and `:818`, identical bodies). `node --check` fails with `SyntaxError: Identifier 'resolveProvider' has already been declared`. Remove one copy (keep the one after `DEFAULT_PROJECT` at `:818`).
+2. **Broken migration:** `supabase/migrations/20261231100000_profile_credential_ownership.sql:17-21` references `ai_provider_credentials.credential_id`, which does not exist (the PK is `id`; see `20261121000000_ai_core_schema.sql:56-81`). `owner_profile_id` is not used anywhere in `cloudflare/`.
+3. **Job RPCs lack `GRANT EXECUTE TO service_role`:** `20261231120000_colab_jobs.sql:66`, `20261231121000_colab_job_resume.sql:42`, `20261231123000_drive_jobs.sql:65,95` `REVOKE ... FROM PUBLIC` without granting to `service_role` (compare `20261231000004_retention_cleanup.sql:133-140`), so RPC calls fail `42501` and the JS CAS fallbacks are used instead.
+4. **AI bulk-delete UI/handler problems:** `cloudflare/workers/dashboard/src/views/ai.js:261-307` nests a `<section class="card">`, `<script>`, and form inside `<div class="list">` inside another `<section class="card">`; `renderCredRow` (`:563`) renders a checkbox on the credential detail page too; `:658` matches only `/ai/credentials/bulk-delete`, so project-prefixed POSTs fail with "Unsupported AI action"; `:665-693` deletes credential IDs without verifying `project_id` ownership; trailing whitespace flagged by `git diff --check`.
+5. **Public bridge defects (both bridges audited; no-auth is by design):** caller-supplied `public_origin` (`drive_mcp.js:1121`, `colab_mcp.js:1681,1782`) drives server-side fetches and presigned PUTs of Colab/Drive file bytes → SSRF / exfiltration to an arbitrary host (fix: ignore client origin, pin `env.PUBLIC_BASE_URL`, validate S3 presign host). Explicit admin disable toggles fail open on `.catch(() => [])` (`drive_mcp.js:1144-1174`; `colab_mcp.js:1704-1726`), queued jobs skip gates at execution (`drive_mcp.js:1010`), and `colab` job-control tools bypass gates entirely (`colab_mcp.js:1684-1692`) — disabling an integration/tool must actually disable it. `drive_mcp.js:670-674` calls `/api/v1/agent/uploads/multipart/abort`, which `cloudflare/pages/_worker.js:1641-1669` does not implement; `saveDropzoneStream` fails on unknown-size exports (`drive_mcp.js:591-623`); `normalizeQuery` (`:283`) rewrites `'title'` inside quoted strings; `redirect: "manual"` with no 3xx follow (`:198`, `:475`).
+6. **Colab bridge/job specifics (`colab_mcp.js`, migrations `20261231120000` / `20261231121000`):**
+   - RPC grants: `REVOKE ... FROM PUBLIC` without revoking `anon`/`authenticated` or granting `service_role`, plus attacker-controlled `p_status` in `claim_next_colab_job` and 60s reaper floor — either public DoS of jobs via anon key or permanent fallback to CAS PATCH. Add `auth.role()` guard, hardcode `status='pending'`, floor lease ≥900s.
+   - Lease/budget: `claimed_at` never heartbeated, `MAX_TIMEOUT_MS=840000` vs `JOB_LEASE_SECONDS=870` → live jobs reaped and their results silently dropped (`updateRunning` ignores 0 rows); cron 15-min limit can be exceeded (`:24-27,1459-1465,1532-1606`).
+   - Session serialization: `claimedSessions` is per-invocation; `M121` excludes only `pending` rows and has `NULL <> ALL(...)` predicate that skips runtime-only jobs once exclusions are non-empty (`:30-34`, `CM:1657-1662`).
+   - Retries: `callUpstream` retries only HTTP 429 (throws on timeout/network/5xx, `:383-446`); `processColabJob` retries only when `canReattach` (`:1555-1566`), so non-resumable async jobs fail on first transient error while `max_attempts=3` is dead.
+   - Timeout floor bug `Math.max(timeoutMs, timeoutSeconds*1000)` ignores explicit `timeout_seconds < 300` (`:371`, `:902`); `wantsAsync` misreads `run_parallel`'s per-task `timeout` (`:1736-1739`); upstream `isError:true` treated as job success (`:461,912,1541-1550`); `installPackages` double-wrapped (`:1011`).
+   - `jobPublicView` always exposes `progress_message` containing live stdout (`CM:1306,472-483,1508-1516`), leaking results on unauthenticated status; unbounded `.text()`/`.arrayBuffer()` reads on remote URLs and runtime files (`:680,725,750,765`) risk Worker OOM; many fetches have no `AbortSignal` timeout.
+   - FS snippet safety: `_p` allows `/content` base (`:787`) so `manage_file delete` can `rmtree('/content')` (`:1143`); `__unzip_file__` lacks zip-slip/zip-bomb protection (`:1248`); snippets lack outer try/finally so real tracebacks become `colab_exec_marker_missing` (`:845-857`); `decodeMcpText` doesn't join multi-line SSE `data:` and `callUpstream` ignores 3xx (`:153-190,397,447`).
+   - `resolveAccessToken` (`:253-322`) ignores `status`, can select under-scoped `google_drive` rows, races on refresh-token rotation, and uses `env.SECRET_KEY || "default-secret"`; `last_error` written on anonymous policy rejections (write amplification). Pages bridge drops `error.data` and lacks fetch timeout (`_worker.js:1430-1449`); `tools/list` advertises Colab tools even without `DASHBOARD_WORKER_URL`.
+7. **Accidental deletion:** `scripts/cleanup_home.sh:38` (`find storage/drops -mindepth 1 -delete`) removed `storage/drops/.gitkeep`; restore it and make cleanup preserve `.gitkeep`.
+8. **Python test env:** `python -m pytest tests/ -q` → 555 passed, 3 failed (`tests/test_app.py::test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `tests/test_projects.py::test_deleting_project_removes_stored_file_bytes`) with `assert 404 == 200` on download. Local `.env` sets `SUPABASE_STORAGE_ENABLED=true`; these failures are environment-driven, not from the current diff.
+9. **Credential hygiene:** `Web` (Google OAuth client secret), `Supabase_credential.env` (Supabase keys), and `/tmp/opencode/agentmesh-tmp/*probe.mjs` + `seed_default_colab_profile.sh` (live login password and service keys) must never be committed. `Web`, `Supabase_credential.env`, `credential.env`, and `tmp/` are now git-ignored; delete the in-home credential files and rotate exposed credentials.
+
+### 13.4 Verification results at checkpoint
+
+- `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail** (4 new tests in `cloudflare/workers/dashboard/test/mcp_project_urls.test.mjs`; was 57 pass before this fix).
+- `node --test cloudflare/workers/gateway/test/*.mjs`: **15 pass, 0 fail** (does not import `gateway/src/index.js`).
+- `find cloudflare -name '*.js' ... | xargs -0 -n1 node --check`: **fails only on `cloudflare/workers/gateway/src/index.js:818`** (duplicate `resolveProvider`).
+- `python -m pytest tests/ -q`: **555 pass, 3 fail** (see 13.3.8).
+- `git diff --check`: trailing whitespace in `views/ai.js` lines 285, 293, 667, 673, 678, 684, 689.
+- Workspace cleanup applied: `tmp/` moved to `/tmp/opencode/agentmesh-tmp/`, `.pytest_cache`/`.ruff_cache`/`.wrangler/cache` removed from home, `.gitignore` updated, `scripts/cleanup_home.sh` default build dir set to `/tmp/opencode`; JS tests re-verified with `TMPDIR=/tmp/opencode XDG_CACHE_HOME=/tmp/opencode/cache` (57 pass).
+- Read-only deep audits completed for `colab_mcp.js` (1810 lines) and `drive_mcp.js` (1259 lines) covering OAuth, job queues, SQL RPCs, public bridge security, and external API calls; condensed findings are in 13.3.5–13.3.6.
+- Reproduced via `/tmp/opencode/agentmesh-tmp/repro_mcp_prefix.mjs`: before fix, `/mcp` with session `project_id: ritam-gaming` showed 7 unprefixed `data-copy` URLs; after fix all 7 are `/ritam-gaming/...`. `node --check` passed on all 4 changed/new Dashboard JS files. Pages edge resolution verified for all 7 generated paths.

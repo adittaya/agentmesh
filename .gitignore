@@ -62,9 +62,15 @@ cloudflare/workers/integrations/
 cloudflare/workers/sandbox-orchestrate/
 cloudflare/workers/sandbox/
 
+# Scratch / temporary work (all scratch belongs in /tmp/opencode, not home)
+tmp/
+
 # Local secrets and credentials (never commit)
 credential.txt
 Supabase
+Supabase_credential.env
+credential.env
+Web
 codex-launcher.py
 cloudflare-credentials.local.json
 render-credentials.local.json
