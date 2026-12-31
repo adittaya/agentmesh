@@ -825,13 +825,10 @@
       closeProjectMenu(false);
       queueToast("Switched to " + name, "success");
       showToast("Switched to " + name, "success");
-      // The fetch already consumed the flash; keep the current path (including
-      // any /{project_id}/ prefix) and never re-add ?switched=1.
-      const next = new URL(window.location.href);
-      const segments = next.pathname.split("/").filter(Boolean);
-      if (segments[0] === "projects" && segments[2] === "select") next.pathname = "/projects";
-      next.searchParams.delete("switched");
-      window.location.assign(next.toString());
+      // The fetch already consumed the flash. Redirect to the dashboard root
+      // WITHOUT a project prefix so getProjectId() uses the session's
+      // newly-set project_id instead of the stale URL path segment.
+      window.location.assign("/dashboard");
     } catch (error) {
       console.error(error);
       showToast("Could not switch project. Try again.", "error");
@@ -860,11 +857,9 @@
       const label = "Switched to " + (option.textContent.trim() || "project");
       queueToast(label, "success");
       showToast(label, "success");
-      const next = new URL(window.location.href);
-      const segments = next.pathname.split("/").filter(Boolean);
-      if (segments[0] === "projects" && segments[2] === "select") next.pathname = "/projects";
-      next.searchParams.delete("switched");
-      window.location.assign(next.toString());
+      // Redirect to dashboard root without a project prefix so the session's
+      // newly-set project_id is used instead of the stale URL path segment.
+      window.location.assign("/dashboard");
     } catch (error) {
       console.error(error);
       showToast("Could not switch project. Try again.", "error");
