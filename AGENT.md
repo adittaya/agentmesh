@@ -664,14 +664,16 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `9e61cbf` ("Use one canonical Google OAuth callback for all projects", 2026-12-30 20:06 UTC).
-- Working tree: 13 modified tracked files, 1 deleted (`storage/drops/.gitkeep`), plus untracked sources listed below. Nothing from this session is committed or deployed yet.
-- Modified: `.gitignore`, `AGENT.md`, `cloudflare/pages/_worker.js`, `cloudflare/pages/lib/edge_console.js`, `cloudflare/pages/static/css/app.css`, `cloudflare/workers/dashboard/src/{auth.js,index.js,templates.js,views/ai.js,views/agent_guide.js,views/connections.js,views/keys.js,views/mcp.js}`, `cloudflare/workers/dashboard/wrangler.toml`, `cloudflare/workers/gateway/src/index.js`.
-- New source/config: `AGENTS.md`, `cloudflare/workers/dashboard/src/colab_mcp.js` (1810 lines), `cloudflare/workers/dashboard/src/drive_mcp.js` (1259 lines), `cloudflare/pages/test/mobile_css.test.mjs`, `cloudflare/workers/dashboard/test/{mobile_layout.test.mjs,mcp_project_urls.test.mjs}`, `supabase/migrations/20261231100000_profile_credential_ownership.sql`, `20261231120000_colab_jobs.sql`, `20261231121000_colab_job_resume.sql`, `20261231123000_drive_jobs.sql`, `scripts/cleanup_home.sh`.
-- Untracked scratch / non-source in home: `ACR_RESEARCH_REPORT.md`, `audit_acr.py`, `client` (empty), `credential.env` (empty), `ID` (empty), `Web`, `Supabase_credential.env`. The old `tmp/` (live probes, screenshots, `INFRA_TEST_RESULTS.md`) was moved to `/tmp/opencode/agentmesh-tmp/` and `tmp/` added to `.gitignore`.
+- Branch: `main`; HEAD: `22f46ad` ("Fix MCP project-prefix URLs, separate token/MCP concerns, fix gateway deploy blocker", committed 2026-12-31).
+- Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- Committed in this session (25 files, +4553/−118):
+  - Fixed gateway deploy blocker: removed duplicate `resolveProvider` (`cloudflare/workers/gateway/src/index.js:362`).
+  - MCP project-prefix URLs: `templates.js:projectUrlPrefix(projectId)` + `index.js:buildContext` + `views/mcp.js:renderMcp` now derive `projectPrefix` from active `projectId`, not URL path. `/mcp` shows `/ritam-gaming/MCP`, `/ritam-gaming/Collab/MCP`, etc. after project switch.
+  - Token/MCP separation: access keys/tokens are for AI infrastructure only (per-profile base URLs `/p/{project}/{slug}/v1`), NOT for public MCP. Removed `mcpUrl?token=` from keys page and agent guide; added AI profile base URL hints.
+  - Added 4 MCP project URL regression tests (`cloudflare/workers/dashboard/test/mcp_project_urls.test.mjs`).
+  - Workspace layout + public-MCP standing rules in `AGENTS.md` and `~/.config/opencode/AGENTS.md`.
+  - All prior uncommitted changes (Colab/Drive MCP bridges, job queues, migrations, mobile polish, AI bulk delete, auth caching, CSS/layout).
 - User-confirmed rules (2026-12-31): **public MCP is intentional** — no auth, project-scoped to the connected Google account, any capability (Colab, Drive, future integrations); and **home is for code only, all other work + build caches in `/tmp/opencode`**. Recorded in §12 and `AGENTS.md`.
-- User report (2026-12-31): after switching the active project to `ritam-gaming`, the "MCP connections" page still displayed unprefixed MCP URLs (`/MCP`, `/Collab/MCP`, …) which route to `default` on Pages. **Fixed** — `projectPrefix` now derives from the active `projectId` (ports `app/templating.py`).
-- User instruction (2026-12-31): access keys/tokens are for AI infrastructure only — each AI profile provides its own base URL (`/p/{project}/{slug}/v1`) — NOT for public MCP. **Applied** — separated token/MCP concerns across the dashboard.
 - Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
 ### 13.2 What the uncommitted changes add
