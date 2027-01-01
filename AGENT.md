@@ -1344,3 +1344,40 @@ Tested `https://agentmesh-v15c.onrender.com` (Render backend) using real-browser
 
 **Next:** None — bulk delete is available both on `/keys` (platform-wide) and `/ai/providers/{provider.key}` (per-provider).
 
+---
+
+## 13.18 Dedicated bulk delete tab on Access Keys page (2027-01-01)
+
+**Implemented:** Dedicated "Bulk Delete" tab on the Access Keys page (`/keys`) with tabbed interface for managing and deleting multiple API keys at once.
+
+**Changes:**
+
+| Change | File |
+|--------|------|
+| Rewrite keys.html with tabbed interface (View Keys \| Bulk Delete) | `app/templates/keys.html` |
+| Add CSS for tab interface, bulk delete card, status badges, animations | `cloudflare/pages/static/css/app.css` |
+
+**Template features:**
+- Tabbed interface: "View Keys" tab shows individual key management, "Bulk Delete" tab shows selectable list
+- Keys grouped by provider (Colab, Drive, GitHub, Universal API, Packages, Orchestration, Admin, Platform)
+- Per-key checkboxes with status badges (active/expired/revoked/sleeping)
+- "Select all" checkbox per provider group
+- Global "Select all" checkbox across all providers
+- "Delete selected keys" button (disabled until at least one key selected)
+- Dynamic button text showing count of selected keys
+- CSRF protection on bulk delete form
+- Smooth tab switching animation
+- View Keys tab shows individual revoke buttons per key
+- Bulk Delete tab shows clean card-based list without individual action buttons
+
+**Deployed:** Render deploy `dep-dcs0segu` live at `https://agentmesh-v15c.onrender.com`.
+
+**How to use:**
+1. Go to `https://agentmesh-aoq.pages.dev/keys` (Access Keys page)
+2. Log in if prompted
+3. Click the **"Bulk Delete"** tab
+4. Select individual keys or click **"Select all"**
+5. Click **"Delete selected"** to revoke all selected keys at once
+
+**Next:** None — all production features are complete and deployed.
+
