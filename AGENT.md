@@ -664,8 +664,10 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `2dfd48c` ("Update AGENT.md checkpoint — repository is now public", committed 2027-01-01).
+- Branch: `main`; HEAD: `eb94e8a` ("Connect Cloudflare Pages directly to Render backend", committed 2027-01-01).
 - Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`, `Web`, `Supabase_credential.env`, `credential.env`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- **This session:** Re-implemented/confirmed Cloudflare Pages → Render direct proxy in `cloudflare/pages/_worker.js` and `cloudflare/pages/wrangler.toml` (matches committed HEAD `eb94e8a`). Source files only — no deploy, no worker-directory deletion (per task instructions).
+- **Verification (this session):** `node --check cloudflare/pages/_worker.js` clean (exit 0); `node --test cloudflare/pages/test/*.test.mjs` → **36 pass, 0 fail**. No Render API tokens or Supabase credentials written to any file.
 - **Repository visibility:** `adittaya/agentmesh` is now **PUBLIC** on GitHub (set via `gh repo edit --visibility public`). `.gitignore` verified to exclude all secrets (`credential.env`, `Supabase_credential.env`, `Web`, `tmp/`, `.env`, etc.). No secrets committed.
 - **Deployment status — FULLY DEPLOYED:**
   - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`): all verified via REST API.
