@@ -233,3 +233,44 @@
     flags.forEach(function (el) { el.addEventListener('change', apply); });
   }
 })();
+
+// ── Bulk delete for AI credentials (form-scoped) ──────────────────────────
+(function () {
+  function setupBulkDelete(selectAllId, bulkDeleteBtnId, formId) {
+    var form = document.getElementById(formId);
+    if (!form) return;
+    var checkboxes = form.querySelectorAll('.cred-checkbox');
+    var selectAll = form.querySelector('#' + selectAllId);
+    var bulkDeleteBtn = form.querySelector('#' + bulkDeleteBtnId);
+    if (!checkboxes.length) return;
+
+    function updateCounts() {
+      var checked = form.querySelectorAll('.cred-checkbox:checked').length;
+      var total = checkboxes.length;
+      if (selectAll) {
+        selectAll.checked = checked > 0 && checked === total;
+        selectAll.indeterminate = checked > 0 && checked < total;
+      }
+      if (bulkDeleteBtn) {
+        bulkDeleteBtn.disabled = checked === 0;
+      }
+    }
+
+    if (selectAll) {
+      selectAll.addEventListener('change', function () {
+        var checked = selectAll.checked;
+        checkboxes.forEach(function (cb) { cb.checked = checked; });
+        updateCounts();
+      });
+    }
+
+    checkboxes.forEach(function (cb) {
+      cb.addEventListener('change', updateCounts);
+    });
+
+    updateCounts();
+  }
+
+  setupBulkDelete('select-all-ai-creds', 'ai-bulk-delete-submit', 'ai-bulk-delete-form');
+  setupBulkDelete('select-all-creds', 'bulk-delete-submit', 'ai-provider-bulk-delete-form');
+})();
