@@ -1251,61 +1251,53 @@ export async function handleMcp(request, env, url, projectId = 'default') {
       if (name === 'system_fix_guide' || name === 'agentmesh_system_fix_guide') {
         return await handleSystemFixGuide(id, args, env, url, projectId);
       }
-      // Colab tools: forwarded to the Dashboard Worker's public Colab bridge.
+      // Colab tools: proxied directly to Render's colab router.
       // No AgentMesh authorization token is needed; the project's connected
-      // Google account authorizes the call. When DASHBOARD_WORKER_URL is unset
-      // the call returns a bridge-unavailable error instead of -32601 Unknown tool.
+      // Google account authorizes the call. Renders via RENDER_ORIGIN.
       if (COLAB_TOOL_NAMES.has(name)) {
-        let upstream;
+        const renderUrl = new URL(`/api/v1/integrations/colab/tools/${name}`, env.RENDER_ORIGIN);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('content-type', 'application/json');
+        const init = {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ arguments: args && typeof args === 'object' ? args : {} }),
+          duplex: 'half',
+        };
         try {
-          upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/colab/mcp`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              project_id: projectId,
-              tool: name,
-              arguments: args && typeof args === 'object' ? args : {},
-              public_origin: publicOrigin(url),
-            }),
-          });
+          const upstream = await fetch(renderUrl, init);
+          const data = await upstream.json().catch(() => null);
+          if (data && data.ok !== undefined) {
+            return json(data, upstream.status);
+          }
+          return json(data || { error: 'Colab tool failed.' }, upstream.status);
         } catch (err) {
-          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Colab bridge unavailable: ${String(err?.message || err)}` }) }], isError: true });
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Colab tool error: ${String(err?.message || err)}` }) }], isError: true });
         }
-        const data = await upstream.json().catch(() => null);
-        if (!data) {
-          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Colab bridge failed (${upstream.status}).` }) }], isError: true });
-        }
-        if (data.ok) return mcpResult(id, data.result || {});
-        const code = typeof data.error?.code === 'number' ? data.error.code : -32000;
-        return mcpError(id, code, data.error?.message || 'Colab tool failed.');
       }
-      // Google Drive tools: forwarded to the Dashboard Worker's public Drive bridge.
-      // No AgentMesh authorization token is needed; the project's connected
-      // Google account authorizes the call. When DASHBOARD_WORKER_URL is unset
-      // the call returns a bridge-unavailable error instead of -32601 Unknown tool.
+      // Google Drive tools: proxied directly to Render's google_drive router.
       if (DRIVE_TOOL_NAMES.has(name)) {
-        let upstream;
+        const renderUrl = new URL(`/api/v1/integrations/google-drive/tools/${name}`, env.RENDER_ORIGIN);
+        const headers = new Headers(request.headers);
+        headers.delete('host');
+        headers.set('content-type', 'application/json');
+        const init = {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ arguments: args && typeof args === 'object' ? args : {} }),
+          duplex: 'half',
+        };
         try {
-          upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/drive/mcp`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              project_id: projectId,
-              tool: name,
-              arguments: args && typeof args === 'object' ? args : {},
-              public_origin: publicOrigin(url),
-            }),
-          });
+          const upstream = await fetch(renderUrl, init);
+          const data = await upstream.json().catch(() => null);
+          if (data && data.ok !== undefined) {
+            return json(data, upstream.status);
+          }
+          return json(data || { error: 'Drive tool failed.' }, upstream.status);
         } catch (err) {
-          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Drive bridge unavailable: ${String(err?.message || err)}` }) }], isError: true });
+          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Drive tool error: ${String(err?.message || err)}` }) }], isError: true });
         }
-        const data = await upstream.json().catch(() => null);
-        if (!data) {
-          return mcpResult(id, { content: [{ type: 'text', text: JSON.stringify({ error: `Drive bridge failed (${upstream.status}).` }) }], isError: true });
-        }
-        if (data.ok) return mcpResult(id, data.result || {});
-        const code = typeof data.error?.code === 'number' ? data.error.code : -32000;
-        return mcpError(id, code, data.error?.message || 'Drive tool failed.');
       }
       return mcpError(id, -32601, `Unknown tool: ${name}`);
     } catch (err) {

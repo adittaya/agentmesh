@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from typing import Annotated, Any
@@ -10,12 +11,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.models import Integration
 from app.security import decrypt_secret, encrypt_secret, require_api_scope
 from app.services.accounts import is_tool_enabled, resolve_active_token
 from app.services.google_drive import call_google_drive_tool, drive_catalog_tools
 from app.services.integrations import get_integration, record_integration_result
+from app.services.job_store import drive_jobs, run_colab_job
 from app.services.mcp_gateway import load_config
 
 router = APIRouter(
@@ -96,20 +98,71 @@ async def execute_drive_call(body: ToolCallRequest, db: DbDep) -> dict[str, Any]
 class JobStatus(BaseModel):
     job_id: str
     status: str
+    tool: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
 
 
-@router.get("/jobs/{job_id}", response_model=JobStatus)
-async def drive_job_status(job_id: str, db: DbDep) -> dict[str, Any]:
-    """Public job-status polling for background Drive tool calls.
-
-    This deployment has no persistent Drive job backend, so every job id
-    reports ``not_found``. The route is registered so public MCP clients
-    (and the Pages worker proxy at /api/v1/drive/jobs/{id}) no longer hit
-    a missing route.
-    """
-    return {"job_id": job_id, "status": "not_found"}
+class JobCreateRequest(BaseModel):
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
 
 
 @router.post("/jobs/{job_id}", response_model=JobStatus)
-async def drive_job_status_post(job_id: str, db: DbDep) -> dict[str, Any]:
-    return await drive_job_status(job_id, db)
+async def drive_job_create(
+    job_id: str,
+    body: JobCreateRequest,
+    db: DbDep,
+) -> dict[str, Any]:
+    """Create and queue a background Google Drive job.
+
+    The job executes asynchronously. Poll GET /jobs/{job_id} for status.
+    """
+    if body.tool not in DRIVE_TOOLS:
+        raise HTTPException(status_code=404, detail=f"Unknown Drive tool: {body.tool}")
+
+    integration = await get_integration(db, "google_drive")
+    if integration is None:
+        raise HTTPException(status_code=404, detail="Google Drive integration not found.")
+    await _require_tool(db, body.tool)
+
+    existing = await drive_jobs.get(job_id)
+    if existing is not None:
+        return {
+            "job_id": existing.job_id,
+            "status": existing.status,
+            "tool": existing.tool,
+            "result": existing.result,
+            "error": existing.error,
+        }
+
+    await drive_jobs.create(job_id=job_id, tool=body.tool, arguments=body.arguments)
+
+    async def _execute(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        async with AsyncSessionLocal() as session:
+            return await _execute(session, tool, args)
+
+    asyncio.create_task(run_colab_job(drive_jobs, job_id, body.tool, body.arguments, _execute))
+
+    return {
+        "job_id": job_id,
+        "status": "queued",
+        "tool": body.tool,
+        "result": None,
+        "error": None,
+    }
+
+
+@router.get("/jobs/{job_id}", response_model=JobStatus)
+async def drive_job_status(job_id: str) -> dict[str, Any]:
+    """Return the status of a background Google Drive job."""
+    job = await drive_jobs.get(job_id)
+    if job is None:
+        return {"job_id": job_id, "status": "not_found"}
+    return {
+        "job_id": job.job_id,
+        "status": job.status,
+        "tool": job.tool,
+        "result": job.result,
+        "error": job.error,
+    }
