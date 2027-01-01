@@ -1263,3 +1263,52 @@ Tested `https://agentmesh-v15c.onrender.com` (Render backend) using real-browser
 
 **Verification:** `python -c "from app.main import app; print('OK')"` → OK. No secrets written to any file. Fix not yet committed or deployed.
 
+---
+
+## 13.16 Provider-based API key bulk deletion with select-all (2027-01-01)
+
+**Implemented:** Provider-based grouping, per-key checkboxes, select-all per provider group, global select-all, and bulk delete endpoint for API keys.
+
+**Changes:**
+
+| Change | File |
+|--------|------|
+| Add `provider` field (`String(40)`, nullable, indexed) to `ApiKey` model | `app/models.py:256` |
+| Add `ALTER TABLE api_keys ADD COLUMN provider VARCHAR(40)` to schema compat | `app/database.py:120` |
+| Add `provider` param to `create_api_key()` | `app/services/api_keys.py:96` |
+| Add `revoke_api_keys(db, key_ids)` bulk revoke function | `app/services/api_keys.py:142` |
+| Include `provider` in `key_rows()` output | `app/services/api_keys.py:175` |
+| Add `provider` form field to `create_key` endpoint | `app/routers/dashboard.py:730` |
+| Add `POST /dashboard/keys/bulk-delete` endpoint | `app/routers/dashboard.py:762` |
+| Add `KEY_PROVIDERS` list + pass to template | `app/routers/dashboard.py:697` |
+| Rewrite keys.html with provider grouping, checkboxes, select-all, bulk delete | `app/templates/keys.html` |
+
+**Template features:**
+- Keys grouped by provider (Colab, Drive, GitHub, Universal API, Packages, Orchestration, Admin, Platform)
+- Per-key checkboxes with status dots
+- "Select all" checkbox per provider group
+- Global "Select all" checkbox
+- Bulk delete form with CSRF protection and JavaScript confirm dialog
+- Select/deselect all updates counts and enables/disables delete button
+
+**Deployed:** Render deploy `dep-dcrvku0u` live at `https://agentmesh-v15c.onrender.com`. All endpoints verified:
+- `GET /healthz` → 200
+- `POST /v1/completions` → 401 (route exists)
+- `POST /ai/credentials/bulk-delete` → 422 (route exists)
+- `GET /api/v1/integrations/colab/jobs/{id}` → 401 (route exists)
+- `GET /api/v1/integrations/google-drive/jobs/{id}` → 401 (route exists)
+- `POST /api/v1/agent/uploads/init` → 201 (was 503)
+- `GET /api/v1/agent/files` → 401 (auth enforced)
+- `GET /default/dashboard` → 307 (redirect, not 404)
+- `GET /default/connections` → 200 (was 404)
+- `GET /default/integrations` → 200 (was 404)
+- `GET /default/` → 307 redirect (was 404)
+- `GET /workspace` → 200 (was 404)
+- `GET /keys` → 200 (provider grouping renders)
+- `POST /dashboard/keys/bulk-delete` → 403 without CSRF (auth enforced)
+- Pages healthz → 200
+
+**CSRF login fix also deployed:** `validate_csrf()` falls back to CSRF cookie when session token missing; login/signup pages set `csrf_token` cookie. Fixes 403 on login when accessed via Cloudflare Pages → Render proxy.
+
+**Next:** Set `RENDER_API_BASE_URL` and `RENDER_CONTROL_API_TOKEN` on Cloudflare Pages (`wrangler pages secret put`) if Colab/Drive MCP tool calls via Pages need the Dashboard Worker bridge; otherwise all Colab/Drive MCP calls now proxy directly to Render via `RENDER_ORIGIN`.
+
