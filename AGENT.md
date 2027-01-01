@@ -1397,3 +1397,17 @@ Test script and full report: `/tmp/opencode/debug-test/auth/AUTH_DEBUG.md` (no s
 
 **No source files modified. No secrets written to AGENT.md or any committed file.**
 
+---
+
+### 13.20 Fix: provider column missing from api_keys on Supabase (2027-01-01)
+
+**Root cause:** The Supabase migration `20261120110000_agentmesh_project_workspaces.sql` created the `api_keys` table without a `provider` column. The SQLAlchemy `ApiKey` model (line 261 of `app/models.py`) includes `provider: Mapped[str | None] = mapped_column(String(40), nullable=True)`, so queries like `SELECT provider FROM api_keys` failed on PostgreSQL with `column api_keys.provider does not exist`, causing HTTP 500 on authenticated `GET /keys`.
+
+**Fix:** Created migration `supabase/migrations/20270101000000_add_provider_to_api_keys.sql` with `ALTER TABLE public.api_keys ADD COLUMN IF NOT EXISTS provider VARCHAR(40)`. Applied directly to Supabase database via `psql`.
+
+**Verification:**
+- `v15c` GET /keys (authenticated): 200 ✅ (was 500)
+- `y4mf` GET /keys (authenticated): 200 ✅ (was 500)
+- Cloudflare Pages GET /keys (authenticated): 200 ✅ (was 500)
+- Bulk delete UI present: checkboxes + select-all + delete selected ✅
+
