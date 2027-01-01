@@ -400,6 +400,12 @@ async def robots() -> Any:
     return RedirectResponse("/static/robots.txt", status_code=307)
 
 
+@app.get("/{project_id}/", include_in_schema=False)
+async def project_root_redirect(project_id: str) -> RedirectResponse:
+    """Redirect /{project_id}/ to /{project_id}/dashboard."""
+    return RedirectResponse(f"/{project_id}/dashboard", status_code=307)
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], include_in_schema=False)
 async def catch_all_debug(request: Request, path: str) -> JSONResponse:
     """Catch-all for unmatched routes: logs method, path, headers and returns 404.
