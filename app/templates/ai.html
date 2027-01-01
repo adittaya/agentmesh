@@ -462,12 +462,13 @@
     <form method="post" action="/ai/credentials/bulk-delete" class="bulk-form" id="ai-bulk-delete-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/ai/">
-      <div class="list">
+    </form>
+    <div class="list">
         {% set cred_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
         {% for cred in credentials %}
         <article class="list-item">
           <div class="list-main--grow">
-            <input type="checkbox" name="credential_ids" value="{{ cred.id }}" class="cred-checkbox">
+            <input type="checkbox" name="credential_ids" value="{{ cred.id }}" class="cred-checkbox" form="ai-bulk-delete-form">
             <strong>{{ cred.label }}</strong>
             <p class="hint mono">{{ cred.provider_key }} · {{ cred.key_hint }}</p>
             <div class="list-meta">
@@ -484,9 +485,8 @@
       <div class="bulk-actions">
         <input type="checkbox" id="select-all-ai-creds" class="select-all-global">
         <label for="select-all-ai-creds"><strong>Select all</strong> ({{ credentials|length }})</label>
-        <button type="submit" class="btn btn-danger btn-sm" id="ai-bulk-delete-submit" disabled>{{ icon('trash', 'icon icon-sm') }} Delete selected</button>
+        <button type="submit" form="ai-bulk-delete-form" class="btn btn-danger btn-sm" id="ai-bulk-delete-submit" disabled>{{ icon('trash', 'icon icon-sm') }} Delete selected</button>
       </div>
-    </form>
   </div>
 </section>
 {% endif %}
