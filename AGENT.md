@@ -1312,3 +1312,35 @@ Tested `https://agentmesh-v15c.onrender.com` (Render backend) using real-browser
 
 **Next:** Set `RENDER_API_BASE_URL` and `RENDER_CONTROL_API_TOKEN` on Cloudflare Pages (`wrangler pages secret put`) if Colab/Drive MCP tool calls via Pages need the Dashboard Worker bridge; otherwise all Colab/Drive MCP calls now proxy directly to Render via `RENDER_ORIGIN`.
 
+---
+
+## 13.17 Provider detail page bulk delete UI (2027-01-01)
+
+**Implemented:** Bulk delete checkboxes + select-all on the provider detail page (`/ai/providers/{provider.key}`) so users can delete multiple API keys from the AI Infrastructure page without clicking Delete one-by-one.
+
+**Changes:**
+
+| Change | File |
+|--------|------|
+| Wrap credentials list in bulk-delete form with per-credential checkboxes | `app/templates/ai.html:492-528` |
+| Add select-all checkbox + bulk delete submit button | `app/templates/ai.html` |
+| Add JavaScript for select-all toggle and checkbox counting | `app/templates/ai.html` scripts block |
+| Add `next` param to bulk-delete endpoint for redirect back to provider page | `app/routers/ai_admin.py:736` |
+
+**Template features:**
+- Each credential row has a checkbox (`name="credential_ids"`, `value="{{ cred.id }}"`)
+- "Select all" checkbox at the top of the list
+- "Delete selected" button (disabled until at least one checkbox checked)
+- JavaScript updates select-all state and delete button enable/disable
+- After deletion, redirects back to the same provider page via `next` parameter
+
+**Deployed:** Render deploy `dep-dcs096vi` live at `https://agentmesh-v15c.onrender.com`.
+
+**How to use:**
+1. Go to **AI Infrastructure** → **Providers & Accounts**
+2. Click on any provider (e.g., Google Gemini)
+3. Check individual keys or click **"Select all"**
+4. Click **"Delete selected"** to revoke all selected keys at once
+
+**Next:** None — bulk delete is available both on `/keys` (platform-wide) and `/ai/providers/{provider.key}` (per-provider).
+
