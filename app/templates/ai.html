@@ -476,7 +476,7 @@
             </div>
           </div>
           <div class="list-actions ai-list-actions">
-            <form method="post" action="/ai/credentials/{{ cred.id }}/delete" data-confirm="Remove this key?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete key">{{ icon('trash') }}</button></form>
+            <button type="button" class="btn btn-sm btn-danger" data-credential-id="{{ cred.id }}" data-csrf="{{ csrf_token }}" onclick="deleteCredential(this)" aria-label="Delete key">{{ icon('trash') }}</button>
           </div>
         </article>
         {% endfor %}
@@ -558,9 +558,9 @@
       </div>
       <div class="list-actions ai-list-actions">
         <a class="btn btn-sm" href="/ai/credentials/{{ cred.id }}">{{ icon('sliders') }} Model quotas</a>
-        <form method="post" action="/ai/credentials/{{ cred.id }}/toggle"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="enabled" value="{{ '' if cred.enabled else 'on' }}"><button type="submit" class="btn btn-sm">{{ 'Disable' if cred.enabled else 'Enable' }}</button></form>
-        <form method="post" action="/ai/credentials/{{ cred.id }}/validate"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm">{{ icon('activity') }} Validate</button></form>
-        <form method="post" action="/ai/credentials/{{ cred.id }}/delete" data-confirm="Remove this key?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete key">{{ icon('trash') }}</button></form>
+        <button type="button" class="btn btn-sm" data-action="/ai/credentials/{{ cred.id }}/toggle" data-csrf="{{ csrf_token }}" onclick="postAction(this)" aria-label="{{ 'Disable' if cred.enabled else 'Enable' }}">{{ 'Disable' if cred.enabled else 'Enable' }}</button>
+        <button type="button" class="btn btn-sm" data-action="/ai/credentials/{{ cred.id }}/validate" data-csrf="{{ csrf_token }}" onclick="postAction(this)" aria-label="Validate">{{ icon('activity') }}</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="/ai/credentials/{{ cred.id }}/delete" data-csrf="{{ csrf_token }}" onclick="deleteCredential(this)" aria-label="Delete key">{{ icon('trash') }}</button>
       </div>
     </article>
       {% endfor %}

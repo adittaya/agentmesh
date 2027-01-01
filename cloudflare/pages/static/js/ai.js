@@ -274,3 +274,35 @@
   setupBulkDelete('select-all-ai-creds', 'ai-bulk-delete-submit', 'ai-bulk-delete-form');
   setupBulkDelete('select-all-creds', 'bulk-delete-submit', 'ai-provider-bulk-delete-form');
 })();
+
+// ── POST action with CSRF (for toggle, validate, delete buttons) ──────────
+function postAction(button) {
+  var url = button.dataset.action;
+  var csrf = button.dataset.csrf;
+  if (!confirm(button.dataset.confirm || 'Are you sure?')) return;
+  fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'csrf_token=' + encodeURIComponent(csrf),
+  }).then(function (r) {
+    if (r.ok) window.location.reload();
+  });
+}
+
+// ── Delete a single credential with confirmation ──────────────────────────
+function deleteCredential(button) {
+  var url = button.dataset.action;
+  var csrf = button.dataset.csrf;
+  if (!confirm('Remove this key? Agents using it will stop working until replaced.')) return;
+  fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'csrf_token=' + encodeURIComponent(csrf),
+  }).then(function (r) {
+    if (r.ok) window.location.reload();
+  });
+}
