@@ -1422,6 +1422,17 @@ Test script and full report: `/tmp/opencode/debug-test/auth/AUTH_DEBUG.md` (no s
 - Bulk credential delete: 303 → /ai/ ✅
 - AI gateway API (no auth): 401 ✅
 
+**CSP fix (2027-01-01):** The inline bulk-delete JavaScript in `ai.html` was blocked by
+Cloudflare Pages' CSP header (`script-src 'self'` without `'unsafe-inline'`), so select-all
+and checkbox selection never executed. Moved `setupBulkDelete()` to the external
+`/static/js/ai.js` file (loaded via `<script src>` which CSP allows), and deployed it to
+Cloudflare Pages' static assets directory (`cloudflare/pages/static/js/ai.js`). Removed the
+inline `<script>` block from `ai.html`.
+
+**Supabase migration:** `supabase/migrations/20270101000000_add_provider_to_api_keys.sql`
+adds `provider VARCHAR(40)` column to `public.api_keys` via `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`.
+Already applied to the live Supabase database.
+
 ---
 
 ### 13.20 Fix: provider column missing from api_keys on Supabase (2027-01-01)
