@@ -6081,3 +6081,189 @@ body.cmd-open {
     display: none;
   }
 }
+
+/* ── Tabbed interface (keys page bulk delete) ─────────────────────────────── */
+.tab-group {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+.tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tab-btn:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+.tab-btn.tab-active {
+  color: var(--red-600, #dc2626);
+  border-bottom-color: var(--red-600, #dc2626);
+}
+.tab-btn .icon { width: 16px; height: 16px; }
+
+.tab-content {
+  display: none;
+  animation: fadeIn 0.2s ease;
+}
+.tab-content.tab-active {
+  display: block;
+}
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Bulk delete card */
+.bulk-delete-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: hidden;
+}
+.bulk-delete-header {
+  display: flex;
+  gap: 16px;
+  padding: 20px;
+  align-items: flex-start;
+}
+.bulk-delete-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--red-50, #fef2f2);
+  color: var(--red-600, #dc2626);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bulk-delete-icon .icon { width: 24px; height: 24px; }
+.bulk-delete-header div h3 {
+  margin: 0 0 4px 0;
+  font-size: 1.1rem;
+  color: var(--fg);
+}
+.bulk-delete-header div p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+.bulk-delete-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 20px 16px 20px;
+}
+.bulk-provider-group {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  background: var(--surface-2);
+}
+.bulk-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  cursor: pointer;
+}
+.bulk-provider-head input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--red-600, #dc2626);
+}
+.bulk-provider-head label {
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0;
+}
+.bulk-provider-head .muted {
+  font-weight: 400;
+  font-size: 0.85rem;
+}
+.bulk-provider-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 16px 12px 16px;
+}
+.bulk-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.bulk-list-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bulk-list-main strong {
+  font-size: 0.9rem;
+  color: var(--fg);
+}
+.bulk-list-main code {
+  font-size: 0.78rem;
+  color: var(--muted);
+  background: var(--surface-3);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.bulk-list-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.status-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.status-badge.status-active { color: var(--green-600, #16a34a); background: var(--green-50, #f0fdf4); }
+.status-badge.status-expired { color: var(--amber-600, #d97706); background: var(--amber-50, #fffbeb); }
+.status-badge.status-revoked { color: var(--red-600, #dc2626); background: var(--red-50, #fef2f2); }
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.bulk-select-all-global {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--red-600, #dc2626);
+}
+.bulk-actions label {
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0 0 0 8px;
+  cursor: pointer;
+}
+.btn-lg {
+  padding: 10px 20px;
+  font-size: 0.9rem;
+}
