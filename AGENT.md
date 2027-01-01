@@ -664,8 +664,9 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `ef857e1` ("Fix bulk delete not sending selected credential IDs", committed 2026-12-31).
+- Branch: `main`; HEAD: `daa7681` ("Update AGENT.md checkpoint after bulk delete fix deployed", committed 2027-01-01).
 - Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- **Repository visibility:** `adittaya/agentmesh` is now **PUBLIC** on GitHub (set via `gh repo edit --visibility public`). `.gitignore` verified to exclude all secrets (`credential.env`, `Supabase_credential.env`, `Web`, `tmp/`, `.env`, etc.). No secrets committed.
 - **Deployment status — FULLY DEPLOYED:**
   - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`): all verified via REST API.
   - **Cloudflare Workers** (deployed via `npx wrangler deploy`):
