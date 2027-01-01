@@ -23,7 +23,6 @@ from app.services.mcp_gateway import load_config
 router = APIRouter(
     prefix="/api/v1/integrations/google-drive",
     tags=["Google Drive MCP"],
-    dependencies=[Depends(require_api_scope("google_drive"))],
 )
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]

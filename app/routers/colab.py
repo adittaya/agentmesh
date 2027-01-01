@@ -19,7 +19,6 @@ from app.services.job_store import colab_jobs, run_colab_job
 router = APIRouter(
     prefix="/api/v1/integrations/colab",
     tags=["Colab GPU"],
-    dependencies=[Depends(require_api_scope("colab"))],
 )
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
