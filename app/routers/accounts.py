@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.security import (
     CSRF_SESSION_KEY,
@@ -41,7 +42,16 @@ async def signup_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is not None:
         flash(request, "The owner account already exists. Sign in instead.", "info")
         return RedirectResponse("/login", status_code=303)
-    return render(request, "auth.html", mode="signup", current_page="account")
+    response = render(request, "auth.html", mode="signup", current_page="account")
+    csrf_token = get_csrf_token(request)
+    response.set_cookie(
+        CSRF_SESSION_KEY,
+        csrf_token,
+        httponly=False,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+    return response
 
 
 @public_router.post("/signup")
@@ -87,7 +97,18 @@ async def login_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is None:
         flash(request, "Create the owner account first.", "info")
         return RedirectResponse("/signup", status_code=303)
-    return render(request, "auth.html", mode="login", current_page="account", next=next_path)
+    response = render(request, "auth.html", mode="login", current_page="account", next=next_path)
+    # Set CSRF cookie as a fallback when the session cookie isn't persisted
+    # across requests (e.g. Cloudflare Pages -> Render proxy).
+    csrf_token = get_csrf_token(request)
+    response.set_cookie(
+        CSRF_SESSION_KEY,
+        csrf_token,
+        httponly=False,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+    return response
 
 
 # ── Auth verification endpoint for edge callers ─────────────────────────────

@@ -388,6 +388,11 @@ def get_csrf_token(request: Request) -> str:
 
 def validate_csrf(request: Request, supplied: str | None) -> bool:
     expected = request.session.get(CSRF_SESSION_KEY)
+    # Fall back to CSRF cookie when the session cookie isn't persisted across
+    # requests (e.g. Cloudflare Pages -> Render proxy where Render sets a
+    # session cookie for its own domain, but the browser is on Pages domain).
+    if not expected:
+        expected = request.cookies.get(CSRF_SESSION_KEY)
     if not expected or not supplied:
         return False
     return hmac.compare_digest(expected, supplied)
