@@ -586,4 +586,171 @@ export async function refreshGoogleToken(env, projectId, connection, storedInput
   return accessToken;
 }
 
-export { b64urlEncode };
+// ── Supabase token storage (shared with Render backend) ─────────────────────
+// Google OAuth tokens are stored in Supabase so both Cloudflare Pages (OAuth
+// exchange) and Render (API calls) can access them without sharing Google
+// credentials. Render reads tokens using SUPABASE_SERVICE_ROLE_KEY.
+
+function supabaseHeaders(env) {
+  const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return {
+    'apikey': serviceRoleKey,
+    'Authorization': `Bearer ${serviceRoleKey}`,
+    'Content-Type': 'application/json',
+    'Prefer': 'return=representation',
+  };
+}
+
+function supabaseUrl(env, path) {
+  const base = String(env.SUPABASE_URL || '').replace(/\/+$/, '');
+  return `${base}/rest/v1/${path.replace(/^\//, '')}`;
+}
+
+async function supabaseRequest(env, method, path, body = null) {
+  const url = supabaseUrl(env, path);
+  const init = {
+    method,
+    headers: supabaseHeaders(env),
+  };
+  if (body !== null) init.body = JSON.stringify(body);
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    const error = new Error(`Supabase request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+export async function storeGoogleConnectionInSupabase(env, projectId, tokenData, userId) {
+  const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const supabaseUrlEnv = String(env.SUPABASE_URL || '').trim();
+  if (!serviceRoleKey || !supabaseUrlEnv) {
+    const error = new Error('Supabase is not configured on Cloudflare Pages. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
+    error.code = 'supabase_not_configured';
+    throw error;
+  }
+
+  const accessToken = String((tokenData && tokenData.access_token) || '').trim();
+  if (!accessToken) {
+    const error = new Error('Google did not return an access token.');
+    error.code = 'google_token_missing';
+    throw error;
+  }
+
+  const email = await fetchGoogleProfile(accessToken);
+  const accountId = decodeIdTokenSub(tokenData.id_token) || email;
+  const expiresAt = expiryIso(tokenData);
+
+  const stored = {
+    access_token: accessToken,
+    refresh_token: String(tokenData.refresh_token || ''),
+    token_type: tokenData.token_type || 'Bearer',
+    scope: tokenData.scope || DEFAULT_GOOGLE_SCOPES,
+    account_id: accountId,
+    expires_at: expiresAt || null,
+  };
+
+  const now = new Date().toISOString();
+
+  // Upsert provider connection in Supabase
+  await supabaseRequest(env, 'POST', `provider_connections?on_conflict=id`, {
+    id: crypto.randomUUID(),
+    project_id: projectId,
+    provider: 'colab',
+    label: email || accountId || 'Google account',
+    account: email || accountId,
+    credential_encrypted: await encryptSecret(env, JSON.stringify(stored)),
+    is_active: true,
+    is_enabled: true,
+    status: 'connected',
+    expires_at: expiresAt || null,
+    created_at: now,
+    updated_at: now,
+  });
+
+  // Upsert or create user in Supabase agentmesh_users
+  if (email) {
+    await supabaseRequest(env, 'POST', 'agentmesh_users?on_conflict=email', {
+      email: email.toLowerCase(),
+      google_sub: accountId || null,
+      last_login_at: now,
+    });
+  }
+
+  return { id: crypto.randomUUID(), project_id: projectId, account: email || accountId, label: email || accountId, expires_at: expiresAt || null };
+}
+
+export async function getGoogleConnectionFromSupabase(env, projectId) {
+  const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const supabaseUrlEnv = String(env.SUPABASE_URL || '').trim();
+  if (!serviceRoleKey || !supabaseUrlEnv) return null;
+
+  try {
+    const data = await supabaseRequest(env, 'GET', `provider_connections?project_id=eq.${projectId}&provider=eq.colab&is_active=eq.true&select=*`);
+    if (data && data.length > 0) {
+      return data[0];
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+export async function refreshGoogleTokenFromSupabase(env, projectId, connection) {
+  const stored = JSON.parse(await decryptSecret(env, connection.credential_encrypted));
+  const refreshToken = String(stored.refresh_token || '');
+  if (!refreshToken) return null;
+
+  const config = getOAuthConfig(env, projectId);
+  const clientSecret = getOAuthSecret(env);
+
+  const tokenResponse = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body: new URLSearchParams({
+      client_id: config.client_id,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }).toString(),
+  });
+
+  if (!tokenResponse.ok) return null;
+  const data = await tokenResponse.json();
+  const accessToken = String(data.access_token || '');
+  if (!accessToken) return null;
+
+  stored.access_token = accessToken;
+  stored.refresh_token = String(data.refresh_token || refreshToken);
+  const expiresAt = expiryIso(data);
+  if (expiresAt) stored.expires_at = expiresAt;
+
+  await supabaseRequest(env, 'PATCH', `provider_connections?id=eq.${connection.id}`, {
+    credential_encrypted: await encryptSecret(env, JSON.stringify(stored)),
+    expires_at: expiresAt || null,
+    status: 'connected',
+    updated_at: nowIso(),
+  });
+
+  return accessToken;
+}
+
+export async function accessTokenForConnectionFromSupabase(env, projectId, connection) {
+  let stored;
+  try {
+    stored = JSON.parse(await decryptSecret(env, connection.credential_encrypted));
+  } catch (err) {
+    const error = new Error('This connection was migrated from the Python app. Reconnect Google in the edge console.');
+    error.code = 'connection_reconnect_required';
+    throw error;
+  }
+  let accessToken = String(stored.access_token || '');
+  const expiresAt = stored.expires_at ? new Date(stored.expires_at).getTime() : 0;
+  if (!accessToken || (expiresAt && expiresAt <= Date.now() + 60000)) {
+    accessToken = await refreshGoogleTokenFromSupabase(env, projectId, connection, stored);
+  }
+  return accessToken;
+}
+
+export { b64urlEncode, decodeIdTokenSub };

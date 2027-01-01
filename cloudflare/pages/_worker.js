@@ -1,5 +1,5 @@
 import { AwsClient } from 'aws4fetch';
-import { handleConsoleApi, consoleAsset, handleGoogleStart, handleGoogleCallback } from './lib/edge_console.js';
+import { handleConsoleApi, consoleAsset, handleGoogleStart, handleGoogleCallback, handleGoogleOAuthStart, handleGoogleOAuthCallback } from './lib/edge_console.js';
 /* Cloudflare Worker: AgentMesh public front door.
  *
  * Cloudflare-native website and API router — no Render runtime dependency.
@@ -1439,16 +1439,27 @@ export default {
       }
       // The console opts in with edge=1. Route /auth/google/* to Dashboard Worker
       // when not handled by edge_console so Google OAuth stays Cloudflare-native.
+      // Handle Google OAuth start for ALL users (not just edge console).
+      if (request.method === 'GET' && path === '/auth/google/start') {
+        return await handleGoogleOAuthStart(request, env, requestUrl);
+      }
+      // Handle Google OAuth callback for ALL users.
+      if (
+        request.method === 'GET' &&
+        (path === '/auth/google/callback' || /^\/[^/]+\\/auth\\/google\\/callback$/.test(path))
+      ) {
+        const handled = await handleGoogleOAuthCallback(request, env, requestUrl);
+        if (handled) return handled;
+      }
+      // Edge console specific routes (require edge session).
       if (request.method === 'GET' && path === '/auth/google/start' && requestUrl.searchParams.get('edge') === '1') {
         return await handleGoogleStart(request, env, requestUrl);
       }
       if (
         request.method === 'GET' &&
-        (path === '/auth/google/callback' || /^\/[^/]+\/auth\/google\/callback$/.test(path)) &&
+        (path === '/auth/google/callback' || /^\/[^/]+\\/auth\\/google\\/callback$/.test(path)) &&
         (request.headers.get('cookie') || '').includes('agentmesh_edge_session=')
       ) {
-        // Returns null when this callback belongs to a backend-started flow;
-        // only callbacks matching the edge session's pending state are handled.
         const handled = await handleGoogleCallback(request, env, requestUrl);
         if (handled) return handled;
       }
