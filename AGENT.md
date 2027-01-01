@@ -1381,3 +1381,19 @@ Tested `https://agentmesh-v15c.onrender.com` (Render backend) using real-browser
 
 **Next:** None — all production features are complete and deployed.
 
+---
+
+### 13.19 Authentication debug testing (2027-01-01) — Playwright + Chromium
+
+Comprehensive real-browser auth-flow testing against both live targets:
+- Cloudflare Pages: https://agentmesh-aoq.pages.dev
+- Render Backend: https://agentmesh-v15c.onrender.com
+
+Test script and full report: `/tmp/opencode/debug-test/auth/AUTH_DEBUG.md` (no secrets in report; test password redacted). Nothing written to the home code directory or any committed file.
+
+**Results (using provided test credentials; password not recorded):**
+- Cloudflare Pages: 8 passed, 1 failed. **BUG: GET /keys with a valid session returns HTTP 500** `{"error":{"code":"internal_error"}}` (reproducible x3). /dashboard and /connections return 200. CSRF token matches `_csrf_token` cookie on both targets; POST /login valid -> 303 -> /account + `agentmesh_session` (Secure, HttpOnly, Lax); invalid creds stay on login with "Invalid email or password."; POST /login without CSRF -> 422; unauth access to protected pages -> 303 -> /login; console/CSP clean.
+- Render Backend: 9 passed, 0 failed. GET /login -> 303 -> /signup (no owner account exists for the credentials); owner created via POST /signup (documented state mutation) then full login flow works (303 -> /account + session); invalid creds stay on login; no-CSRF POST -> 422; protected pages with session -> 200; without session -> 303 -> /login. No CSRF token/cookie mismatch on either target.
+
+**No source files modified. No secrets written to AGENT.md or any committed file.**
+

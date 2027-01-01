@@ -92,43 +92,61 @@ function publicOrigin(url) {
   return `${url.protocol}//${url.host}`;
 }
 
-/* ── Proxy directly to the Render backend (replaces Cloudflare Worker forwards) ──
+/* ── Proxy directly to Render backend with failover ──
  *
- * Fetches ${RENDER_ORIGIN}${pathOverride || pathname}${search} with the same
- * forwarding headers the Cloudflare Workers used, rewrites `Location` headers
- * from the Render origin back to the Pages origin, and returns the upstream
- * response verbatim. Non-GET/HEAD bodies are forwarded with `duplex: 'half'`.
+ * Tries RENDER_ORIGIN first, then falls back to RENDER_ORIGIN_FALLBACK.
+ * Both services share the same Supabase PostgreSQL database, so either
+ * can serve any request. If one Render service is down (free tier
+ * spin-down), the other will handle the request.
  */
 async function proxyToRender(request, env, url, pathOverride = null) {
-  const target = new URL(pathOverride || url.pathname + url.search, env.RENDER_ORIGIN);
-  const headers = new Headers(request.headers);
-  headers.delete('host');
-  headers.set('x-forwarded-host', url.host);
-  headers.set('x-forwarded-proto', url.protocol.replace(':', ''));
-  const clientIp = headers.get('cf-connecting-ip');
-  if (clientIp) headers.set('x-forwarded-for', clientIp);
-  headers.set('accept-encoding', 'identity');
-  const init = { method: request.method, headers, redirect: 'manual' };
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    init.body = request.body;
-    init.duplex = 'half';
-  }
-  const upstream = await fetch(target, init);
-  const respHeaders = new Headers(upstream.headers);
-  // Rewrite Location headers from Render origin back to Pages origin.
-  const loc = respHeaders.get('location');
-  if (loc) {
+  const RENDER_ORIGINS = [
+    String(env.RENDER_ORIGIN || 'https://agentmesh-y4mf.onrender.com'),
+    'https://agentmesh-v15c.onrender.com',
+  ].filter((v, i, arr) => arr.indexOf(v) === i); // dedupe
+
+  let lastError;
+  for (const origin of RENDER_ORIGINS) {
+    const target = new URL(pathOverride || url.pathname + url.search, origin);
+    const headers = new Headers(request.headers);
+    headers.delete('host');
+    headers.set('x-forwarded-host', url.host);
+    headers.set('x-forwarded-proto', url.protocol.replace(':', ''));
+    const clientIp = headers.get('cf-connecting-ip');
+    if (clientIp) headers.set('x-forwarded-for', clientIp);
+    headers.set('accept-encoding', 'identity');
+    const init = { method: request.method, headers, redirect: 'manual' };
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      init.body = request.body;
+      init.duplex = 'half';
+    }
     try {
-      const locUrl = new URL(loc, target);
-      if (locUrl.origin === target.origin) {
-        respHeaders.set('location', `${url.origin}${locUrl.pathname}${locUrl.search}${locUrl.hash}`);
+      const upstream = await fetch(target, init);
+      const respHeaders = new Headers(upstream.headers);
+      // Rewrite Location headers from Render origin back to Pages origin.
+      const loc = respHeaders.get('location');
+      if (loc) {
+        try {
+          const locUrl = new URL(loc, target);
+          if (locUrl.origin === target.origin) {
+            respHeaders.set('location', `${url.origin}${locUrl.pathname}${locUrl.search}${locUrl.hash}`);
+          }
+        } catch {}
       }
-    } catch {}
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: respHeaders,
+      });
+    } catch (err) {
+      lastError = err;
+      // Try next origin
+    }
   }
-  return new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: respHeaders,
+  // All origins failed
+  return new Response(`All Render backends unavailable: ${String(lastError?.message || lastError)}`, {
+    status: 502,
+    headers: { 'content-type': 'text/plain' },
   });
 }
 
