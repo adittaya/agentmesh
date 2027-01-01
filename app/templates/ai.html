@@ -454,6 +454,43 @@
 </section>
 {% endif %}
 
+{# ── Credential bulk delete ───────────────────────────────────────────────── #}
+{% if credentials %}
+<section class="card" aria-labelledby="ai-credential-bulk-delete-title">
+  <div class="card-head"><div><h2 id="ai-credential-bulk-delete-title">Delete accounts / keys</h2><p class="hint">Select one or more API keys to revoke them permanently. Agents using a deleted key will stop working until the key is replaced.</p></div><span class="tier-label">{{ icon('key') }} {{ credentials|length }} key{{ '' if credentials|length == 1 else 's' }}</span></div>
+  <div class="card-body">
+    <form method="post" action="/ai/credentials/bulk-delete" class="bulk-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ request.url.path }}">
+      <div class="list">
+        {% set cred_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
+        {% for cred in credentials %}
+        <article class="list-item">
+          <div class="list-main--grow">
+            <input type="checkbox" name="credential_ids" value="{{ cred.id }}" class="cred-checkbox">
+            <strong>{{ cred.label }}</strong>
+            <p class="hint mono">{{ cred.provider_key }} · {{ cred.key_hint }}</p>
+            <div class="list-meta">
+              <span class="badge badge-{{ 'active' if cred.enabled else 'expired' }}">{{ 'Enabled' if cred.enabled else 'Disabled' }}</span>
+              <span class="status-label status-{{ cred_tone.get(cred.health_state, 'neutral') }}">{{ cred.health_state|replace('_', ' ') }}</span>
+            </div>
+          </div>
+          <div class="list-actions ai-list-actions">
+            <form method="post" action="/ai/credentials/{{ cred.id }}/delete" data-confirm="Remove this key?"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="btn btn-sm btn-danger" aria-label="Delete key">{{ icon('trash') }}</button></form>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      <div class="bulk-actions">
+        <input type="checkbox" id="select-all-ai-creds" class="select-all-global">
+        <label for="select-all-ai-creds"><strong>Select all</strong> ({{ credentials|length }})</label>
+        <button type="submit" class="btn btn-danger btn-sm" id="ai-bulk-delete-submit" disabled>{{ icon('trash', 'icon icon-sm') }} Delete selected</button>
+      </div>
+    </form>
+  </div>
+</section>
+{% endif %}
+
 {# ── Provider Detail ────────────────────────────────────────────────────── #}
 {% if section == 'provider-detail' %}
 {% set provider = providers|selectattr('key', 'equalto', provider_key)|first %}
@@ -1406,35 +1443,41 @@ export ANTHROPIC_MODEL="claude-sonnet-4-5"</code></pre>
 <script src="/static/js/ai.js?v={{ static_version }}" defer></script>
 <script>
 (function () {
-  var checkboxes = document.querySelectorAll('.cred-checkbox');
-  var selectAll = document.getElementById('select-all-creds');
-  var bulkDeleteBtn = document.getElementById('bulk-delete-submit');
+  function setupBulkDelete(selectAllId, bulkDeleteBtnId) {
+    var checkboxes = document.querySelectorAll('.cred-checkbox');
+    var selectAll = document.getElementById(selectAllId);
+    var bulkDeleteBtn = document.getElementById(bulkDeleteBtnId);
+    if (!checkboxes.length && !selectAll) return;
 
-  function updateCounts() {
-    var checked = document.querySelectorAll('.cred-checkbox:checked').length;
-    var total = checkboxes.length;
+    function updateCounts() {
+      var checked = document.querySelectorAll('.cred-checkbox:checked').length;
+      var total = checkboxes.length;
+      if (selectAll) {
+        selectAll.checked = checked > 0 && checked === total;
+        selectAll.indeterminate = checked > 0 && checked < total;
+      }
+      if (bulkDeleteBtn) {
+        bulkDeleteBtn.disabled = checked === 0;
+      }
+    }
+
     if (selectAll) {
-      selectAll.checked = checked > 0 && checked === total;
-      selectAll.indeterminate = checked > 0 && checked < total;
+      selectAll.addEventListener('change', function () {
+        var checked = selectAll.checked;
+        checkboxes.forEach(function (cb) { cb.checked = checked; });
+        updateCounts();
+      });
     }
-    if (bulkDeleteBtn) {
-      bulkDeleteBtn.disabled = checked === 0;
-    }
-  }
 
-  if (selectAll) {
-    selectAll.addEventListener('change', function () {
-      var checked = selectAll.checked;
-      checkboxes.forEach(function (cb) { cb.checked = checked; });
-      updateCounts();
+    checkboxes.forEach(function (cb) {
+      cb.addEventListener('change', updateCounts);
     });
+
+    updateCounts();
   }
 
-  checkboxes.forEach(function (cb) {
-    cb.addEventListener('change', updateCounts);
-  });
-
-  updateCounts();
+  setupBulkDelete('select-all-ai-creds', 'ai-bulk-delete-submit');
+  setupBulkDelete('select-all-creds', 'bulk-delete-submit');
 })();
 </script>
 {% endblock %}
