@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% from "macros/icons.html" import icon %}
+{% block title %}Workspace · AgentMesh{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Overview</a><span class="sep" aria-hidden="true">/</span><span aria-current="page">Workspace</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Workspace</p>
+    <h1>Workspace</h1>
+    <p class="page-subtitle">Manage packages, Colab runtimes, GitHub integrations, and agent workflows from one place.</p>
+  </div>
+  <div class="action-row">
+    <a class="btn btn-primary" href="/mcp">MCP tools</a>
+    <a class="btn" href="/integrations">Integrations</a>
+  </div>
+</header>
+
+<section class="card grid-3" aria-labelledby="workspace-sections-title">
+  <div class="card-head"><div><h2 id="workspace-sections-title">Workspace sections</h2><p class="muted">Quick access to all workspace tools and integrations.</p></div></div>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>Packages</strong><span class="tier-label">Universal</span></div>
+    <div class="field"><p>Resolve, download, verify, and install packages in sandbox profiles. Eight-step approval-gated workflow.</p></div>
+    <a class="btn" href="/packages">{{ icon('box', 'icon icon-sm') }} Open packages</a>
+  </article>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>Colab</strong><span class="tier-label">Compute</span></div>
+    <div class="field"><p>Google Colab runtimes for agent execution. Create, manage, and monitor Colab sessions.</p></div>
+    <a class="btn" href="/colab">{{ icon('play', 'icon icon-sm') }} Open Colab</a>
+  </article>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>GitHub</strong><span class="tier-label">Integrations</span></div>
+    <div class="field"><p>GitHub MCP integration. Manage repositories, issues, pull requests, and actions.</p></div>
+    <a class="btn" href="/github">{{ icon('git-branch', 'icon icon-sm') }} Open GitHub</a>
+  </article>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>Sandboxes</strong><span class="tier-label">Retired</span></div>
+    <div class="field"><p>CodeSandbox compute was retired. Agents now run on Google Colab instead.</p></div>
+    <a class="btn" href="/sandboxes">{{ icon('stop', 'icon icon-sm') }} View notice</a>
+  </article>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>Orchestration</strong><span class="tier-label">Retired</span></div>
+    <div class="field"><p>Sandbox orchestration was retired. Run work in Colab sessions instead.</p></div>
+    <a class="btn" href="/orchestration">{{ icon('stop', 'icon icon-sm') }} View notice</a>
+  </article>
+
+  <article class="item-card">
+    <div class="item-card-head"><strong>Universal API</strong><span class="tier-label">API</span></div>
+    <div class="field"><p>Configure universal API endpoints for external integrations and webhook handling.</p></div>
+    <a class="btn" href="/universal-api">{{ icon('globe', 'icon icon-sm') }} Open API</a>
+  </article>
+</section>
+
+{% if profiles %}
+<section class="card" aria-labelledby="sandbox-profiles-title">
+  <div class="card-head"><div><h2 id="sandbox-profiles-title">Sandbox profiles</h2><p class="muted">Active Colab runtime profiles for this project.</p></div></div>
+  <div class="grid-2">
+    {% for profile in profiles %}
+    <article class="item-card">
+      <div class="item-card-head"><strong>{{ profile.name }}</strong><span class="status-label">{{ profile.csb_sandbox_id }}</span></div>
+      <div class="field"><p>Colab runtime profile for agent workloads.</p></div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if integrations %}
+<section class="card" aria-labelledby="integrations-title">
+  <div class="card-head"><div><h2 id="integrations-title">Integrations</h2><p class="muted">Connected third-party integrations for this workspace.</p></div></div>
+  <div class="grid-2">
+    {% for integration in integrations %}
+    <article class="item-card">
+      <div class="item-card-head"><strong>{{ integration.key|title }}</strong><span class="status-label {% if integration.enabled %}status-ok{% else %}status-warn{% endif %}">{{ 'Enabled' if integration.enabled else 'Disabled' }}</span></div>
+      <div class="field"><p>{{ integration.description or 'No description' }}</p></div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

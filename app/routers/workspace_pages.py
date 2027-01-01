@@ -62,6 +62,18 @@ async def _integration_map(db: AsyncSession) -> dict[str, dict[str, Any]]:
     return {item["key"]: item for item in [integration_public(row) for row in await list_integrations(db)]}
 
 
+@router.get("/workspace")
+async def workspace_page(request: Request, db: DbDep) -> Any:
+    """Workspace index page — entry point for packages, Colab, GitHub, and more."""
+    return render(
+        request,
+        "workspace.html",
+        profiles=await _profiles(db),
+        integrations=await list_integrations(db),
+        current_page="workspace",
+    )
+
+
 @router.get("/sandboxes")
 async def sandboxes_page(request: Request) -> Any:
     # CodeSandbox compute was retired in favour of Google Colab.

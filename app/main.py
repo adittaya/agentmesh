@@ -243,6 +243,7 @@ for _project_api_router in (
     package_router,
     dashboard.public_router,
     connections.public_router,
+    connections.dashboard_router,
     # Human-facing page routers also get the project-prefixed copy so that
     # /{project_id}/dashboard, /{project_id}/account, /{project_id}/signup and
     # /{project_id}/workspace/... resolve instead of falling through to the

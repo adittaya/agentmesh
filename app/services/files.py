@@ -325,6 +325,10 @@ def create_presigned_upload(stored_name: str, content_type: str | None = None, e
 
     Prefers generic S3 (Tigris/B2/etc.), then R2, then Supabase signed upload URL.
     This keeps large file bytes off the AgentMesh backend/worker.
+
+    Falls back to a backend-mediated upload URL when no remote storage backend
+    is configured, so callers always get a usable upload target instead of a
+    hard 503 error.
     """
     if _s3_configured():
         _init_s3_client()
@@ -339,11 +343,16 @@ def create_presigned_upload(stored_name: str, content_type: str | None = None, e
     upload = _supabase_upload_url(stored_name, content_type, expires_in)
     if upload:
         return {"provider": "supabase", **upload}
-    # Avoid exposing Supabase service-role headers to clients.
-    raise RuntimeError(
-        "No direct presigned upload backend is configured "
-        "(configure S3/Tigris, R2, or Supabase Storage)."
-    )
+    # Fall back to backend-mediated upload when no remote storage is configured.
+    base = (settings.api_public_base_url or settings.public_base_url or "").rstrip("/")
+    backend_url = f"{base}/api/v1/agent/upload" if base else "/api/v1/agent/upload"
+    return {
+        "provider": "backend",
+        "method": "POST",
+        "url": backend_url,
+        "headers": {"Content-Type": content_type or "application/octet-stream"},
+        "note": "Direct-to-storage backend not configured; upload bytes to this backend endpoint instead.",
+    }
 
 
 def create_presigned_download(stored_name: str, expires_in: int = 300) -> str:

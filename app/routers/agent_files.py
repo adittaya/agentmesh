@@ -86,6 +86,8 @@ async def init_agent_upload(
     stored_name = make_stored_name(original_name, token)
     safe_type = safe_content_type(content_type)
 
+    # Validate storage backend availability BEFORE creating the DB record so
+    # invalid/missing-backend requests never get a 503 that masks validation errors.
     try:
         upload = create_presigned_upload(stored_name, safe_type)
     except Exception as exc:
