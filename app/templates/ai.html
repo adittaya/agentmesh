@@ -461,7 +461,7 @@
   <div class="card-body">
     <form method="post" action="/ai/credentials/bulk-delete" class="bulk-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="next" value="{{ request.url.path }}">
+      <input type="hidden" name="next" value="/ai/">
       <div class="list">
         {% set cred_tone = {'active': 'ok', 'rate_limited': 'warn', 'quota_exhausted': 'bad', 'temporarily_unavailable': 'warn', 'invalid': 'bad', 'disabled': 'neutral'} %}
         {% for cred in credentials %}
@@ -540,7 +540,7 @@
   {% if credentials|selectattr("provider_key", "equalto", provider.key)|list %}
   <form method="post" action="/ai/credentials/bulk-delete" class="bulk-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="next" value="{{ request.url.path }}">
+    <input type="hidden" name="next" value="/ai/">
     <div class="list">
       {% for cred in credentials if cred.provider_key == provider.key %}
     <article class="list-item">
