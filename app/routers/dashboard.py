@@ -41,6 +41,7 @@ from app.services.api_keys import (
     list_api_keys,
     reveal_key,
     revoke_api_key,
+    revoke_api_keys,
 )
 from app.services.bridge import BridgeClient, get_bridge_client
 from app.services.files import (
@@ -693,6 +694,17 @@ async def system_status_partial(request: Request, db: DbDep, bridge: BridgeDep) 
     )
 
 
+KEY_PROVIDERS: list[tuple[str, str]] = [
+    ("colab", "Google Colab GPU"),
+    ("google_drive", "Google Drive"),
+    ("github_mcp", "GitHub"),
+    ("universal_api", "Universal API Bridge"),
+    ("packages", "Package Downloader"),
+    ("orchestrate", "Parallel Orchestration"),
+    ("admin", "Administrative"),
+]
+
+
 @router.get("/keys")
 async def keys_page(request: Request, db: DbDep) -> Any:
     base_url = get_project_base_url(request)
@@ -700,6 +712,7 @@ async def keys_page(request: Request, db: DbDep) -> Any:
         request,
         "keys.html",
         keys=await _key_rows(db, base_url),
+        key_providers=KEY_PROVIDERS,
         key_expiry_options=EXPIRY_OPTIONS,
         scope_options=SCOPE_OPTIONS,
         new_key=None,
@@ -714,12 +727,13 @@ async def create_key(
     name: Annotated[str, Form()],
     expires_in: Annotated[str, Form()] = "7d",
     scopes: Annotated[list[str] | None, Form()] = None,
+    provider: Annotated[str | None, Form()] = None,
     csrf_token: Annotated[str, Form()] = "",
 ) -> Any:
     _csrf_guard(request, csrf_token)
     base_url = get_project_base_url(request)
     try:
-        record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"])
+        record, raw = await create_api_key(db, name=name, expires_in=expires_in, scopes=scopes or ["*"], provider=provider)
     except ValueError as exc:
         flash(request, str(exc), "error")
         return _redirect("/keys")
@@ -729,6 +743,7 @@ async def create_key(
         request,
         "keys.html",
         keys=rows,
+        key_providers=KEY_PROVIDERS,
         key_expiry_options=EXPIRY_OPTIONS,
         scope_options=SCOPE_OPTIONS,
         new_key={
@@ -755,6 +770,25 @@ async def revoke_key(
         flash(request, "That key no longer exists.", "error")
     else:
         flash(request, f"Revoked {record.name}.", "success")
+    return _redirect("/keys")
+
+
+@router.post("/dashboard/keys/bulk-delete")
+async def bulk_delete_keys(
+    request: Request,
+    db: DbDep,
+    key_ids: Annotated[list[str], Form()] = [],
+    csrf_token: Annotated[str, Form()] = "",
+) -> RedirectResponse:
+    _csrf_guard(request, csrf_token)
+    if not key_ids:
+        flash(request, "No keys selected.", "error")
+        return _redirect("/keys")
+    count = await revoke_api_keys(db, key_ids)
+    if count:
+        flash(request, f"Revoked {count} key{'s' if count != 1 else ''}.", "success")
+    else:
+        flash(request, "No keys were revoked.", "error")
     return _redirect("/keys")
 
 

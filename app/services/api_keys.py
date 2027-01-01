@@ -93,6 +93,7 @@ async def create_api_key(
     name: str,
     expires_in: str | None,
     scopes: str | list[str] | tuple[str, ...] | None = None,
+    provider: str | None = None,
 ) -> tuple[ApiKey, str]:
     """Create a key and return ``(record, plaintext_once)``."""
 
@@ -111,6 +112,7 @@ async def create_api_key(
         key_hash=hash_api_key(raw),
         key_encrypted=encrypt_secret(raw),
         scopes=",".join(normalized_scopes),
+        provider=provider,
         expires_at=expiry_from_choice(expires_in),
     )
     db.add(record)
@@ -139,6 +141,22 @@ async def revoke_api_key(db: AsyncSession, key_id: str) -> ApiKey | None:
         record.revoked_at = utcnow()
         await db.commit()
     return record
+
+
+async def revoke_api_keys(db: AsyncSession, key_ids: list[str]) -> int:
+    """Revoke multiple API keys by ID. Returns the count of keys actually revoked."""
+    revoked = 0
+    project_id = get_project_id(db)
+    for key_id in key_ids:
+        record = await db.get(ApiKey, key_id)
+        if record is None or record.project_id != project_id:
+            continue
+        if record.revoked_at is None:
+            record.revoked_at = utcnow()
+            revoked += 1
+    if revoked:
+        await db.commit()
+    return revoked
 
 
 def key_status(record: ApiKey) -> str:
@@ -171,6 +189,7 @@ def key_rows(records: list[ApiKey], base_url: str) -> list[dict[str, object]]:
             {
                 "record": record,
                 "status": key_status(record),
+                "provider": getattr(record, "provider", None),
                 "mcp_url": build_mcp_url(base_url, raw) if raw else None,
                 "scopes": scopes,
                 "scope_labels": scope_labels(scopes),

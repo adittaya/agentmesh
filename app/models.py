@@ -258,6 +258,7 @@ class ApiKey(Base):
     key_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     # Comma-separated capability scopes. "*" grants full access for backward compatibility.
     scopes: Mapped[str] = mapped_column(String(500), nullable=False, default="*")
+    provider: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )

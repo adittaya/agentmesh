@@ -117,6 +117,7 @@ async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
 _SCHEMA_COMPAT_STATEMENTS = [
     "ALTER TABLE api_keys ADD COLUMN scopes VARCHAR(500) NOT NULL DEFAULT '*'",
     "ALTER TABLE api_keys ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
+    "ALTER TABLE api_keys ADD COLUMN provider VARCHAR(40)",
     "ALTER TABLE sandbox_profiles ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
     "ALTER TABLE task_runs ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",
     "ALTER TABLE agent_files ADD COLUMN project_id VARCHAR(64) NOT NULL DEFAULT 'default'",

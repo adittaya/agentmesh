@@ -10,6 +10,15 @@
     <h1>Access keys</h1>
     <p class="page-subtitle">Create a key for each agent, then copy its connection link.</p>
   </div>
+  <div class="action-row">
+    {% if keys %}
+    <form method="post" action="/dashboard/keys/bulk-delete" data-confirm="Revoke {{ selected_count }} selected key(s)? This cannot be undone.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn btn-danger btn-sm" id="bulk-delete-btn" disabled>{{ icon("trash", "icon icon-sm") }} Delete selected</button>
+    </form>
+    {% endif %}
+    <a class="btn btn-primary" href="#create-key">{{ icon("key", "icon icon-sm") }} Create key</a>
+  </div>
 </header>
 
 {% if new_key %}
@@ -36,7 +45,7 @@
 </section>
 {% endif %}
 
-<section class="card" aria-label="Create API key">
+<section class="card" aria-label="Create API key" id="create-key">
   <div class="card-head"><div><h2>Create a key</h2><p>One key per agent</p></div></div>
   <div class="card-body">
     <form method="post" action="/dashboard/keys" class="form">
@@ -44,6 +53,15 @@
       <div class="field">
         <label for="key-name">Name</label>
         <input id="key-name" name="name" class="input" type="text" placeholder="ci-deploy-agent" maxlength="120" required autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="key-provider">Provider <span class="muted">(optional)</span></label>
+        <select id="key-provider" name="provider" class="select">
+          <option value="">None (platform key)</option>
+          {% for pval, plabel in key_providers %}
+          <option value="{{ pval }}">{{ plabel }}</option>
+          {% endfor %}
+        </select>
       </div>
       <div class="field">
         <label for="key-expiry">Expires after</label>
@@ -77,36 +95,64 @@
   <div class="card-head"><div><h2>Your keys</h2><p>{{ keys|length }} total</p></div></div>
 
   {% if keys %}
-  <div class="list">
-    {% for row in keys %}
-    <article class="list-item">
-      <div class="list-main">
-        <span class="status-dot {% if row.status == 'active' %}status-active{% elif row.status == 'expired' or row.status == 'revoked' %}status-error{% else %}status-sleeping{% endif %}"></span>
-        <div>
-          <strong>{{ row.record.name }}</strong>
-          <code>{{ row.record.prefix }}…</code>
-          <div class="list-meta">
-            <span>{{ row.status }}</span>
-            <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
-            {% if row.record.last_used_at %}<span>used {{ row.record.last_used_at|timeago }}</span>{% endif %}
-          </div>
-          <p class="quiet-note inline-note">Access: {{ (row.scope_labels or ['Full access']) | join(', ') }}</p>
+  <form method="post" action="/dashboard/keys/bulk-delete" class="bulk-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="list">
+      {% set providers = namespace(groups={}) %}
+      {% for row in keys %}
+        {% set p = row.provider or 'platform' %}
+        {% if p not in providers.groups %}
+          {% set _ = providers.groups.update({p: []}) %}
+        {% endif %}
+        {% set _ = providers.groups[p].append(row) %}
+      {% endfor %}
+
+      {% for pkey, pkeys in providers.groups.items() %}
+      <div class="provider-group" data-provider="{{ pkey }}">
+        <div class="provider-group-head">
+          <input type="checkbox" class="select-all-provider" data-provider="{{ pkey }}" id="select-all-{{ pkey }}">
+          <label for="select-all-{{ pkey }}"><strong>{{ pkey|title }}</strong> <span class="muted">({{ pkeys|length }})</span></label>
+        </div>
+        <div class="provider-keys">
+          {% for row in pkeys %}
+          <article class="list-item" data-key-id="{{ row.record.id }}">
+            <div class="list-main">
+              <input type="checkbox" name="key_ids" value="{{ row.record.id }}" class="key-checkbox" data-provider="{{ pkey }}">
+              <span class="status-dot {% if row.status == 'active' %}status-active{% elif row.status == 'expired' or row.status == 'revoked' %}status-error{% else %}status-sleeping{% endif %}"></span>
+              <div>
+                <strong>{{ row.record.name }}</strong>
+                <code>{{ row.record.prefix }}…</code>
+                <div class="list-meta">
+                  <span>{{ row.status }}</span>
+                  <span>{% if row.record.expires_at %}expires {{ row.record.expires_at|datetime_utc }}{% else %}never expires{% endif %}</span>
+                  {% if row.record.last_used_at %}<span>used {{ row.record.last_used_at|timeago }}</span>{% endif %}
+                </div>
+                <p class="quiet-note inline-note">Access: {{ (row.scope_labels or ['Full access']) | join(', ') }}</p>
+              </div>
+            </div>
+            <div class="list-actions">
+              {% if row.mcp_url and row.status == 'active' %}
+              <button type="button" class="btn btn-sm" data-copy="{{ row.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy link</button>
+              {% endif %}
+              {% if row.status == 'active' %}
+              <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any agent using it will stop working." style="display:inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Revoke</button>
+              </form>
+              {% endif %}
+            </div>
+          </article>
+          {% endfor %}
         </div>
       </div>
-      <div class="list-actions">
-        {% if row.mcp_url and row.status == 'active' %}
-        <button type="button" class="btn btn-sm" data-copy="{{ row.mcp_url }}">{{ icon("copy", "icon icon-sm") }} Copy link</button>
-        {% endif %}
-        {% if row.status == 'active' %}
-        <form method="post" action="/dashboard/keys/{{ row.record.id }}/revoke" data-confirm="Revoke {{ row.record.name }}? Any agent using it will stop working.">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="btn btn-danger btn-sm">{{ icon("trash", "icon icon-sm") }} Revoke</button>
-        </form>
-        {% endif %}
-      </div>
-    </article>
-    {% endfor %}
-  </div>
+      {% endfor %}
+    </div>
+    <div class="bulk-actions">
+      <input type="checkbox" id="select-all-keys" class="select-all-global">
+      <label for="select-all-keys"><strong>Select all</strong> ({{ keys|length }})</label>
+      <button type="submit" class="btn btn-danger btn-sm" id="bulk-delete-submit" disabled>{{ icon("trash", "icon icon-sm") }} Delete selected keys</button>
+    </div>
+  </form>
   {% else %}
   <div class="empty">
     {{ icon("key", "icon") }}
@@ -115,4 +161,70 @@
   </div>
   {% endif %}
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var checkboxes = document.querySelectorAll('.key-checkbox');
+  var selectAllGlobal = document.getElementById('select-all-keys');
+  var selectAllProviders = document.querySelectorAll('.select-all-provider');
+  var bulkDeleteBtn = document.getElementById('bulk-delete-submit');
+  var bulkDeleteForm = document.querySelector('.bulk-form');
+  var providerGroups = document.querySelectorAll('.provider-group');
+
+  function updateCounts() {
+    var checked = document.querySelectorAll('.key-checkbox:checked').length;
+    var total = checkboxes.length;
+    if (selectAllGlobal) {
+      selectAllGlobal.checked = checked > 0 && checked === total;
+      selectAllGlobal.indeterminate = checked > 0 && checked < total;
+    }
+    if (bulkDeleteBtn) {
+      bulkDeleteBtn.disabled = checked === 0;
+    }
+    providerGroups.forEach(function (group) {
+      var groupCheckboxes = group.querySelectorAll('.key-checkbox');
+      var groupChecked = group.querySelectorAll('.key-checkbox:checked').length;
+      var groupSelectAll = group.querySelector('.select-all-provider');
+      if (groupSelectAll) {
+        groupSelectAll.checked = groupChecked > 0 && groupChecked === groupCheckboxes.length;
+        groupSelectAll.indeterminate = groupChecked > 0 && groupChecked < groupCheckboxes.length;
+      }
+    });
+  }
+
+  function toggleProvider(provider) {
+    var groupCheckboxes = document.querySelectorAll('.key-checkbox[data-provider="' + provider + '"]');
+    var selectAll = document.querySelector('.select-all-provider[data-provider="' + provider + '"]');
+    var checked = selectAll ? selectAll.checked : false;
+    groupCheckboxes.forEach(function (cb) { cb.checked = checked; });
+    updateCounts();
+  }
+
+  function toggleAll() {
+    var checked = selectAllGlobal ? selectAllGlobal.checked : false;
+    checkboxes.forEach(function (cb) { cb.checked = checked; });
+    selectAllProviders.forEach(function (sa) { sa.checked = checked; });
+    updateCounts();
+  }
+
+  checkboxes.forEach(function (cb) {
+    cb.addEventListener('change', updateCounts);
+  });
+
+  if (selectAllGlobal) {
+    selectAllGlobal.addEventListener('change', toggleAll);
+  }
+
+  selectAllProviders.forEach(function (sa) {
+    sa.addEventListener('change', function () {
+      toggleProvider(this.getAttribute('data-provider'));
+    });
+  });
+
+  // Initialize counts on load
+  updateCounts();
+})();
+</script>
 {% endblock %}
