@@ -17,18 +17,8 @@ pages_build_output_dir = "."
 compatibility_date = "2026-11-20"
 
 [vars]
-# URL of the deployed Gateway Worker
-GATEWAY_WORKER_URL = "https://agentmesh-gateway.adityazyrogami.workers.dev"
-# URL of the deployed Integrations Worker (GitHub, Google Drive, Universal API)
-INTEGRATIONS_WORKER_URL = "https://agentmesh-integrations.adityazyrogami.workers.dev"
-# URL of the deployed Files Worker (upload/download)
-FILES_WORKER_URL = "https://agentmesh-files.adityazyrogami.workers.dev"
-# URL of the deployed Dashboard API Worker (Cloudflare control-plane API routes)
-DASHBOARD_API_WORKER_URL = "https://agentmesh-dashboard-api.adityazyrogami.workers.dev"
-# URL of the deployed Sandbox & Orchestration Worker
-SANDBOX_WORKER_URL = "https://agentmesh-sandbox.adityazyrogami.workers.dev"
-# URL of the deployed Colab execution Worker (/colab/* routes)
-COLAB_WORKER_URL = "https://agentmesh-colab.adityazyrogami.workers.dev"
-# URL of the deployed Dashboard Worker (dashboard HTML pages + session auth)
-DASHBOARD_WORKER_URL = "https://agentmesh-dashboard.adityazyrogami.workers.dev"
+# Direct Render origin (front door for all API/dashboard traffic).
+# Confirm hostname in Render dashboard before cutover:
+# https://agentmesh-y4mf.onrender.com (per render.yaml API_PUBLIC_BASE_URL)
+RENDER_ORIGIN = "https://agentmesh-y4mf.onrender.com"
 

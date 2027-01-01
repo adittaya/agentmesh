@@ -92,6 +92,57 @@ function publicOrigin(url) {
   return `${url.protocol}//${url.host}`;
 }
 
+/* ── Proxy directly to the Render backend (replaces Cloudflare Worker forwards) ──
+ *
+ * Fetches ${RENDER_ORIGIN}${pathOverride || pathname}${search} with the same
+ * forwarding headers the Cloudflare Workers used, rewrites `Location` headers
+ * from the Render origin back to the Pages origin, and returns the upstream
+ * response verbatim. Non-GET/HEAD bodies are forwarded with `duplex: 'half'`.
+ */
+async function proxyToRender(request, env, url, pathOverride = null) {
+  const target = new URL(pathOverride || url.pathname + url.search, env.RENDER_ORIGIN);
+  const headers = new Headers(request.headers);
+  headers.delete('host');
+  headers.set('x-forwarded-host', url.host);
+  headers.set('x-forwarded-proto', url.protocol.replace(':', ''));
+  const clientIp = headers.get('cf-connecting-ip');
+  if (clientIp) headers.set('x-forwarded-for', clientIp);
+  headers.set('accept-encoding', 'identity');
+  const init = { method: request.method, headers, redirect: 'manual' };
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    init.body = request.body;
+    init.duplex = 'half';
+  }
+  const upstream = await fetch(target, init);
+  const respHeaders = new Headers(upstream.headers);
+  // Rewrite Location headers from Render origin back to Pages origin.
+  const loc = respHeaders.get('location');
+  if (loc) {
+    try {
+      const locUrl = new URL(loc, target);
+      if (locUrl.origin === target.origin) {
+        respHeaders.set('location', `${url.origin}${locUrl.pathname}${locUrl.search}${locUrl.hash}`);
+      }
+    } catch {}
+  }
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: respHeaders,
+  });
+}
+
+async function proxyToRenderOrError(request, env, url, pathOverride, label) {
+  if (!env.RENDER_ORIGIN) {
+    return json({ error: { code: 'render_not_configured', message: 'Render origin not configured on Pages.' } }, 503);
+  }
+  try {
+    return await proxyToRender(request, env, url, pathOverride);
+  } catch (err) {
+    return json({ error: { code: 'render_proxy_error', message: String(err?.message || err) } }, 502);
+  }
+}
+
 export function rewriteText(text, aliases, frontendOrigin) {
   let result = text;
   for (const alias of aliases) {
@@ -299,227 +350,6 @@ async function deleteArtifact(env, token) {
   try { const r = await client.fetch(objectUrl(env, metaKey(token)), { method: 'DELETE' }); if (r.ok || r.status === 404) deleted.push(metaKey(token)); } catch (_) {}
   if (env.DB) { try { await env.DB.prepare(`DELETE FROM agent_files WHERE token = ?`).bind(token).run(); } catch (_) {} }
   return { ok: true, token, deleted, filename: meta.original_name || '', size_bytes: meta.size_bytes || 0 };
-}
-
-async function handlePresign(request, env, url) {
-  if (!s3Configured(env)) {
-    return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured on the Cloudflare worker.', missing: s3Missing(env) } }, 503);
-  }
-  const form = await request.formData().catch(() => null);
-  const get = (k, d = '') => (form?.get(k) ?? url.searchParams.get(k) ?? d);
-  const filename = safeName(get('filename', 'upload.bin'));
-  const contentType = safeContentType(get('content_type', 'application/octet-stream'));
-  const sizeBytes = parseInt(String(get('size_bytes', '0') || '0'), 10) || 0;
-  const projectId = String(get('project_id', 'default') || 'default').slice(0, 120);
-  const expiresAt = parseExpiresIn(get('expires_in', '7d'), 7);
-  const maxBytes = parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10);
-  if (sizeBytes > maxBytes) return json({ error: { code: 'file_too_large', message: `size_bytes exceeds ${maxBytes}` } }, 413);
-
-  const t = token();
-  const storedName = `${Date.now()}_${t}_${filename}`;
-  const uploadUrl = await presign(env, 'PUT', storedName, 3600, { 'content-type': contentType });
-  const downloadUrl = `${publicOrigin(url)}/api/v1/agent/download/${t}`;
-
-  const record = { token: t, project_id: projectId, original_name: filename, stored_name: storedName, content_type: contentType, size_bytes: sizeBytes, sha256: '', expires_at: expiresAt, created_at: new Date().toISOString() };
-  await putMeta(env, record);
-
-  return json({
-    token: t,
-    artifact_id: t,
-    stored_name: storedName,
-    project_id: projectId,
-    upload: { provider: 's3', method: 'PUT', url: uploadUrl, headers: {}, expires_in_seconds: 3600 },
-    download_url: downloadUrl,
-    expires_at: expiresAt,
-    max_bytes: maxBytes,
-    note: 'Upload bytes directly to upload.url via HTTP PUT (zero Worker body buffering). Do not add extra headers unless required. Then call complete endpoint.',
-  }, 201);
-}
-
-async function handleMultipartInit(request, env, url) {
-  if (!s3Configured(env)) {
-    return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
-  }
-  const body = await request.json().catch(() => ({}));
-  const filename = safeName(body.filename || 'upload.bin');
-  const contentType = safeContentType(body.content_type || 'application/octet-stream');
-  const sizeBytes = parseInt(String(body.size_bytes || '0'), 10) || 0;
-  const projectId = String(body.project_id || 'default').slice(0, 120);
-  const maxBytes = parseInt(String(env.MAX_UPLOAD_BYTES || '2147483648'), 10);
-  if (sizeBytes > maxBytes) {
-    return json({ error: { code: 'file_too_large', message: `size_bytes exceeds ${maxBytes}` } }, 413);
-  }
-  const minPart = 5 * 1024 * 1024;
-  let partSize = parseInt(String(body.part_size_bytes || String(16 * 1024 * 1024)), 10) || 16 * 1024 * 1024;
-  if (partSize < minPart) partSize = minPart;
-  let partCount;
-  if (sizeBytes > 0) {
-    partCount = Math.ceil(sizeBytes / partSize);
-    if (partCount > 1000) {
-      partSize = Math.ceil(Math.ceil(sizeBytes / 1000) / (1024 * 1024)) * 1024 * 1024;
-      partCount = Math.ceil(sizeBytes / partSize);
-    }
-  } else {
-    partCount = Math.max(1, Math.min(parseInt(String(body.part_count || '1'), 10) || 1, 1000));
-  }
-  const t = token();
-  const storedName = `${Date.now()}_${t}_${filename}`;
-  const client = s3Client(env);
-  const createRes = await client.fetch(`${objectUrl(env, storedName)}?uploads`, {
-    method: 'POST', headers: { 'content-type': contentType },
-  });
-  const createText = await createRes.text();
-  const upMatch = createText.match(/<UploadId>([^<]+)<\/UploadId>/);
-  if (!createRes.ok || !upMatch) {
-    return json({ error: { code: 'multipart_init_failed', message: `Multipart init failed (${createRes.status})` } }, 502);
-  }
-  const uploadId = upMatch[1];
-  const expiresAt = parseExpiresIn(body.expires_in || '7d', 7);
-  const record = {
-    token: t,
-    project_id: projectId,
-    original_name: filename,
-    stored_name: storedName,
-    content_type: contentType,
-    size_bytes: sizeBytes,
-    sha256: '',
-    expires_at: expiresAt,
-    created_at: new Date().toISOString(),
-    upload_id: uploadId,
-  };
-  await putMeta(env, record);
-  const parts = [];
-  for (let n = 1; n <= partCount; n += 1) {
-    parts.push({ part_number: n, url: await presign(env, 'PUT', storedName, 3600, {}, { partNumber: String(n), uploadId }) });
-  }
-  return json({
-    token: t,
-    artifact_id: t,
-    upload_id: uploadId,
-    key: storedName,
-    stored_name: storedName,
-    filename,
-    part_size_bytes: partSize,
-    parts,
-    download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`,
-    expires_at: expiresAt,
-  }, 201);
-}
-
-async function handleMultipartComplete(request, env, url) {
-  if (!s3Configured(env)) {
-    return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
-  }
-  const body = await request.json().catch(() => ({}));
-  const t = String(body.token || '');
-  if (!t) return json({ error: { code: 'missing_token', message: 'token is required' } }, 400);
-  const row = await getMeta(env, t);
-  if (!row) return json({ error: { code: 'not_found', message: 'Upload not found.' } }, 404);
-  const uploadId = String(body.upload_id || row.upload_id || '');
-  if (!uploadId) return json({ error: { code: 'missing_upload_id', message: 'upload_id is required' } }, 400);
-  const rawParts = Array.isArray(body.parts) ? body.parts : [];
-  const parts = rawParts
-    .map((p) => ({ part_number: parseInt(String(p?.part_number ?? p?.PartNumber ?? '0'), 10) || 0, etag: String(p?.etag ?? p?.ETag ?? '') }))
-    .filter((p) => p.part_number >= 1 && p.etag)
-    .sort((a, b) => a.part_number - b.part_number);
-  if (!parts.length) return json({ error: { code: 'missing_parts', message: 'parts with part_number and etag are required' } }, 400);
-  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const xml = `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.part_number}</PartNumber><ETag>${esc(p.etag)}</ETag></Part>`).join('')}</CompleteMultipartUpload>`;
-  const client = s3Client(env);
-  const res = await client.fetch(`${objectUrl(env, row.stored_name)}?uploadId=${encodeURIComponent(uploadId)}`, {
-    method: 'POST', headers: { 'content-type': 'application/xml' }, body: xml,
-  });
-  const text = await res.text();
-  if (!res.ok || /<Error>/.test(text)) {
-    return json({ error: { code: 'multipart_complete_failed', message: `Multipart complete failed (${res.status})` } }, 502);
-  }
-  const patch = {};
-  const sizeBytes = parseInt(String(body.size_bytes || '0'), 10);
-  const sha256 = String(body.sha256 || '').slice(0, 64);
-  if (sizeBytes > 0) patch.size_bytes = sizeBytes;
-  if (sha256) patch.sha256 = sha256;
-  const updated = Object.keys(patch).length ? (await patchMeta(env, t, patch)) : row;
-  return json({
-    ok: true,
-    token: t,
-    artifact_id: t,
-    filename: updated.original_name,
-    stored_name: updated.stored_name,
-    size_bytes: updated.size_bytes || 0,
-    sha256: updated.sha256 || '',
-    download_url: `${publicOrigin(url)}/api/v1/agent/download/${t}`,
-    expires_at: updated.expires_at || '',
-  });
-}
-
-async function handleComplete(request, env, url) {
-  if (!s3Configured(env)) return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
-  const form = await request.formData().catch(() => null);
-  const get = (k, d = '') => String(form?.get(k) ?? url.searchParams.get(k) ?? d);
-  const t = get('token');
-  if (!t) return json({ error: { code: 'missing_token', message: 'token is required' } }, 400);
-  const row = await getMeta(env, t);
-  if (!row) return json({ error: { code: 'not_found', message: 'Upload not found.' } }, 404);
-  const sizeBytes = parseInt(get('size_bytes', '0') || '0', 10);
-  const sha256 = get('sha256', '').slice(0, 64);
-  const patch = {};
-  if (sizeBytes > 0) patch.size_bytes = sizeBytes;
-  if (sha256) patch.sha256 = sha256;
-  const updated = Object.keys(patch).length ? (await patchMeta(env, t, patch)) : row;
-  return json({
-    ok: true,
-    token: updated.token,
-    artifact_id: updated.token,
-    stored_name: updated.stored_name,
-    download_url: `${publicOrigin(url)}/api/v1/agent/download/${updated.token}`,
-    filename: updated.original_name,
-    size_bytes: updated.size_bytes || 0,
-    sha256: updated.sha256 || '',
-    expires_at: updated.expires_at || '',
-  });
-}
-
-async function bumpDownload(env, tokenValue) {
-  if (!env.DB) return;
-  try {
-    await env.DB.prepare(`UPDATE agent_files SET download_count = COALESCE(download_count, 0) + 1, last_downloaded_at = ? WHERE token = ?`)
-      .bind(new Date().toISOString(), tokenValue).run();
-  } catch (_) {}
-}
-
-async function handleDownloadUrl(env, url, tokenValue) {
-  if (!s3Configured(env)) return json({ error: { code: 's3_not_configured', message: 'S3/Tigris storage is not configured.', missing: s3Missing(env) } }, 503);
-  const row = await getMeta(env, tokenValue);
-  if (!row) return json({ error: { code: 'not_found', message: 'File not found.' } }, 404);
-  if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
-    return json({ error: { code: 'expired', message: 'File has expired.' } }, 410);
-  }
-  await bumpDownload(env, tokenValue);
-  let download = '';
-  try { download = await presign(env, 'GET', row.stored_name, 300); } catch {}
-  if (!download && env.S3_PUBLIC_URL) download = `${String(env.S3_PUBLIC_URL).replace(/\/+$/, '')}/${encodeKey(row.stored_name)}`;
-  if (!download) download = `${publicOrigin(url)}/api/v1/agent/download/${tokenValue}`;
-  return json({
-    token: row.token,
-    artifact_id: row.token,
-    filename: row.original_name,
-    content_type: row.content_type,
-    size_bytes: row.size_bytes || 0,
-    sha256: row.sha256 || '',
-    expires_at: row.expires_at || '',
-    download_url: download,
-    direct: !!download,
-  });
-}
-
-async function handleDirectDownload(env, tokenValue) {
-  if (!s3Configured(env)) return null; // fall back to backend
-  const row = await getMeta(env, tokenValue);
-  if (!row) return null;
-  if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) return json({ error: { code: 'expired', message: 'File has expired.' } }, 410);
-  await bumpDownload(env, tokenValue);
-  const signed = await presign(env, 'GET', row.stored_name, 300);
-  return Response.redirect(signed, 302);
 }
 
 const ARTIFACT_TOOLS = [
@@ -1638,41 +1468,10 @@ export default {
       }
     }
 
-    // Direct-to-storage artifact endpoints (no byte proxy / no Worker limits)
-    try {
-      if (request.method === 'POST' && path === '/api/v1/agent/uploads/init') {
-        return await handlePresign(request, env, requestUrl);
-      }
-      if (request.method === 'POST' && path === '/api/v1/agent/uploads/complete') {
-        return await handleComplete(request, env, requestUrl);
-      }
-      if (request.method === 'POST' && path === '/api/v1/agent/uploads/multipart/init') {
-        return await handleMultipartInit(request, env, requestUrl);
-      }
-      if (request.method === 'POST' && path === '/api/v1/agent/uploads/multipart/complete') {
-        return await handleMultipartComplete(request, env, requestUrl);
-      }
-      const dlMatch = path.match(/^\/api\/v1\/agent\/files\/([^/]+)\/download-url$/);
-      if (request.method === 'GET' && dlMatch) {
-        return await handleDownloadUrl(env, requestUrl, decodeURIComponent(dlMatch[1]));
-      }
-      const fileDl = path.match(/^\/api\/v1\/agent\/download\/([^/]+)$/);
-      if (request.method === 'GET' && fileDl) {
-        const r = await handleDirectDownload(env, decodeURIComponent(fileDl[1]));
-        if (r) return r;
-        // Return clean 404 when not found in edge storage instead of falling
-        // through to the misconfigured agentmesh-files worker.
-        return json({ error: { code: 'not_found', message: 'File not found or expired.' } }, 404);
-      }
-    } catch (err) {
-      return json({ error: { code: 'worker_artifact_error', message: String(err?.message || err) } }, 500);
-    }
-
-    // ── Route remaining API routes to Cloudflare Dashboard API Worker ─────
+    // ── Route dashboard API routes directly to Render ─────────────────────
     // Universal API, integrations, projects, agent files (non-artifact), and
-    // AI admin routes are served by the Dashboard API Worker. Artifact
-    // upload/download routes are handled above.
-    const DASHBOARD_API_WORKER_URL = env.DASHBOARD_API_WORKER_URL;
+    // AI admin routes are served by Render. Artifact upload/download routes
+    // are proxied by the files route block below.
     const isDashboardApiRoute =
       path.startsWith('/api/v1/universal-api') ||
       path.startsWith('/api/v1/integrations') ||
@@ -1681,41 +1480,16 @@ export default {
       path === '/api/v1/agent/files/' ||
       path.startsWith('/api/v1/ai');
 
-    if (isDashboardApiRoute && DASHBOARD_API_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, DASHBOARD_API_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'dashboard_api_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isDashboardApiRoute) {
+      // Render's projects.public_router is unprefixed: /api/v1/projects -> /projects.
+      const renderPath = path === '/api/v1/projects' ? '/projects' : path;
+      return await proxyToRenderOrError(request, env, requestUrl, renderPath, 'dashboard-api');
     }
 
-    // ── Route AI API routes to Cloudflare Gateway Worker ──────────────────
-    // AI gateway API routes (/v1/*, /p/*/v1/*, /models/*) are served by the
-    // Gateway Worker for all AI inference traffic. Dashboard HTML pages
-    // (/ai/*) are routed to the Dashboard Worker above.
-    const GATEWAY_WORKER_URL = env.GATEWAY_WORKER_URL;
+    // ── Route AI API routes directly to Render ────────────────────────────
+    // AI gateway API routes (/v1/*, /v1beta/*, /p/*, /models/*, /responses)
+    // and /healthz are served by Render's ai_gateway router. Dashboard HTML
+    // pages (/ai/*) are routed to the dashboard block below.
     const isAiApiRoute =
       path.startsWith('/v1/') ||
       path.startsWith('/v1beta/') ||
@@ -1724,159 +1498,51 @@ export default {
       path === '/healthz' ||
       path === '/responses';
 
-    if (isAiApiRoute && GATEWAY_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, GATEWAY_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'gateway_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isAiApiRoute) {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'gateway');
     }
 
     // ── Public Colab async job status: GET /api/v1/colab/jobs/{id} ───────
-    // No auth token required. Returns the job row (status, progress, result).
+    // Proxied to Render. Colab job status has no direct Render equivalent in
+    // the cutover plan; if Render has no such endpoint it returns 404.
     const colabJobMatch = path.match(/^\/api\/v1\/colab\/jobs\/([^/]+)$/);
-    if (colabJobMatch && request.method === 'GET' && env.DASHBOARD_WORKER_URL) {
-      try {
-        const jobId = decodeURIComponent(colabJobMatch[1]);
-        const projectId = requestUrl.searchParams.get('project_id') || 'default';
-        const target = new URL(
-          `/internal/colab/jobs/${encodeURIComponent(jobId)}?project_id=${encodeURIComponent(projectId)}`,
-          env.DASHBOARD_WORKER_URL,
-        );
-        const upstream = await fetch(target, { method: 'GET', headers: { accept: 'application/json' } });
-        return new Response(upstream.body, {
-          status: upstream.status,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
-      } catch (err) {
-        return json({ ok: false, error: { code: 'colab_job_status_error', message: String(err?.message || err) } }, 502);
-      }
+    if (colabJobMatch && request.method === 'GET') {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'colab-jobs');
     }
 
-    // ── Route Colab execution routes to Colab Worker ─────────────────────
-    // /api/v1/colab/* is served by the standalone Colab Worker for Colab GPU
-    // execution. The /api/v1 prefix is
-    // stripped so the Colab Worker receives /colab/* paths.
-    const COLAB_WORKER_URL = env.COLAB_WORKER_URL;
+    // ── Route Colab execution routes directly to Render ─────────────────────
+    // /api/v1/colab/* is served by Render's colab router mounted under
+    // /api/v1/integrations/colab, so the path is remapped before proxying.
     const isColabRoute = path.startsWith('/api/v1/colab/');
 
-    if (isColabRoute && COLAB_WORKER_URL) {
-      try {
-        const target = new URL(
-          requestUrl.pathname.replace(/^\/api\/v1/, '') + requestUrl.search,
-          COLAB_WORKER_URL,
-        );
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'colab_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isColabRoute) {
+      const renderPath = path.replace(/^\/api\/v1\/colab\//, '/api/v1/integrations/colab/');
+      return await proxyToRenderOrError(request, env, requestUrl, renderPath, 'colab');
     }
 
-    // ── Route Sandbox & Orchestrate API routes to Cloudflare Sandbox Worker ─
-    // Sandbox profiles, execution (proxied to Colab MCP), and parallel
-    // orchestration are served by the standalone agentmesh-sandbox Worker.
-    const SANDBOX_WORKER_URL = env.SANDBOX_WORKER_URL;
+    // ── Route Sandbox & Orchestrate API routes directly to Render ─────────
+    // Sandbox profiles, execution, and parallel orchestration are served by
+    // Render's api.py and orchestrate.py routers.
     const isSandboxApiRoute =
       path.startsWith('/api/v1/sandboxes') ||
       path.startsWith('/api/v1/sandbox/') ||
       path.startsWith('/api/v1/orchestrate/');
 
-    if (isSandboxApiRoute && SANDBOX_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, SANDBOX_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'sandbox_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isSandboxApiRoute) {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'sandbox');
     }
 
 
     // Public Drive job status polling (no AgentMesh token needed).
+    // Proxied to Render; Render returns 404 if it has no such endpoint yet.
     const driveJobMatch = path.match(/^\/api\/v1\/drive\/jobs\/([^/]+)$/);
-    if (driveJobMatch && request.method === 'GET' && env.DASHBOARD_WORKER_URL) {
-      try {
-        const target = new URL(
-          `/internal/drive/jobs/${driveJobMatch[1]}${requestUrl.search}`,
-          String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, ''),
-        );
-        const upstream = await fetch(target.toString(), { method: 'GET', headers: { accept: 'application/json' } });
-        return new Response(upstream.body, {
-          status: upstream.status,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
-      } catch (err) {
-        return json({ ok: false, error: { code: 'drive_job_status_failed', message: String(err?.message || err) } }, 502);
-      }
+    if (driveJobMatch && request.method === 'GET') {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'drive-jobs');
     }
 
-    // ── Route Integrations API routes to Integrations Worker ────────────────
-    // GitHub, Google Drive, and Universal API calls are proxied to the
-    // standalone Integrations Worker for external API proxying.
-    const INTEGRATIONS_WORKER_URL = env.INTEGRATIONS_WORKER_URL;
+    // ── Route Integrations API routes directly to Render ──────────────────
+    // GitHub, Google Drive, and Universal API calls are served by Render's
+    // github_mcp, google_drive and integrations routers.
     const isIntegrationsRoute =
       path.startsWith('/api/v1/github/') ||
       path.startsWith('/api/v1/drive/') ||
@@ -1884,128 +1550,37 @@ export default {
       path.startsWith('/api/v1/integrations/google-drive/') ||
       path.startsWith('/api/v1/integrations/universal-api/');
 
-    if (isIntegrationsRoute && INTEGRATIONS_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, INTEGRATIONS_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'integrations_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isIntegrationsRoute) {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'integrations');
     }
 
-    // ── Route File routes to Files Worker ──────────────────────────────────
-    // Artifact upload/download are served by the standalone Files Worker.
-    // Bytes go directly to Tigris/S3 storage, never through an app backend.
-    const FILES_WORKER_URL = env.FILES_WORKER_URL;
+    // ── Route file routes directly to Render ──────────────────────────────
+    // Artifact upload/download (/api/v1/agent/uploads/*, /api/v1/agent/files/*,
+    // /api/v1/agent/download/*, including init/complete/download-url) are
+    // proxied to Render's agent_files.py (Option A).
     const isFilesRoute =
       path.startsWith('/api/v1/agent/uploads/') ||
       path.startsWith('/api/v1/agent/files/') ||
       path.startsWith('/api/v1/agent/download/');
 
-    if (isFilesRoute && FILES_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, FILES_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: upstream.headers,
-        });
-      } catch (err) {
-        return json({ error: { code: 'files_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isFilesRoute) {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'files');
     }
 
-    // ── Route dashboard HTML pages to Cloudflare Dashboard Worker ─────────
+    // ── Route dashboard HTML pages directly to Render ─────────────────────
     // All human-facing dashboard pages (login, signup, dashboard, keys,
     // account, mcp, files, agent-guide, connections, projects, integrations,
-    // etc.) are served by the Cloudflare Dashboard Worker.
-    // Project-prefixed variants (/{project_id}/dashboard, etc.) are also
-    // routed here. Static assets (/static/*, /favicon.ico, /robots.txt)
-    // are handled above by the Pages build output.
-    const DASHBOARD_WORKER_URL = env.DASHBOARD_WORKER_URL;
+    // etc.) are served by Render. Project-prefixed variants
+    // (/{project_id}/dashboard, etc.) are also proxied here. Static assets
+    // (/static/*, /favicon.ico, /robots.txt) are handled above by Pages.
     const isDashboardRoute = isDashboardHtmlRoute(path);
 
-    if (isDashboardRoute && DASHBOARD_WORKER_URL) {
-      try {
-        const target = new URL(requestUrl.pathname + requestUrl.search, DASHBOARD_WORKER_URL);
-        const headers = new Headers(request.headers);
-        headers.delete('host');
-        headers.set('x-forwarded-host', requestUrl.host);
-        headers.set('x-forwarded-proto', requestUrl.protocol.replace(':', ''));
-        const clientIp = request.headers.get('cf-connecting-ip');
-        if (clientIp) headers.set('x-forwarded-for', clientIp);
-        headers.set('accept-encoding', 'identity');
-        const init = {
-          method: request.method,
-          headers,
-          redirect: 'manual',
-        };
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = request.body;
-          init.duplex = 'half';
-        }
-        const upstream = await fetch(target, init);
-        const respHeaders = new Headers(upstream.headers);
-        const loc = respHeaders.get('location');
-        if (loc) {
-          try {
-            const locUrl = new URL(loc, target);
-            if (locUrl.origin === target.origin) {
-              respHeaders.set('location', `${requestUrl.origin}${locUrl.pathname}${locUrl.search}${locUrl.hash}`);
-            }
-          } catch {}
-        }
-        return new Response(upstream.body, {
-          status: upstream.status,
-          statusText: upstream.statusText,
-          headers: respHeaders,
-        });
-      } catch (err) {
-        return json({ error: { code: 'dashboard_worker_error', message: String(err?.message || err) } }, 502);
-      }
+    if (isDashboardRoute) {
+      return await proxyToRenderOrError(request, env, requestUrl, null, 'dashboard');
     }
 
     // Serve dashboard static assets from Pages build output (/static/*, /robots.txt, /favicon.*)
     // (Already handled at the top of fetch() before Worker routing.)
-    if (path === '/healthz') return json({ status: 'ok', worker: true, backend: false });
     return json({ error: { code: 'not_found', message: `No Cloudflare route matched ${request.method} ${path}.` } }, 404);
   },
 };

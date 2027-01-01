@@ -665,7 +665,7 @@ Fast rules:
 ### 13.1 Exact checkpoint
 
 - Branch: `main`; HEAD: `2dfd48c` ("Update AGENT.md checkpoint — repository is now public", committed 2027-01-01).
-- Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`, `Web`, `Supabase_credential.env`, `credential.env`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
 - **Repository visibility:** `adittaya/agentmesh` is now **PUBLIC** on GitHub (set via `gh repo edit --visibility public`). `.gitignore` verified to exclude all secrets (`credential.env`, `Supabase_credential.env`, `Web`, `tmp/`, `.env`, etc.). No secrets committed.
 - **Deployment status — FULLY DEPLOYED:**
   - **Supabase migrations** (all 4 applied via `supabase db push --remote --yes` to project `reogjjrpbqpxiggohtgs`): all verified via REST API.
@@ -679,7 +679,33 @@ Fast rules:
   - `node --check` across all `cloudflare/**/*.js`: clean (exit 0)
   - `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail**
   - `python -m pytest tests/ -q`: **555 pass, 3 fail** — the 3 failures (`test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `test_deleting_project_removes_stored_file_bytes`) are environment-driven (`SUPABASE_STORAGE_ENABLED=true` in local `.env` causes download `assert 404 == 200`), not from the current diff.
-- Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
+- **Session work (2027-01-01, dead-code identification):**
+  - Analyzed full codebase: `cloudflare/pages/_worker.js` routing, all 9 `cloudflare/workers/*/wrangler.toml`, `app/main.py` active routes, `render.yaml`, `.gitignore`, `Dockerfile`, `requirements.txt`, `requirements-dev.txt`, `worker/`, `deploy/`, `scripts/`, and all secret/scratch files.
+  - **Created deletion checklist:** `/tmp/opencode/agentmesh-tmp/DELETION_CHECKLIST.md` (no source files modified).
+  - **No files deleted yet** — checklist is ready for review before any deletion.
+  - **Session work (2027-01-01, architecture plan + sub-agent deployment):**
+  - Read all three plan documents at /tmp/opencode/agentmesh-tmp/:
+    - ARCHITECTURE_PLAN.md — Cloudflare Pages → Render direct connection plan (458 lines)
+    - DELETION_CHECKLIST.md — Dead code identification & deletion checklist (238 lines)
+    - RENDER_ENV_VARS.md — Render environment variables configuration
+  - **Backend database/storage sub-agent (completed):** Found that plan service ID `srv-dcrtfmgm7kps73ajf5tg` does NOT exist on the Render account. Actual live services:
+    - `agentmesh` (`srv-dbvuhbf40ujc73etv610`) → `https://agentmesh-y4mf.onrender.com` ← LIVE, healthz 200, DB ok
+    - `sandbox-commander` (`srv-dbpcen61egvs73bo97eg`) → `https://sandbox-commander.onrender.com`
+    - All env vars already configured on `agentmesh`: DATABASE_URL (Supabase session pooler aws-1-ap-northeast-1.pooler.supabase.com:5432), SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET=agent-files, etc.
+    - Supabase Storage bucket `agent-files` confirmed exists (private, STANDARD).
+    - Google OAuth is DB-backed (OAuthClientConfig table), no Render env vars needed.
+    - Nothing missing on Render/backend side — fully configured and healthy.
+  - **Frontend specialist sub-agent (running):** Modifying cloudflare/pages/_worker.js to proxy directly to Render instead of forwarding to Cloudflare Workers, updating wrangler.toml (remove *_WORKER_URL vars, add RENDER_ORIGIN), removing unused helper functions.
+  - Waiting for frontend sub-agent results before proceeding with implementation and deployment.
+    - Plan document's service ID `srv-dcrtfmgm7kps73ajf5tg` does NOT exist (GET returned 403). Actual Render services:
+      - `agentmesh` (`srv-dbvuhbf40ujc73etv610`) → `https://agentmesh-y4mf.onrender.com` (matches render.yaml `API_PUBLIC_BASE_URL` + healthz URL — the live service)
+      - `sandbox-commander` (`srv-dbpcen61egvs73bo97eg`) → `https://sandbox-commander.onrender.com` (matches render.yaml blueprint name)
+    - Both services already have all three `sync: false` vars configured (DATABASE_URL → Supabase session pooler `aws-1-ap-northeast-1.pooler.supabase.com:5432`, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY) plus SUPABASE_STORAGE_BUCKET=agent-files. No POST/PATCH needed.
+    - `https://agentmesh-y4mf.onrender.com/healthz` → HTTP 200 `{"status":"ok","database":"ok",...}` — DB connectivity confirmed.
+    - Supabase Storage bucket `agent-files` confirmed exists (private, STANDARD).
+    - No GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET Render env vars needed: Google OAuth config is DB-backed (`OAuthClientConfig` table), not env vars.
+    - Next: Cloudflare Pages side — set RENDER_API_BASE_URL + RENDER_CONTROL_API_TOKEN (wrangler pages secret put), repoint _worker.js routes from seven *_WORKER_URL to single Render origin (frontend specialist task).
+    - Render access token used inline only (never written to any file).
 
 ### 13.2 What the uncommitted changes add
 
