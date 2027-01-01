@@ -234,18 +234,24 @@
   }
 })();
 
-// ── Bulk delete for AI credentials (form-scoped) ──────────────────────────
+// ── Bulk delete for AI credentials (form-associated controls) ─────────────
 (function () {
   function setupBulkDelete(selectAllId, bulkDeleteBtnId, formId) {
     var form = document.getElementById(formId);
     if (!form) return;
-    var checkboxes = form.querySelectorAll('.cred-checkbox');
-    var selectAll = form.querySelector('#' + selectAllId);
-    var bulkDeleteBtn = form.querySelector('#' + bulkDeleteBtnId);
+
+    // form.elements includes controls associated with the form through their
+    // HTML form="..." attribute, even when they are outside the form element.
+    // This avoids invalid nested forms around each row's individual delete action.
+    var checkboxes = Array.prototype.filter.call(form.elements, function (el) {
+      return el.classList && el.classList.contains('cred-checkbox');
+    });
+    var selectAll = document.getElementById(selectAllId);
+    var bulkDeleteBtn = document.getElementById(bulkDeleteBtnId);
     if (!checkboxes.length) return;
 
     function updateCounts() {
-      var checked = form.querySelectorAll('.cred-checkbox:checked').length;
+      var checked = checkboxes.filter(function (cb) { return cb.checked; }).length;
       var total = checkboxes.length;
       if (selectAll) {
         selectAll.checked = checked > 0 && checked === total;
