@@ -1,6 +1,6 @@
 # AgentMesh — Unified Agent & Operations Guide
 
-> **Updated 2026-12-31** — standing AGENT.md update + session-continuity rule
+> **Updated 2027-01-02** — AI credential bulk-selection repair and deployment verification checkpoint.
 > (`AGENTS.md` + global `~/.config/opencode/AGENTS.md`), and analysis of the
 > uncommitted public Colab/Drive MCP bridge, async job queues, mobile CSS/layout
 > polish, and bulk credential deletion. See §13 for the exact session checkpoint.
@@ -1447,3 +1447,24 @@ Already applied to the live Supabase database.
 - Cloudflare Pages GET /keys (authenticated): 200 ✅ (was 500)
 - Bulk delete UI present: checkboxes + select-all + delete selected ✅
 
+
+
+---
+
+### 13.22 AI credential bulk-selection repair (2027-01-02)
+
+**Root cause:** The bulk-delete form and the per-credential delete forms/controls shared invalid nested-form markup on the main AI page. Browser HTML parsing can implicitly close the outer form when it encounters a nested form, leaving later checkboxes and the bulk-submit button outside the form. The JavaScript then queried only descendants of the outer form, so it did not consistently see all credential checkboxes or the submit button.
+
+**Changes committed to `main`:**
+- `app/templates/ai.html`: made the bulk-delete form a standalone form containing the CSRF token and redirect field; associated every main-page credential checkbox and the bulk-delete button with it using the HTML `form` attribute. Preserved individual credential deletion controls and the existing provider-detail form.
+- `app/static/js/ai.js`: read checkbox controls from `form.elements`, which includes controls associated by the `form` attribute; resolve the select-all checkbox and submit button by ID; recompute checked/total counts and indeterminate state.
+- `cloudflare/pages/static/js/ai.js`: synchronized with the app JavaScript file for the Cloudflare Pages asset deployment.
+
+**Backend:** Existing `POST /ai/credentials/bulk-delete` handler and CSRF validation remain unchanged. It receives the same `credential_ids` field and `next` redirect value.
+
+**Verification performed:** JavaScript parsed successfully with Node/V8 syntax compilation. Confirmed the app and Cloudflare JavaScript files have identical content SHA. Inspected the updated template to confirm the bulk form is no longer an ancestor of the per-item controls and the checkbox/button `form` associations are present. Full Python test suite and authenticated live-browser E2E tests were not run in this session.
+
+**Branch/HEAD:** `main`, `8fcb04e281d54cf09780430cde12daa25459f55f` (latest commit at checkpoint).
+**Files changed:** `app/templates/ai.html`, `app/static/js/ai.js`, `cloudflare/pages/static/js/ai.js`, and this `AGENT.md) update. No files deleted or left untracked.
+
+**Pending:** Confirm Cloudflare Pages has deployed the new static asset and template, then test the main `/ai` bulk-delete section and provider-detail bulk-delete section in an authenticated browser. Verify select-all, partial selection/indeterminate state, deselect-all, one-item deletion, and multi-item deletion without deleting production credentials during testing.
