@@ -664,7 +664,7 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `daa7681` ("Update AGENT.md checkpoint after bulk delete fix deployed", committed 2027-01-01).
+- Branch: `main`; HEAD: `2dfd48c` ("Update AGENT.md checkpoint — repository is now public", committed 2027-01-01).
 - Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
 - **Repository visibility:** `adittaya/agentmesh` is now **PUBLIC** on GitHub (set via `gh repo edit --visibility public`). `.gitignore` verified to exclude all secrets (`credential.env`, `Supabase_credential.env`, `Web`, `tmp/`, `.env`, etc.). No secrets committed.
 - **Deployment status — FULLY DEPLOYED:**
@@ -675,6 +675,10 @@ Fast rules:
   - **Bug fixes deployed:**
     - `b2cd7c6`: Project switch now correctly uses session's `project_id` (redirects to `/dashboard` without stale URL prefix).
     - `ef857e1`: Bulk delete now sends checked credential IDs — checkboxes live outside the `<form>`, so a submit listener appends checked values as hidden inputs before POST.
+- **Verification results (2027-01-01):**
+  - `node --check` across all `cloudflare/**/*.js`: clean (exit 0)
+  - `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail**
+  - `python -m pytest tests/ -q`: **555 pass, 3 fail** — the 3 failures (`test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `test_deleting_project_removes_stored_file_bytes`) are environment-driven (`SUPABASE_STORAGE_ENABLED=true` in local `.env` causes download `assert 404 == 200`), not from the current diff.
 - Next instruction: **pending from the user** — they will specify the next optimization/improvement target.
 
 ### 13.2 What the uncommitted changes add
