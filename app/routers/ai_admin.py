@@ -738,6 +738,7 @@ async def ai_bulk_delete_credentials(
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
+    next: Annotated[str, Form()] = "",
 ):
     """Delete several credentials at once (select-all from /ai/providers).
 
@@ -768,6 +769,8 @@ async def ai_bulk_delete_credentials(
         if await catalog.delete_credential(db, credential_id):
             removed += 1
     flash(request, f"{removed} credential(s) removed." if removed else "No credentials selected.")
+    if next.startswith("/ai/"):
+        return _redirect(request, next)
     return _redirect(request, "/ai/providers")
 
 
