@@ -681,32 +681,19 @@ Fast rules:
   - `node --check` across all `cloudflare/**/*.js`: clean (exit 0)
   - `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail**
   - `python -m pytest tests/ -q`: **555 pass, 3 fail** — the 3 failures (`test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `test_deleting_project_removes_stored_file_bytes`) are environment-driven (`SUPABASE_STORAGE_ENABLED=true` in local `.env` causes download `assert 404 == 200`), not from the current diff.
-- **Session work (2027-01-01, dead-code identification):**
-  - Analyzed full codebase: `cloudflare/pages/_worker.js` routing, all 9 `cloudflare/workers/*/wrangler.toml`, `app/main.py` active routes, `render.yaml`, `.gitignore`, `Dockerfile`, `requirements.txt`, `requirements-dev.txt`, `worker/`, `deploy/`, `scripts/`, and all secret/scratch files.
-  - **Created deletion checklist:** `/tmp/opencode/agentmesh-tmp/DELETION_CHECKLIST.md` (no source files modified).
-  - **No files deleted yet** — checklist is ready for review before any deletion.
-  - **Session work (2027-01-01, architecture plan + sub-agent deployment + Pages deployment):**
-  - Read all three plan documents at /tmp/opencode/agentmesh-tmp/:
-    - ARCHITECTURE_PLAN.md — Cloudflare Pages → Render direct connection plan (458 lines)
-    - DELETION_CHECKLIST.md — Dead code identification & deletion checklist (238 lines)
-    - RENDER_ENV_VARS.md — Render environment variables configuration
-  - **Backend database/storage sub-agent (completed):** Found that plan service ID `srv-dcrtfmgm7kps73ajf5tg` does NOT exist on the Render account. Actual live services:
-    - `agentmesh` (`srv-dbvuhbf40ujc73etv610`) → `https://agentmesh-y4mf.onrender.com` ← LIVE, healthz 200, DB ok
-    - `sandbox-commander` (`srv-dbpcen61egvs73bo97eg`) → `https://sandbox-commander.onrender.com`
-    - All env vars already configured on `agentmesh`: DATABASE_URL (Supabase session pooler aws-1-ap-northeast-1.pooler.supabase.com:5432), SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET=agent-files, etc.
-    - Supabase Storage bucket `agent-files` confirmed exists (private, STANDARD).
-    - Google OAuth is DB-backed (OAuthClientConfig table), no Render env vars needed.
-    - Nothing missing on Render/backend side — fully configured and healthy.
-  - **Frontend specialist sub-agent (completed):** Modified cloudflare/pages/_worker.js to proxy directly to Render instead of forwarding to Cloudflare Workers:
-    - Added proxyToRender() and proxyToRenderOrError() helpers
-    - Replaced all 8 Cloudflare Worker forwards with direct Render proxying
-    - Removed S3/Tigris presign handlers (artifact upload/download now via Render)
-    - Added path remaps: /api/v1/projects → /projects, /api/v1/colab/* → /api/v1/integrations/colab/*
-    - Updated wrangler.toml: replaced all *_WORKER_URL vars with single RENDER_ORIGIN
-    - Removed unused S3 presign and meta helper functions
-    - Syntax check: clean, all 61 JS tests pass
-  - **Pages deployed to Cloudflare:** https://agentmesh-aoq.pages.dev — healthz returns 200 (proxying to Render ✅)
-  - Next: code cleanup (delete old workers, scripts, deploy/, worker/ directories), then analyze application options and deploy per-option testing sub-agents.
+- **Session work (2027-01-01, code cleanup completed):**
+  - Deleted all 9 Cloudflare Workers under `cloudflare/workers/` (dashboard, dashboard-api, gateway, colab, colab-execution, files, integrations, sandbox, sandbox-orchestrate)
+  - Deleted `worker/` directory (Cloudflare MCP worker with TypeScript + D1 migrations)
+  - Deleted `deploy/` directory (static demo shim)
+  - Deleted `cloudflare/wrangler.toml` (root, obsolete)
+  - Deleted `cloudflare/package.json`, `cloudflare/package-lock.json`
+  - Deleted `cloudflare/pages/test/*.test.mjs` (6 edge worker tests)
+  - Deleted 5 obsolete scripts: `cleanup_home.sh`, `export_static.py`, `migrate_supabase_to_d1.py`, `production_mcp_e2e.py`, `serve_https.sh`
+  - Deleted secret/scratch files: `ACR_RESEARCH_REPORT.md`, `audit_acr.py`, `ID`, `client`, `credential.env`, `Supabase_credential.env`, `Supabase` (root), `Web`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`
+  - Deleted cache dirs: `cloudflare/.wrangler/`, `.wrangler/` (root), `cloudflare/node_modules/`, `cloudflare/pages/.wrangler/`
+  - Kept: `cloudflare/pages/_worker.js` (Render proxy), `cloudflare/pages/wrangler.toml` (RENDER_ORIGIN), `cloudflare/pages/lib/`, `cloudflare/pages/static/`, `app/` (Render backend), `tests/`, `scripts/serve_prod.sh`, `dev.sh`, `cleanup.py`, `cleanup_database.py`, `verify_schema_parity.py`, `render.yaml`, `Dockerfile`, `requirements.txt`, `requirements-dev.txt`
+  - 57 files deleted, 21794 lines removed.
+  - **Next: analyze application options and deploy per-option testing sub-agents.**
     - Plan document's service ID `srv-dcrtfmgm7kps73ajf5tg` does NOT exist (GET returned 403). Actual Render services:
       - `agentmesh` (`srv-dbvuhbf40ujc73etv610`) → `https://agentmesh-y4mf.onrender.com` (matches render.yaml `API_PUBLIC_BASE_URL` + healthz URL — the live service)
       - `sandbox-commander` (`srv-dbpcen61egvs73bo97eg`) → `https://sandbox-commander.onrender.com` (matches render.yaml blueprint name)
