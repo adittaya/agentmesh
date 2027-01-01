@@ -29,7 +29,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <div class="form-grid two">
         <div class="field"><label for="project-name">Project name</label><input id="project-name" name="name" class="input" placeholder="Mobile app" required></div>
-        <div class="field"><label for="project-id">Project ID <span class="muted">(optional)</span></label><input id="project-id" name="project_id" class="input mono" placeholder="mobile-app"><p class="hint mt-1">Used in machine-facing MCP links, for example <code>{{ base_url }}/mobile-app/MCP</code>. Pick something short your agents will recognize.</p></div>
+        <div class="field"><label for="project-id">Project ID <span class="muted">(optional)</span></label><input id="project-id" name="target_id" class="input mono" placeholder="mobile-app"><p class="hint mt-1">Used in machine-facing MCP links, for example <code>{{ base_url }}/mobile-app/MCP</code>. Pick something short your agents will recognize.</p></div>
       </div>
       <button type="submit" class="btn btn-primary">{{ icon('plus') }} Create project</button>
     </form>

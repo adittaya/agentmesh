@@ -97,11 +97,11 @@ async def create_project_action(
     db: DbDep,
     csrf_token: Annotated[str, Form()],
     name: Annotated[str, Form()] = "",
-    project_id: Annotated[str, Form()] = "",
+    target_id: Annotated[str, Form()] = "",
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     try:
-        project = await create_project(db, name, project_id)
+        project = await create_project(db, name, target_id)
     except AppError as exc:
         flash(request, exc.message, "error")
         return RedirectResponse("/projects", status_code=303)
