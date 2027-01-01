@@ -27,6 +27,7 @@ from app.exceptions import UploadTooLarge
 from app.models import AgentFile, as_utc, utcnow
 from app.project_context import get_project_id
 from app.schemas import AgentFileListResponse, AgentFilePublic, AgentUploadResponse
+from app.security import require_api_scope
 from app.services.execution import iso_utc
 from app.services.files import (
     StorageObjectMissing,
@@ -411,13 +412,14 @@ def _file_public(record: AgentFile, request: Request) -> AgentFilePublic:
 @router.get(
     "/files",
     response_model=AgentFileListResponse,
+    dependencies=[Depends(require_api_scope("files"))],
 )
 async def list_agent_files(
     request: Request,
     db: DbDep,
     limit: int = Query(default=50, ge=1, le=200),
 ) -> AgentFileListResponse:
-    """List non-expired artifacts owned by this control plane."""
+    """List non-expired artifacts owned by this control plane (API scope: files)."""
 
     records = list(
         (

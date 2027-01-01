@@ -189,7 +189,11 @@ def storage_path(stored_name: str) -> Path:
 
 
 def build_download_url(request_base_url: str, token: str) -> str:
-    base = (settings.public_base_url or request_base_url).rstrip("/")
+    base = (
+        settings.api_public_base_url
+        or settings.public_base_url
+        or request_base_url
+    ).rstrip("/")
     return f"{base}/api/v1/agent/download/{quote(token)}"
 
 
@@ -203,6 +207,57 @@ def _supabase_headers(content_type: str | None = None) -> dict[str, str]:
     if content_type:
         headers["Content-Type"] = content_type
     return headers
+
+
+def _supabase_upload_url(
+    stored_name: str, content_type: str | None = None, expires_in: int = 3600
+) -> dict[str, str] | None:
+    """Request a short-lived signed upload URL from Supabase Storage.
+
+    Uses SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY server-side only. The
+    service-role key is never returned to the client; the client PUTs bytes
+    directly to the signed URL. Returns None when Supabase Storage is not
+    configured or the signing request fails.
+    """
+    if not settings.supabase_storage_enabled:
+        return None
+    url = (
+        f"{supabase_base_url()}/object/sign/upload/"
+        f"{settings.supabase_storage_bucket}/{quote(stored_name, safe='')}"
+    )
+    payload: dict[str, Any] = {"expiresIn": expires_in}
+    if content_type:
+        payload["contentType"] = content_type
+    try:
+        with httpx.Client(timeout=_SUPABASE_TIMEOUT) as client:
+            response = client.post(
+                url, headers=_supabase_headers("application/json"), json=payload
+            )
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "Supabase signed upload URL request failed for %s: %s",
+            stored_name,
+            type(exc).__name__,
+        )
+        return None
+    if response.status_code >= 400:
+        logger.warning(
+            "Supabase signed upload URL returned HTTP %s for %s: %s",
+            response.status_code,
+            stored_name,
+            (response.text or "")[:200],
+        )
+        return None
+    data = response.json() or {}
+    signed_url = str(data.get("signedUrl") or "")
+    if not signed_url:
+        return None
+    headers: dict[str, str] = {"Content-Type": content_type or "application/octet-stream"}
+    for key, value in (data.get("headers") or {}).items():
+        headers.setdefault(str(key), str(value))
+    for key, value in (data.get("fields") or {}).items():
+        headers.setdefault(str(key), str(value))
+    return {"url": signed_url, "method": "PUT", "headers": headers}
 
 
 def _r2_presigned_url(stored_name: str, expires_in: int = 300) -> str:
@@ -281,8 +336,14 @@ def create_presigned_upload(stored_name: str, content_type: str | None = None, e
         url = _r2_upload_url(stored_name, content_type)
         if url:
             return {"provider": "r2", "method": "PUT", "url": url, "headers": {"Content-Type": content_type or "application/octet-stream"}}
+    upload = _supabase_upload_url(stored_name, content_type, expires_in)
+    if upload:
+        return {"provider": "supabase", **upload}
     # Avoid exposing Supabase service-role headers to clients.
-    raise RuntimeError("No direct presigned upload backend is configured (configure S3/Tigris or R2).")
+    raise RuntimeError(
+        "No direct presigned upload backend is configured "
+        "(configure S3/Tigris, R2, or Supabase Storage)."
+    )
 
 
 def create_presigned_download(stored_name: str, expires_in: int = 300) -> str:

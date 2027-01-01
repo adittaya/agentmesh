@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import catalog, conversation, limits, profile_tokens, scanner
@@ -29,6 +29,8 @@ from app.ai.discovery import discover_models, suggest_alias_groups
 from app.ai.models import (
     AIConversation,
     AIConversationTurn,
+    AICredentialModelQuota,
+    AIModelProfile,
     AIGeneration,
     AIRoutingEvent,
     MCPInstance,
@@ -729,6 +731,44 @@ async def ai_delete_credential(
     await catalog.delete_credential(db, credential_id)
     flash(request, "Credential removed.")
     return _redirect(request, "/ai/credentials")
+
+
+@dashboard_router.post("/ai/credentials/bulk-delete")
+async def ai_bulk_delete_credentials(
+    request: Request,
+    db: DbDep,
+    csrf_token: Annotated[str, Form()],
+):
+    """Delete several credentials at once (select-all from /ai/providers).
+
+    Cascades to the credential's per-model quotas and unlinks any model
+    profiles that referenced the deleted credentials (they keep their config
+    and fall back to instance/default routing instead of dangling).
+    """
+    _guard(request, csrf_token)
+    form = await request.form()
+    credential_ids = [cid for cid in form.getlist("credential_ids") if cid]
+    removed = 0
+    for credential_id in credential_ids:
+        # Drop the (account, model) quotas tied to the credential.
+        await db.execute(
+            delete(AICredentialModelQuota).where(
+                AICredentialModelQuota.credential_id == credential_id,
+                AICredentialModelQuota.project_id == get_project_id(db),
+            )
+        )
+        # Unlink profiles that used the credential; they stay intact without
+        # a pinned account rather than dangling.
+        await db.execute(
+            update(AIModelProfile).where(
+                AIModelProfile.credential_id == credential_id,
+                AIModelProfile.project_id == get_project_id(db),
+            ).values(credential_id=None)
+        )
+        if await catalog.delete_credential(db, credential_id):
+            removed += 1
+    flash(request, f"{removed} credential(s) removed." if removed else "No credentials selected.")
+    return _redirect(request, "/ai/providers")
 
 
 @dashboard_router.post("/ai/credentials/{credential_id}/validate")

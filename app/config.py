@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     trust_proxy_headers: bool = True
     # Comma-separated proxy addresses allowed to set X-Forwarded-* headers.
+    # Render does not publish a static load-balancer IP range. On Render behind
+    # Cloudflare the uvicorn peer is Render's LB IP (not 127.0.0.1), so
+    # X-Forwarded-Proto / X-Forwarded-Host would be ignored and generated URLs
+    # can end up http/https mismatched. Set TRUSTED_PROXY_HOSTS="*" (trust the
+    # Render LB peer) or the Render LB peer IP in production. The middleware
+    # honours the "*" wildcard (see TrustedProxyHeadersMiddleware).
     trusted_proxy_hosts: str = "127.0.0.1,::1"
 
     database_url: str = ""

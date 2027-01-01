@@ -95,7 +95,20 @@ class SimpleRateLimitMiddleware(BaseHTTPMiddleware):
     """Best-effort in-process rate limiting for API/integration endpoints.
 
     This is a lightweight production control to reduce abuse and accidental
-    overload. It is not a distributed/global quota system.
+    overload. It is **not** a distributed/global quota system: the counter
+    lives in memory (a ``defaultdict(deque)``) and is independent per worker
+    process. Behind multiple Render workers (or gunicorn/uvicorn processes),
+    each process enforces its own limit, so the effective limit is
+    ``limit × workers`` and a burst spread across processes is not counted
+    once globally. Clients are keyed by client host plus API token (or
+    ``anon`` when unauthenticated), so shared-IP NAT is handled per-token
+    where a token is present.
+
+    If a single global rate limit is required — for example Render running
+    more than one worker — replace the in-memory ``self._events`` store with a
+    Redis-backed store keyed by ``{bucket}:{client}:{token}`` with per-window
+    expiry, or run a single worker process so the in-process limit is the
+    global limit.
     """
 
     def __init__(self, app: ASGIApp, limit: int = 180, window_seconds: int = 60) -> None:

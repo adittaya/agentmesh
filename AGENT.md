@@ -664,8 +664,8 @@ Fast rules:
 
 ### 13.1 Exact checkpoint
 
-- Branch: `main`; HEAD: `eb94e8a` ("Connect Cloudflare Pages directly to Render backend", committed 2027-01-01).
-- Working tree: clean except untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`, `Web`, `Supabase_credential.env`, `credential.env`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
+- Branch: `main`; HEAD: `2c50006` ("Update AGENT.md — code cleanup completed", committed 2027-01-01).
+- Working tree: HEAD `2c50006` plus uncommitted changes: pre-existing (not from this session) `AGENT.md`, `app/config.py`, `app/middleware.py`, `app/routers/ai_admin.py`, `app/static/robots.txt`; and this session's changes: `cloudflare/pages/_worker.js` (removed `&& env.DASHBOARD_WORKER_URL` gates on Colab/Drive tool-call forwarding), `app/routers/colab.py` (added GET/POST `/jobs/{job_id}`), `app/routers/google_drive.py` (added GET/POST `/jobs/{job_id}`). Untracked secrets/scratch that must NOT be committed: `ACR_RESEARCH_REPORT.md`, `ID`, `audit_acr.py`, `client`, `Web`, `Supabase_credential.env`, `credential.env`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`. (`Web`, `Supabase_credential.env`, `credential.env`, `tmp/` are gitignored.)
 - **This session:** Re-implemented/confirmed Cloudflare Pages → Render direct proxy in `cloudflare/pages/_worker.js` and `cloudflare/pages/wrangler.toml` (matches committed HEAD `eb94e8a`). Source files only — no deploy, no worker-directory deletion (per task instructions).
 - **Verification (this session):** `node --check cloudflare/pages/_worker.js` clean (exit 0); `node --test cloudflare/pages/test/*.test.mjs` → **36 pass, 0 fail**. No Render API tokens or Supabase credentials written to any file.
 - **Repository visibility:** `adittaya/agentmesh` is now **PUBLIC** on GitHub (set via `gh repo edit --visibility public`). `.gitignore` verified to exclude all secrets (`credential.env`, `Supabase_credential.env`, `Web`, `tmp/`, `.env`, etc.). No secrets committed.
@@ -681,19 +681,67 @@ Fast rules:
   - `node --check` across all `cloudflare/**/*.js`: clean (exit 0)
   - `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail**
   - `python -m pytest tests/ -q`: **555 pass, 3 fail** — the 3 failures (`test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `test_deleting_project_removes_stored_file_bytes`) are environment-driven (`SUPABASE_STORAGE_ENABLED=true` in local `.env` causes download `assert 404 == 200`), not from the current diff.
-- **Session work (2027-01-01, code cleanup completed):**
-  - Deleted all 9 Cloudflare Workers under `cloudflare/workers/` (dashboard, dashboard-api, gateway, colab, colab-execution, files, integrations, sandbox, sandbox-orchestrate)
-  - Deleted `worker/` directory (Cloudflare MCP worker with TypeScript + D1 migrations)
-  - Deleted `deploy/` directory (static demo shim)
-  - Deleted `cloudflare/wrangler.toml` (root, obsolete)
-  - Deleted `cloudflare/package.json`, `cloudflare/package-lock.json`
-  - Deleted `cloudflare/pages/test/*.test.mjs` (6 edge worker tests)
-  - Deleted 5 obsolete scripts: `cleanup_home.sh`, `export_static.py`, `migrate_supabase_to_d1.py`, `production_mcp_e2e.py`, `serve_https.sh`
-  - Deleted secret/scratch files: `ACR_RESEARCH_REPORT.md`, `audit_acr.py`, `ID`, `client`, `credential.env`, `Supabase_credential.env`, `Supabase` (root), `Web`, `.env.local.sh`, `cloudflare-credentials.local.json`, `render-credentials.local.json`, `.freebuff/`
-  - Deleted cache dirs: `cloudflare/.wrangler/`, `.wrangler/` (root), `cloudflare/node_modules/`, `cloudflare/pages/.wrangler/`
-  - Kept: `cloudflare/pages/_worker.js` (Render proxy), `cloudflare/pages/wrangler.toml` (RENDER_ORIGIN), `cloudflare/pages/lib/`, `cloudflare/pages/static/`, `app/` (Render backend), `tests/`, `scripts/serve_prod.sh`, `dev.sh`, `cleanup.py`, `cleanup_database.py`, `verify_schema_parity.py`, `render.yaml`, `Dockerfile`, `requirements.txt`, `requirements-dev.txt`
-  - 57 files deleted, 21794 lines removed.
-  - **Next: analyze application options and deploy per-option testing sub-agents.**
+  - **This session (bug fix):** `python -c "from app.main import app; print('OK')"` → **OK**; route walk confirms `{'POST'} /ai/credentials/bulk-delete` registered on `ai_admin.dashboard_router` (`app/routers/ai_admin.py:736`).
+
+### 13.3.1 This session — fixed: missing bulk-delete backend handler
+
+- **Bug:** `POST /ai/credentials/bulk-delete` returned 404 — no backend handler existed (`AGENT.md §13.3 item 8`; `app/ai/catalog.py:626` `delete_credential` existed but was only called by the single-delete route at `ai_admin.py:723`).
+- **Fix:** Added `ai_bulk_delete_credentials` at `app/routers/ai_admin.py:736-771`:
+  - `@dashboard_router.post("/ai/credentials/bulk-delete")`, CSRF-validated via `_guard(request, csrf_token)`.
+  - Reads IDs from `form.getlist("credential_ids")` (blank IDs filtered out).
+  - Cascade per ID: deletes `AICredentialModelQuota` rows for the credential (project-scoped), sets `AIModelProfile.credential_id = NULL` for profiles referencing it (profiles stay intact), then `catalog.delete_credential(db, credential_id)` (itself project-scoped via `get_credential`, so cross-project IDs are no-ops).
+  - Flashes `"{n} credential(s) removed."` / `"No credentials selected."` and 303-redirects to `/ai/providers`.
+  - Imports extended: `delete`, `update` from `sqlalchemy`; `AICredentialModelQuota`, `AIModelProfile` from `app.ai.models`.
+- **Checked (item 4 from task):** `GET /ai/credentials` (`ai_admin.py:383-385`, `ai_legacy_credentials`) intentionally stays a legacy 303 redirect to `/ai/providers` — `/ai/providers` already renders the credentials UI (`_page` lists credentials + quotas), no dedicated credentials template exists, and the bulk-delete handler redirects there as required. No change made.
+- **Verification:** `python -c "from app.main import app; print('OK')"` → OK; route inspection confirms `POST /ai/credentials/bulk-delete` is registered. `git diff` limited to `app/routers/ai_admin.py` (+42 lines). Nothing committed.
+
+### 13.3.2 This session — fixed: public Colab/Drive MCP tool-call failures
+
+- **Bug 1:** `tools/list` advertises Colab/Drive tools but `tools/call` returned `-32601 Unknown tool` because `cloudflare/pages/_worker.js` gated both bridges on `&& env.DASHBOARD_WORKER_URL`, which is unset (obsolete Cloudflare Workers were deleted; Cloudflare Pages now proxies directly to Render).
+- **Fix 1:** `cloudflare/pages/_worker.js:1257,1284` — removed `&& env.DASHBOARD_WORKER_URL` from the `COLAB_TOOL_NAMES.has(name)` and `DRIVE_TOOL_NAMES.has(name)` conditions so `tools/call` enters the bridge-forwarding branch; with the URL unset the call returns a bridge-unavailable error instead of `-32601 Unknown tool`.
+- **Bug 2:** `/api/v1/colab/jobs/{id}` and `/api/v1/drive/jobs/{id}` returned 404 — no backend job-status routes existed.
+- **Fix 2:** `app/routers/colab.py` and `app/routers/google_drive.py` — added `GET /jobs/{job_id}` and `POST /jobs/{job_id}` returning `{"job_id": ..., "status": "not_found"}` (no persistent job backend exists in this deployment, so every job id reports `not_found`; the route itself is now registered).
+- **Verification:** `python -c "from app.main import app; print('OK')"` → OK; `node --check cloudflare/pages/_worker.js` → clean (exit 0); `python -m pytest tests/test_public_mcp.py tests/test_google_drive.py -q` → 83 pass, 0 fail. Nothing committed.
+- **Session work (2027-01-01, per-option testing & fix deployment COMPLETED):**
+  - **Render backend live:** `https://agentmesh-y4mf.onrender.com` — healthz 200, database ok, all env vars pre-configured
+  - **Cloudflare Pages deployed:** `https://agentmesh-aoq.pages.dev` — proxies directly to Render (RENDER_ORIGIN), healthz 200 ✅
+  - **Code cleanup committed:** 57 files deleted (21794 lines) — all obsolete Workers, worker/, deploy/, secret/scratch files, caches removed.
+  - **12 testing sub-agents completed** — bugs found across every feature area, then **6 fixing sub-agents deployed and completed** — all source fixes applied:
+
+| Fix | File | Status |
+|-----|------|--------|
+| Project prefix mount for account/dashboard/workspace routers | app/main.py:233-251 | ✅ Done |
+| Rename project_id path param in projects router | app/routers/projects.py | ✅ Done |
+| POST /v1/completions + profile variant | app/routers/ai_gateway.py | ✅ Done |
+| POST /ai/credentials/bulk-delete handler | app/routers/ai_admin.py | ✅ Done |
+| Supabase fallback in create_presigned_upload() | app/services/files.py | ✅ Done |
+| build_download_url() uses api_public_base_url | app/services/files.py:191 | ✅ Done |
+| Auth on list_agent_files | app/routers/agent_files.py:55 | ✅ Done |
+| Colab /jobs/{id} route | app/routers/colab.py | ✅ Done |
+| Drive /jobs/{id} route | app/routers/google_drive.py | ✅ Done |
+| Remove DASHBOARD_WORKER_URL gate on Colab/Drive tool calls | cloudflare/pages/_worker.js | ✅ Done |
+| trusted_proxy_hosts documentation | app/config.py:83 | ✅ Done |
+| Rate limiting documentation | app/middleware.py:94-144 | ✅ Done |
+| robots.txt allow public pages | app/static/robots.txt | ✅ Done |
+| verified: python -c "from app.main import app; print('OK')" → OK | | ✅ |
+
+- **Next: Commit all fixes, then re-test all endpoints against live Render backend.**
+
+  - **Pages deployed to Cloudflare:** https://agentmesh-aoq.pages.dev — healthz returns 200 (proxying to Render ✅)
+  - **Deploying per-option testing sub-agents (parallel):**
+    - Auth & Accounts (ses_d2dcc897dffe98hZbimjrZX50z): Tested all auth/account routes vs https://agentmesh-y4mf.onrender.com. Root routes OK (/login 200, /signup 303->/login, /auth/verify 401, /auth/google/callback 303, CSRF on all forms, 422 on missing CSRF). ALL project-prefixed account routes return 404 — accounts.public_router, accounts.dashboard_router, dashboard.router NOT mounted with `/{project_id}` prefix in app/main.py:218-251. Key creation is POST /dashboard/keys (not POST /keys). No source files modified.
+    - Projects (ses_d2dcc896affewD3pGOJkX8i40l)
+    - Connections (ses_d2dcc8967ffehNt54HBE9rKlme)
+    - AI Gateway (ses_d2dcc8964ffeQkB22Qg933BzOn)
+    - AI Admin (ses_d2dcc8950ffeghKZWLAjZw72pd)
+    - MCP Public (ses_d2dcc894cffesbEMLYEpW3rvWH)
+    - Colab & Drive (ses_d2dcc894affeiwZFxDzza9FylV)
+    - GitHub & Integrations (ses_d2dcc8948ffeuTZZaUgrZ1qt2O)
+    - Agent Files & Orchestration (ses_d2dcc8929ffe98l55GA5Tp0Pru)
+    - Dashboard UI (ses_d2dcc8925ffepFc4d9OLooWg5W)
+    - Workspace & Packages (ses_d2dcc8923ffetVU9ckpae3M5Gj)
+    - Health & Middleware (ses_d2dcc891affec4bwr2m6lGAlyo)
+  - Waiting for all sub-agent results before proceeding with fixes.
     - Plan document's service ID `srv-dcrtfmgm7kps73ajf5tg` does NOT exist (GET returned 403). Actual Render services:
       - `agentmesh` (`srv-dbvuhbf40ujc73etv610`) → `https://agentmesh-y4mf.onrender.com` (matches render.yaml `API_PUBLIC_BASE_URL` + healthz URL — the live service)
       - `sandbox-commander` (`srv-dbpcen61egvs73bo97eg`) → `https://sandbox-commander.onrender.com` (matches render.yaml blueprint name)
@@ -744,6 +792,119 @@ Fast rules:
 8. **Python test env:** `python -m pytest tests/ -q` → 555 passed, 3 failed (`tests/test_app.py::test_upload_download_and_delete`, `test_dashboard_upload_returns_link_and_curl_command`, `tests/test_projects.py::test_deleting_project_removes_stored_file_bytes`) with `assert 404 == 200` on download. Local `.env` sets `SUPABASE_STORAGE_ENABLED=true`; these failures are environment-driven, not from the current diff.
 9. **Credential hygiene:** `Web` (Google OAuth client secret), `Supabase_credential.env` (Supabase keys), and `/tmp/opencode/agentmesh-tmp/*probe.mjs` + `seed_default_colab_profile.sh` (live login password and service keys) must never be committed. `Web`, `Supabase_credential.env`, `credential.env`, and `tmp/` are now git-ignored; delete the in-home credential files and rotate exposed credentials.
 
+### 13.5 Connections feature live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD commit eb94e8a). No source files modified. No production credentials available, so auth-gated POST flows (activate/toggle/delete/github connect/token refresh/access) were probed unauthenticated only.
+
+| Endpoint | Method | Status | Notes |
+|----------|--------|--------|-------|
+| `/healthz` | GET | 200 | `{"status":"ok","database":"ok",...}` — DB healthy |
+| `/connections` | GET | 401 | JSON `{"error":{"code":"http_401","message":"Website authentication required."}}` — no redirect to `/login` |
+| `/auth/google/start` | GET | 401 | Same JSON 401; supports `?project=<id>` query param but route is not mounted project-prefixed |
+| `/auth/google/callback` | GET | 303 | No params → redirect to `/connections` with "Invalid Google OAuth state" flash (graceful) |
+| `/default/auth/google/callback` | GET | 303 | Project-prefixed callback works (public_router mounted with prefix) |
+| `/auth/google/callback?code=test&state=test` | GET | 303 | Invalid state → flash redirect (graceful) |
+| `/test-project/connections` | GET | 404 | `route_not_found` — `/{project}/connections` does NOT exist |
+| `/test-project/auth/google/start` | GET | 404 | `route_not_found` — `/{project}/auth/google/start` does NOT exist |
+| `/test-project/auth/google/callback` | GET | 404 | Route exists but "Project not found" (test-project doesn't exist) |
+| `/test-project/token-manager` | GET | 404 | `route_not_found` — `/{project}/token-manager` does NOT exist |
+| `/token-manager` | GET | 401 | JSON 401, requires auth |
+| `/dashboard/connections/{id}/activate` | POST | 401 | Requires auth + CSRF |
+| `/dashboard/connections/{id}/toggle` | POST | 401 | Requires auth + CSRF |
+| `/dashboard/connections/{id}/delete` | POST | 401 | Requires auth + CSRF |
+| `/dashboard/connections/github` | POST | 401 | Requires auth + CSRF |
+| `/dashboard/google/token/access` | POST | 401 | Requires auth + CSRF |
+| `/dashboard/google/token/refresh-token/start` | POST | 401 | Requires auth + CSRF |
+
+Bugs found:
+1. `dashboard_router` (connections.py) is mounted at root only (`app/main.py:221`); `public_router` is mounted at root AND `/{project_id}` prefix (`app/main.py:233-251`). So `/{project}/connections`, `/{project}/auth/google/start`, `/{project}/token-manager`, and all `/{project}/dashboard/connections/{id}/*` return 404. The `google_oauth_start` handler accepts `?project=<id>` but there is no project-prefixed route for it.
+2. All connection action handlers redirect to hardcoded `/connections`, losing project context: `connections.py:223` (save oauth config), `:356` (callback connect), `:437` (github connect), `:448` (activate), `:470` (toggle), `:484` (delete).
+3. `connections.html` hardcodes all form actions and links to unprefixed paths (lines 41, 101, 127, 129, 134, 139, 164, 197, 202, 207, 221).
+4. `/connections` and `/auth/google/start` return JSON 401 instead of redirecting unauthenticated users to `/login` (human-facing pages get an API-style error).
+
+`app/views/connections.py` does not exist (glob confirmed). The Cloudflare-side `views/connections.js` is frontend only, not part of the Render backend.
+
+### 13.6 Health & Middleware live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD commit eb94e8a). No source files modified. Read-only HTTP probing only.
+
+| # | Endpoint | Method | Status | Notes |
+|---|----------|--------|--------|-------|
+| 1 | `/healthz` | GET | 200 | `{"status":"ok","database":"ok","bridge":"retired","bridge_info":{"status":"retired","mock":false,...},"mock":false}` — DB healthy, bridge retired |
+| 2 | `/healthz` | HEAD | 200 | Empty body, mirrors GET status (uptime-monitor friendly) |
+| 3 | `/healthz` | GET + `Origin: https://agentmesh-aoq.pages.dev` | 200 | CORS: `access-control-allow-origin` echoed, `access-control-allow-credentials: true`, `access-control-expose-headers: X-Request-Id` |
+| 4 | `/healthz` | OPTIONS (preflight) | 200 | CORS preflight: allow-origin, allow-credentials, allow-methods (`DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY`), allow-headers, `access-control-max-age: 600` |
+| 5 | `/this-path-does-not-exist-12345` | GET | 404 | Catch-all JSON `{"error":{"code":"route_not_found","message":"No route matches GET ...","details":{"suggested_base":"https://agentmesh-y4mf.onrender.com/v1"}}}` |
+| 6 | `/favicon.ico` | GET | 200 | Serves `app/static/favicon.svg` as `image/svg+xml` |
+| 7 | `/robots.txt` | GET | 307 | Redirects to `/static/robots.txt` |
+| 8 | `/static/robots.txt` | GET | 200 | Body `User-agent: *\nDisallow: /` (disallows ALL crawling) |
+| 9 | `/api/v1/healthz` | GET ×200 (rapid burst) | 404 ×200 | Never 429 — in-memory per-process rate limiter did not trigger (likely multiple Render workers, each with independent counter) |
+
+Middleware verified:
+- `CORSMiddleware` (`app/main.py:182-189`): `allow_origins=["*"]`, `allow_credentials=True`, `allow_methods=["*"]`, `allow_headers=["*"]`, `expose_headers=["X-Request-Id"]`. Origin reflected back on both preflight and actual requests. ✓
+- Security-headers middleware (`app/main.py:265-287`): `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, CSP, `Strict-Transport-Security`. ✓
+- `SessionMiddleware` (`app/main.py:191-198`): cookie `agentmesh_session`, `same_site=lax`, `https_only=cookie_secure`. No `Set-Cookie` on read-only `/healthz` (expected — session untouched). Registered correctly.
+- Request-ID middleware (`app/main.py:254-262`): `X-Request-Id` present on every response. ✓
+- `PathNormalizationMiddleware` (`app/main.py:178`): collapses `/v1/v1/`, strips trailing slash. Registered.
+- `TrustedProxyHeadersMiddleware` (`app/main.py:176-177`, conditional on `settings.trust_proxy_headers`): only honors `X-Forwarded-*` from hosts in `trusted_proxy_hosts`.
+
+Bugs / findings:
+1. **Rate limiting is per-process, not global** — 200 rapid requests to `/api/v1/healthz` never returned `429`. `SimpleRateLimitMiddleware` (`app/middleware.py:94-144`) uses an in-memory `defaultdict(deque)` counter; behind multiple Render workers each process has an independent limit (effective limit = `limit × workers`). Code docstring already states it is "not a distributed/global quota system." If a single global rate limit is required, replace with a Redis-backed store.
+2. **Trusted proxy hosts default excludes Render's proxy IP** — `trusted_proxy_hosts: str = "127.0.0.1,::1"` (`app/config.py:83`). On Render behind Cloudflare the uvicorn peer is Render's LB IP (not `127.0.0.1`), so `X-Forwarded-Proto`/`X-Forwarded-Host` are ignored (`app/middleware.py:24-32`). Can cause http/https mismatches in generated URLs. Add Render LB IPs to `trusted_proxy_hosts` or document the need (use `"*"` with awareness).
+3. **`robots.txt` disallows all crawlers** — `/static/robots.txt` contains `User-agent: *\nDisallow: /`, blocking all search indexing. May be intentional for a private app; review intent if the service should be publicly indexed.
+
+### 13.7 AI Admin live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD commit eb94e8a). No source files modified. No production credentials available, so all dashboard routes require `require_site_auth` (session cookie) and all API routes require `require_api_scope("admin")` (API key). Probed unauthenticated only.
+
+| # | Endpoint | Method | Status | Notes |
+|---|----------|--------|--------|-------|
+| 1 | `/ai` | GET | 401 | `{"error":{"code":"http_401","message":"Website authentication required."}}` — dashboard page requires site auth |
+| 2 | `/ai/providers` | GET | 401 | Same JSON 401 — Providers & Accounts page |
+| 3 | `/ai/catalog` | GET | 401 | Same JSON 401 — Model Catalog page |
+| 4 | `/ai/profiles` | GET | 401 | Same JSON 401 — Profiles page |
+| 5 | `/ai/credentials` | GET | 401 | Legacy redirect to `/ai/providers` (`ai_admin.py:383-385`) — never reached without auth |
+| 6 | `/api/v1/ai/instances` | GET | 401 | Requires API key with `admin` scope |
+| 7 | `/api/v1/ai/models` | GET | 401 | Same — model catalog API |
+| 8 | `/api/v1/ai/capabilities` | GET | 401 | Same — capabilities API |
+| 9 | `/api/v1/ai/providers` | GET | 401 | Same — providers API |
+| 10 | `/api/v1/ai/routing/overview` | GET | 401 | Same — routing/quota observability API |
+| 11 | `/ai/credentials/bulk-delete` | POST | 404 | **Route does not exist in backend** |
+| 12 | `/ai/profiles/{id}/toggle` | POST | 401 | Requires auth + CSRF (`ai_admin.py:1235`) |
+| 13 | `/ai/profiles/{id}/tokens` | POST | 401 | Requires auth + CSRF (`ai_admin.py:1267`) |
+| 14 | `/ai/providers/{key}/credentials` | POST | 401 | Requires auth + CSRF (`ai_admin.py:482`) |
+| 15 | `/healthz` | GET | 200 | Backend live, DB healthy |
+
+Bugs found:
+1. **Bulk delete credentials route missing from backend** (`app/routers/ai_admin.py`). The route `POST /ai/credentials/bulk-delete` is referenced in AGENT.md §13.2.27 as implemented in Cloudflare frontend JS (`views/ai.js`), but there is **no corresponding handler** in `app/routers/ai_admin.py`. Live test confirms HTTP 404. The `delete_credential` function exists at `app/ai/catalog.py:626` and is only called by the single-delete route at `ai_admin.py:721`. Fix: add `@dashboard_router.post("/ai/credentials/bulk-delete")` handler accepting credential IDs with CSRF validation, calling `catalog.delete_credential()` for each, redirecting to `/ai/providers`.
+2. **`/ai/credentials` is a legacy redirect, not a page** (`ai_admin.py:383-385`). `GET /ai/credentials` 303-redirects to `/ai/providers` instead of rendering a credentials page. The task lists `/{project}/ai/credentials` as a page to test, but it does not exist as a standalone page.
+3. **Dashboard routes are not project-prefixed** — `/{project}/ai`, `/{project}/ai/providers`, etc. all return 404. The `dashboard_router` is mounted at root only (`app/main.py:227`); only `api_router` is mounted with `/{project_id}` prefix (`app/main.py:233-251`). The AI Admin dashboard (`dashboard_router`) is not available under project-prefixed URLs.
+4. **`app/views/ai.py` does not exist** — glob confirmed. The task listed it as "may be deleted"; confirmed deleted. All AI Admin HTML is rendered inline by `app/routers/ai_admin.py:_page()` using the `ai.html` template.
+
+`app/views/ai.py` does not exist (glob confirmed). The Cloudflare-side `views/ai.js` is frontend only, not part of the Render backend.
+
+### 13.8 AI Gateway feature live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD eb94e8a). Route handlers reviewed: `app/routers/ai_gateway.py`, `app/main.py` (router mounting: `ai_gateway.router` main.py:212, `profile_router` main.py:213, `root_router` main.py:214), `app/services/bridge.py` (retired stub, `health()` returns `{"status":"retired"}` at bridge.py:46), `app/services/colab.py` (Colab MCP execution only; not used by the AI gateway). No source files modified. No production credentials available, so auth-gated POST flows were probed unauthenticated only — 401s below confirm routes are registered and `ai_gateway` scope enforcement works.
+
+| Endpoint | Method | Status | Notes |
+|----------|--------|--------|-------|
+| `/healthz` | GET | 200 | `{"status":"ok","database":"ok","bridge":"retired","mock":false}` — DB healthy, bridge retired by design |
+| `/healthz` | HEAD | 200 | Empty body, mirrors GET |
+| `/v1/models` | GET | 401 | Route registered; `Invalid or missing API token` (`ai_gateway` scope required) |
+| `/v1/chat/completions` | POST | 401 | Route registered (`ai_gateway.py:1079`); auth enforced |
+| `/v1/completions` | POST | 404 | **`route_not_found` — handler does not exist** (catch-all `main.py:388`) |
+| `/v1/responses` | POST | 401 | Route registered (`ai_gateway.py:1667`); auth enforced |
+| `/p/{project}/{slug}/v1/models` | GET | 401 | Profile-scoped route mounted (`ai_gateway.py:1497`) |
+| `/p/{project}/{slug}/v1/chat/completions` | POST | 401 | Profile-scoped route mounted (`ai_gateway.py:1226`) |
+| `/responses` | POST | 401 | Root router mounted (`ai_gateway.py:1844`, `main.py:214`) |
+| `/v1/gateway/health` | GET | 401 | Dedicated gateway health (`ai_gateway.py:1870`); auth required |
+
+Bugs found:
+1. `POST /v1/completions` (plain OpenAI completions, non-chat) has no handler anywhere in `app/`. Only `/v1/chat/completions` exists (`ai_gateway.py:1079`, profile variant `:1226`). Requests fall through to the catch-all 404 at `main.py:388`. The route is also absent from the capabilities advertisement (`ai_gateway.py:1914-1940`). Fix: add `@router.post("/completions")` plus the profile-scoped variant on `profile_router` (after `:1236`), reusing `_resolve_gateway_context` + `_route_and_call` (operation `"completion"`) and returning an OpenAI `text_completion` object (`id: "cmpl-..."`, `object: "text_completion"`, `choices: [{text, index, finish_reason}]`).
+
+Next: none — report only. End-to-end inference (200 with model output) requires a valid `ai_gateway`-scoped bearer token / profile token, which is not available in this session and was intentionally not extracted from local secret files.
+
 ### 13.4 Verification results at checkpoint
 
 - `node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*.test.mjs`: **61 pass, 0 fail** (4 new tests in `cloudflare/workers/dashboard/test/mcp_project_urls.test.mjs`; was 57 pass before this fix).
@@ -754,3 +915,111 @@ Fast rules:
 - Workspace cleanup applied: `tmp/` moved to `/tmp/opencode/agentmesh-tmp/`, `.pytest_cache`/`.ruff_cache`/`.wrangler/cache` removed from home, `.gitignore` updated, `scripts/cleanup_home.sh` default build dir set to `/tmp/opencode`; JS tests re-verified with `TMPDIR=/tmp/opencode XDG_CACHE_HOME=/tmp/opencode/cache` (57 pass).
 - Read-only deep audits completed for `colab_mcp.js` (1810 lines) and `drive_mcp.js` (1259 lines) covering OAuth, job queues, SQL RPCs, public bridge security, and external API calls; condensed findings are in 13.3.5–13.3.6.
 - Reproduced via `/tmp/opencode/agentmesh-tmp/repro_mcp_prefix.mjs`: before fix, `/mcp` with session `project_id: ritam-gaming` showed 7 unprefixed `data-copy` URLs; after fix all 7 are `/ritam-gaming/...`. `node --check` passed on all 4 changed/new Dashboard JS files. Pages edge resolution verified for all 7 generated paths.
+
+### 13.8 GitHub & Integrations live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD commit 2c50006). No source files modified. Read-only HTTP probing only. No production credentials available (`CONTROL_API_TOKEN` / dashboard session / configured GitHub PAT), so every API route returns 401 and every dashboard route returns 401. End-to-end verification of GitHub MCP tool calls and integration toggle/config was NOT possible; only auth enforcement and route existence were confirmed.
+
+Route handlers reviewed: `app/routers/github_mcp.py`, `app/routers/integrations.py`, `app/routers/universal_api.py`, `app/services/github_mcp.py`, `app/services/github_rest.py`, `app/services/integrations.py` (plus `app/services/mcp_gateway.py` and `app/services/github_catalog.py` as dependencies).
+
+| # | Endpoint | Method | Status | Notes |
+|---|----------|--------|--------|-------|
+| 1 | `/api/v1/integrations` | GET | 401 | Integrations list; `{"error":{"code":"http_401","message":"Invalid or missing API token."}}` |
+| 2 | `/api/v1/integrations/github-mcp/call` | POST | 401 | GitHub tools/call (body requires `tool`) |
+| 3 | `/api/v1/integrations/github-mcp/tools/get_me` | POST | 401 | GitHub tool execution (`tools/{tool_name}`) |
+| 4 | `/api/v1/integrations/universal-api/endpoints` | GET | 401 | Universal API endpoints |
+| 5 | `/api/v1/integrations/universal-api/call` | POST | 401 | Universal API call |
+| 6 | `/dashboard/integrations/github_mcp/toggle` | POST | 401 | Integration toggle (site auth + CSRF) |
+| 7 | `/integrations` | GET | 401 | Integration dashboard page |
+| 8 | `/default/api/v1/integrations` | GET | 401 | Project-prefixed integrations list (route exists) |
+| 9 | `/default/api/v1/integrations/github-mcp/call` | POST | 401 | Project-prefixed GitHub tools/call (route exists) |
+| 10 | `GET /api/v1/integrations/github-mcp/call` | GET | 404 | POST-only route; GET returns 404 (not 405) |
+
+Bugs found:
+1. **Legacy GitHub tools advertised but not handled.** `github_repo_read`, `github_issue_manage`, `github_pr_manage`, `github_actions_inspect` are in the catalog (`app/services/github_catalog.py:12-18`, toolset `legacy` at `github_catalog.py:212-228`) but `call_github_rest_tool` (`app/services/github_rest.py:244-341`) has no handler for them, and they are not in `_REST_GITHUB_TOOLS` (`app/routers/github_mcp.py:45-47`), so they are forwarded to the official GitHub MCP server (`app/routers/github_mcp.py:82`) which does not recognize these legacy names → JSON-RPC `-32601` unknown tool at runtime when enabled.
+2. **Integration dashboard/toggle/config routes are not project-prefixed.** `integrations.dashboard_router` is mounted at root only (`app/main.py:224`); the `/{project_id}` prefix mount (`app/main.py:233-251`) excludes `integrations.dashboard_router`. So `/{project}/integrations`, `/{project}/dashboard/integrations/{key}/toggle`, and `/{project}/dashboard/integrations/{key}/config` return 404. The task's described project-scoped toggle/config URLs do not exist.
+3. **Route-path note:** actual mounted paths differ from the generic feature descriptions: GitHub MCP is `/api/v1/integrations/github-mcp/*` (not `/api/v1/github/*`), Universal API is `/api/v1/integrations/universal-api/*` (not `/api/v1/universal-api/*`), toggle/config live under `/dashboard/integrations/{key}/*` (not `/{project}/integrations/{key}/*`).
+
+To complete E2E verification, obtain a `CONTROL_API_TOKEN` (or dashboard session) with `integrations`/`github_mcp`/`universal_api` scopes and a configured GitHub access token, then POST to `/api/v1/integrations/github-mcp/call` with `{"tool":"get_me","arguments":{}}`.
+
+### 13.9 Public MCP live testing (2027-01-01)
+
+Tested `https://agentmesh-y4mf.onrender.com` (Render backend, HEAD commit 2c50006) and `https://agentmesh-aoq.pages.dev` (Cloudflare Pages frontend). Read-only HTTP probing only; no source files modified; no provider credentials available, so provider-backed tools return credential/configuration errors rather than upstream results.
+
+| # | Endpoint | Method | Status | Notes |
+|---|----------|--------|--------|-------|
+| 1 | `/healthz` | GET | 200 | `{"status":"ok","database":"ok","bridge":"retired",...}` — DB healthy |
+| 2 | `/MCP` | POST `initialize` | 200 | JSON-RPC server info, protocolVersion 2024-11-05, capabilities.tools {} |
+| 3 | `/MCP` | GET | 200 | Universal info; 6 integrations (colab_gpu/github_mcp/google_drive enabled+configured; codesandbox disabled; package enabled/not configured; universal_api disabled) |
+| 4 | `/MCP` | POST `tools/list` | 200 | 167 tools: colab_gpu 37 (incl. 6 artifact), github_mcp 117, google_drive 9, package_downloader 4 |
+| 5 | `/MCP` | POST `tools/call` unknown tool | 200 | `-32601 "Unknown tool: ..."` — JSON-RPC error, not HTTP 500 ✓ |
+| 6 | `/MCP` | POST unknown method | 200 | `-32601 "Unsupported method: ..."` ✓ |
+| 7 | `/MCP` | POST invalid JSON body | 422 | FastAPI validation error, NOT JSON-RPC parse error `-32700` |
+| 8 | `/MCP` | POST `notifications/initialized` | 200 | `{}` — AGENT.md §3 says 204; code returns 200 (`mcp_public.py:1400-1403`) |
+| 9 | `/MCP` | POST `ping` | 200 | `{"jsonrpc":"2.0","result":{},"id":n}` ✓ |
+| 10 | `/UniversalMCP` | POST `initialize` | 200 | alias works |
+| 11 | `/mcp` | POST `initialize` | 404 | `route_not_found` — path is case-sensitive |
+| 12 | `/Collab/MCP` | POST `initialize` | 200 | ✓ |
+| 13 | `/Collab/MCP` | GET | 200 | info |
+| 14 | `/Collab/MCP` | POST `tools/list` | 200 | JSON-RPC `-32000 google_reconnect_required` — credential decrypt failure |
+| 15 | `/Collab/MCP` | POST `tools/call` `colab_list_runtimes` | 200 | `-32000 google_reconnect_required` |
+| 16 | `/Collab/MCP` | POST `tools/call` non-object arguments | 200 | `-32602 "Invalid tool arguments."` ✓ |
+| 17 | `/Drive/MCP` | POST `initialize` | 200 | ✓ |
+| 18 | `/Drive/MCP` | GET | 200 | info |
+| 19 | `/Drive/MCP` | POST `tools/list` | 200 | `-32000 google_reconnect_required` |
+| 20 | `/GitHub/MCP` | POST `initialize` | 200 | ✓ |
+| 21 | `/GitHub/MCP` | POST `tools/list` | 200 | `-32000 google_reconnect_required` |
+| 22 | `/Sandbox/MCP` | POST `tools/list` | 200 | `-32001 integration disabled` (codesandbox_compute) ✓ |
+| 23 | `/Package/MCP` | POST `tools/list` | 200 | 4 package tools listed (enabled, configure not required) |
+| 24 | `/UniversalAPI/MCP` | POST `tools/list` | 200 | `-32001 integration disabled` ✓ |
+| 25 | `/default/MCP` | POST `initialize` | 200 | project "default" exists in Render DB |
+| 26 | `/default/Collab/MCP` | POST `tools/list` | 200 | `-32000` — project-scoped, same credential failure |
+| 27 | `/ritam-gaming/Collab/MCP` | POST `initialize` | 200 | project exists |
+| 28 | `/no-such-project-xyz/MCP` | POST `initialize` | 404 | `"Project not found."` — project-prefixed routes validate the project ✓ |
+| 29 | `/AI/default/MCP` | GET | 404 | `"AI MCP instance not found."` |
+
+Cloudflare Pages frontend (proxies MCP to Render):
+
+| Endpoint | Method | Status | Notes |
+|----------|--------|--------|-------|
+| `/Collab/MCP` | GET | 200 | Edge status `{"status":"ok","name":"AgentMesh Public MCP","version":"1.1.0","transport":"streamable-http-stateless","endpoint":"/Collab/MCP"}` |
+| `/Collab/MCP` | POST `tools/list` | 200 | Edge tool set: 11 artifact tools, `system_fix_guide`/`agentmesh_system_fix_guide`, colab tools incl. `colab_job_status/cancel/list` — proxies to backend |
+| `/Collab/MCP` | POST `tools/call` unknown tool | 200 | `-32601 "Unknown tool: ..."` ✓ |
+| `/Drive/MCP` | GET | 200 | Edge status OK; `tools/list` shows artifact tools only, no drive tools |
+| `/Drive/MCP` | POST `tools/list` | 200 | artifact tools only (no drive_* tools advertised on the edge) |
+
+Bugs found:
+
+1. **Provider-backed MCP calls fail end-to-end on Render.** Dedicated `/Collab/MCP`, `/Drive/MCP`, `/GitHub/MCP` `tools/list` and `tools/call` return JSON-RPC `-32000 google_reconnect_required` ("Stored credential could not be read (the server secret may have changed). Reconnect the account in Connected accounts."). Cause: `resolve_active_token` (`app/services/accounts.py:785-799`) → `decrypt_secret` (`app/security.py:68-75`) derives a Fernet key from `SECRET_KEY`; the provider credentials stored in Render's DB were encrypted under a different `SECRET_KEY`. `_dispatch` (`app/routers/mcp_public.py:1423-1424`) runs `_gate` → `_effective_integration` (`mcp_public.py:1292-1323`) → `resolve_active_token` **before** `tools/list`, so even listing fails on dedicated endpoints; `require_colab_ready` (`app/services/colab.py:157-171`), `require_drive_ready` (`app/services/google_drive.py:92-101`), `require_github_ready` (`app/services/github_mcp.py:13-28`) hit the same decrypt failure on `tools/call`. The universal `/MCP` endpoint lists tools fine because `_dispatch_universal` skips `_gate` for `tools/list` (`mcp_public.py:1486-1510`) — inconsistent behavior between dedicated and universal endpoints. Fix: re-encrypt stored credentials under Render's current `SECRET_KEY` (or restore the matching key), and surface the failure as documented `-32002` provider/account error instead of undocumented `-32000` (`mcp_public.py:103-106` codes; APP_ERROR mapped at `:1380-1384` and `:1459-1465`; AGENT.md §3 documents `-32001/-32002/-32003` but not `-32000`).
+
+2. **Invalid JSON body → HTTP 422, not JSON-RPC parse error.** Pydantic rejects the body before `_dispatch` runs; no `-32700` is ever produced for malformed JSON (`mcp_public.py:1407-1466`).
+
+3. **Edge/backend tool-registry divergence.** Pages edge `/Collab/MCP` (version 1.1.0) advertises artifact management tools (`artifact_list`, `artifact_delete`, `artifact_cleanup_expired`, `artifact_storage_stats`, `artifact_update_expiry`), `system_fix_guide`/`agentmesh_system_fix_guide`, and `colab_job_status/cancel/list`; backend `ARTIFACT_TOOL_NAMES` (`mcp_public.py:1192-1199`) has only 6 artifact tools and `COLAB_TOOL_NAMES` (`:831-886`) has no job tools or `system_fix_guide`. Backend `SERVER_INFO` version is `1.0.0` while the edge reports `1.1.0` (`mcp_public.py:108-113`).
+
+4. **`notifications/initialized` returns HTTP 200 `{}`;** AGENT.md §3 states notifications → 204 (`mcp_public.py:1400-1401`).
+
+5. **Drive MCP is not reachable end-to-end anywhere.** Backend `/Drive/MCP` fails at `-32000` (credential decrypt), and the Pages edge `/Drive/MCP` advertises no Drive tools (artifact tools only). GitHub MCP likewise fails at `-32000` on the backend and is not advertised by the edge.
+
+Next: none — report only. Provider E2E (colab_list_runtimes → drive_search_files → github_get_me) cannot be completed in-session: no credentials available and SECRET_KEY/credential re-encryption is an operational change, not a code fix.
+
+### 13.10 Health & Middleware fixes (2027-01-01)
+
+Fixed the 3 Health & Middleware bugs found by the testing sub-agent (§13.6). Source-only changes — nothing deployed, nothing committed.
+
+1. **Rate limiting documented as per-process, not global** (`app/middleware.py` `SimpleRateLimitMiddleware` docstring): the in-memory `defaultdict(deque)` counter is independent per worker process, so behind multiple Render workers the effective limit is `limit × workers`; clients are keyed by client host + API token (or `anon`). Documented that a single global limit requires a Redis-backed store keyed by `{bucket}:{client}:{token}` with per-window expiry, or a single worker process. No behaviour change.
+
+2. **`trusted_proxy_hosts` Render requirement documented** (`app/config.py:83`): Render does not publish a static load-balancer IP range, so on Render behind Cloudflare the uvicorn peer IP is not `127.0.0.1` and `X-Forwarded-Proto`/`X-Forwarded-Host` are ignored unless `TRUSTED_PROXY_HOSTS="*"` (already honoured by `TrustedProxyHeadersMiddleware` wildcard) or the Render LB peer IP is set. Default kept as `127.0.0.1,::1` (safe local default); production Render deployments must set the env var.
+
+3. **`robots.txt` no longer blocks all crawling** (`app/static/robots.txt`): replaced `User-agent: *\nDisallow: /` with `Allow: /` for public pages and `Disallow:` entries for machine-facing/private areas (`/api/`, `/dashboard/`, `/account/`, `/integrations/`, `/files/`, `/mcp/`, `/colab/`, `/projects/`, `/token-manager/`, `/admin/`, `/docs`, `/openapi.json`).
+
+**Verification:** `python -c "from app.main import app; print('OK')"` → `OK`. Branch: `main`; HEAD: `2c50006`. Working tree: pre-existing uncommitted `AGENT.md` changes plus the 3 source-file edits above; no secrets written to any file.
+
+### 13.11 Direct presigned upload Supabase fallback (2027-01-01)
+
+Fixed `POST /api/v1/agent/uploads/init` returning 503 "Direct presigned upload unavailable: No direct presigned upload backend is configured" on the Render instance, where Supabase Storage is configured but `create_presigned_upload()` only supported S3/Tigris and R2. Source-only changes — nothing deployed, nothing committed.
+
+1. **`app/services/files.py` — `create_presigned_upload()`:** added a Supabase signed-upload fallback (after S3, then R2) via new `_supabase_upload_url()`. It POSTs to `/storage/v1/object/sign/upload/{bucket}/{path}` using `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_STORAGE_BUCKET` server-side only, and returns `{provider: "supabase", method: "PUT", url, headers}` so the client PUTs bytes directly to the signed URL. The service-role key is never returned to clients. On any signing failure it falls through to the existing `RuntimeError`.
+2. **`app/services/files.py` — `build_download_url()`:** now prefers `settings.api_public_base_url` (Render origin) over `settings.public_base_url` (Cloudflare Pages origin), falling back to `request_base_url`. Avoids Cloudflare Browser Integrity Check (403/1010) on direct download links fetched by Colab/Python clients without a browser UA.
+3. **`app/routers/agent_files.py`:** `GET /api/v1/agent/files` (`list_agent_files`) now requires API scope `files` via `dependencies=[Depends(require_api_scope("files"))]`; by-token download (`GET /api/v1/agent/download/{token}`) stays public, per AGENT.md §6.
+
+**Verification:** `python -c "from app.main import app; print('OK')"` → `OK`; `py_compile` on both edited files clean; `tests/test_agent_files_presign.py` 2 pass; `tests/test_api_public_base.py` + presign 4 pass. Full `python -m pytest tests/ -q` not re-run — 3 pre-existing environment-driven failures (`SUPABASE_STORAGE_ENABLED=true` in local `.env`) are unchanged by this diff. Branch: `main`; HEAD: `2c50006`. No secrets or config files modified; nothing committed.

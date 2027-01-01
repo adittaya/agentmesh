@@ -34,7 +34,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, AsyncIterator, Callable
 from datetime import timedelta
 from typing import Annotated, Any
 
@@ -226,6 +226,32 @@ def _build_payload(body: dict[str, Any]) -> dict[str, Any]:
         "options": options,
         "stream": False,
         "tools": body.get("tools") or [],
+    }
+
+
+def _completion_payload(body: dict[str, Any]) -> dict[str, Any]:
+    """Translate an OpenAI completions request into the internal provider payload.
+
+    Mirrors :func:`_build_payload`, but the user ``prompt`` (a string or token
+    array) is carried as the payload ``prompt`` instead of ``messages`` so
+    plain text-completion models are served unchanged.
+    """
+    options: dict[str, Any] = {
+        key: value
+        for key, value in body.items()
+        if key not in _GATEWAY_STRUCTURAL_KEYS and key != "prompt" and value is not None
+    }
+    extra = body.get("extra_body")
+    if isinstance(extra, dict):
+        for key, value in extra.items():
+            if key != "prompt" and value is not None:
+                options[key] = value
+    return {
+        "messages": [],
+        "prompt": str(body.get("prompt") or ""),
+        "options": options,
+        "stream": False,
+        "tools": [],
     }
 
 
@@ -938,6 +964,71 @@ def _chat_completion_response(requested_model: str, response: Any, served: AIMod
     }
 
 
+def _text_completion_response(requested_model: str, response: Any, served: AIModel) -> dict[str, Any]:
+    """Build a non-streaming OpenAI text completion response from a provider response."""
+    return {
+        "id": f"cmpl-{uuid.uuid4().hex}",
+        "object": "text_completion",
+        "created": int(time.time()),
+        "model": requested_model or served.provider_model_id,
+        "choices": [
+            {
+                "index": 0,
+                "text": response.text or "",
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": _map_usage(getattr(response, "usage", None)),
+    }
+
+
+async def _completion_sse_frames(stream: ChatStream, model: str) -> AsyncIterator[bytes]:
+    """Re-frame upstream chat SSE chunks as OpenAI text_completion chunks.
+
+    Non-JSON frames (comments, ``[DONE]``) and error frames pass through
+    unchanged; every content delta becomes a ``text_completion.chunk`` frame.
+    """
+    chunk_id = f"cmpl-{uuid.uuid4().hex}"
+    created = int(time.time())
+    async for frame in iter_chat_sse(stream):
+        stripped = frame.strip()
+        if not stripped.startswith(b"data:") or stripped.endswith(b"[DONE]"):
+            yield frame
+            continue
+        payload = stripped[len(b"data:"):].strip()
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            yield frame
+            continue
+        if not isinstance(data, dict) or "choices" not in data:
+            yield frame
+            continue
+        choice = (data.get("choices") or [{}])[0]
+        delta = choice.get("delta") or {}
+        yield (
+            b"data: "
+            + json.dumps(
+                {
+                    "id": chunk_id,
+                    "object": "text_completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "text": delta.get("content") or "",
+                            "finish_reason": choice.get("finish_reason"),
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode()
+            + b"\n\n"
+        )
+
+
 async def _profile_token_model(
     db: AsyncSession, principal: dict[str, object]
 ) -> AIModel | None:
@@ -1223,6 +1314,143 @@ async def gateway_chat_completions(
     return JSONResponse(status_code=200, content=content)
 
 
+@router.post("/completions")
+async def gateway_completions(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """OpenAI-compatible text completions, routed through the quota engine."""
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_response(GatewayError(400, "Request body must be valid JSON.", "invalid_request_error"))
+    if not isinstance(body, dict):
+        return _error_response(GatewayError(400, "Request body must be a JSON object.", "invalid_request_error"))
+    streaming = bool(body.get("stream"))
+    if body.get("prompt") is None:
+        return _error_response(GatewayError(400, "The 'prompt' field is required.", "invalid_request_error", "missing_prompt"))
+    try:
+        candidates, response_model, profile, scoped_model = await _resolve_gateway_context(
+            request, db, principal, str(body.get("model") or "")
+        )
+        payload = _completion_payload(body)
+
+        # ── Persistent generation identity (ACR Phase 1) ──
+        conversation_id = _session_header(request) or f"conv_{uuid.uuid4().hex}"
+        turn_id = f"turn_{uuid.uuid4().hex}"
+        generation_id = f"gen_{uuid.uuid4().hex}"
+
+        # Persist the user prompt (exact original text, not summarized).
+        prompt_text = str(body.get("prompt") or "")
+        await context_lifecycle.persist_prompt(
+            db,
+            project_id=catalog.get_project_id(db),
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            prompt_text=prompt_text,
+            sanitized_text=prompt_text,
+            prompt_index=0,
+        )
+
+        # Create the generation record (reserved state).
+        gen = await conversation.create_generation(
+            db,
+            project_id=catalog.get_project_id(db),
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            generation_id=generation_id,
+            requested_model=str(body.get("model") or ""),
+            provider_key=candidates[0].provider_key if candidates else "",
+            operation="completion",
+            estimated_tokens=limits.estimate_tokens(payload),
+        )
+        if streaming:
+            chat_specs = [await catalog.resolve_provider(db, item.provider_key) for item in candidates]
+            raw_possible = bool(candidates) and all(
+                s is not None and s.adapter == "openai_compatible" for s in chat_specs
+            )
+            if not raw_possible:
+                # Lazy open: emit the initial empty chunk before opening the
+                # upstream stream so slow upstreams don't stall response headers.
+                async def _lazy_completion() -> Any:
+                    chunk_id = f"cmpl-{uuid.uuid4().hex}"
+                    created = int(time.time())
+                    yield (
+                        f"data: {json.dumps({'id': chunk_id, 'object': 'text_completion.chunk', 'created': created, 'model': response_model, 'choices': [{'index': 0, 'text': '', 'finish_reason': None}]}, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                    ).encode()
+                    try:
+                        stream, _served = await _route_and_call(
+                            db,
+                            candidates,
+                            payload,
+                            allow_profile_fallback=scoped_model is None,
+                            profile=profile,
+                            affinity_session=_session_header(request),
+                            _invoke=_open_stream_invoke(response_model),
+                        )
+                    except GatewayError as exc:
+                        yield (
+                            f"data: {json.dumps({'error': {'message': exc.message, 'type': exc.type, 'code': exc.code}}, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                        ).encode()
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for frame in _completion_sse_frames(stream, response_model):
+                        yield frame
+
+                return StreamingResponse(
+                    _lazy_completion(),
+                    status_code=200,
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
+        response, served = await _route_and_call(
+            db,
+            candidates,
+            payload,
+            allow_profile_fallback=scoped_model is None,
+            profile=profile,
+            affinity_session=_session_header(request),
+            _invoke=_open_stream_invoke(response_model) if streaming else None,
+        )
+    except GatewayError as exc:
+        return _error_response(exc)
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        logger.exception("AI gateway error")
+        return _error_response(GatewayError(500, f"Gateway error: {exc}", "server_error"))
+
+    if streaming:
+        return StreamingResponse(
+            _completion_sse_frames(response, response_model),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    content = _text_completion_response(response_model, response, served)
+    # Best-effort generation tracking: never break the client response.
+    try:
+        _project_id = catalog.get_project_id(db)
+        _usage = content.get("usage") or {}
+        await conversation.set_generation_state(
+            db,
+            _project_id,
+            generation_id,
+            state=conversation.GENERATION_COMPLETED,
+            input_tokens=int(_usage.get("prompt_tokens") or 0) or None,
+            output_tokens=int(_usage.get("completion_tokens") or 0) or None,
+            tool_call_count=0,
+            completed=True,
+        )
+    except Exception:
+        logger.debug("generation tracking failed", exc_info=True)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+    return JSONResponse(status_code=200, content=content)
+
+
 @profile_router.post("/p/{project_id}/{profile_slug}/v1/chat/completions")
 async def profile_gateway_chat_completions(
     project_id: str,
@@ -1234,6 +1462,19 @@ async def profile_gateway_chat_completions(
     """OpenAI-compatible chat endpoint bound to one project profile."""
     request.state.profile_route = (project_id, profile_slug)
     return await gateway_chat_completions(request, db, principal)
+
+
+@profile_router.post("/p/{project_id}/{profile_slug}/v1/completions")
+async def profile_gateway_completions(
+    project_id: str,
+    profile_slug: str,
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """OpenAI-compatible completions endpoint bound to one project profile."""
+    request.state.profile_route = (project_id, profile_slug)
+    return await gateway_completions(request, db, principal)
 
 
 def _anthropic_forward_headers(request: Request) -> dict[str, str]:
@@ -1922,6 +2163,7 @@ async def gateway_capabilities(
         "version": 1,
         "protocols": {
             "openai_chat": {"endpoint": "/v1/chat/completions", "streaming": True, "tools": True, "finish_reasons": ["stop", "length", "tool_calls", "content_filter"]},
+            "openai_completions": {"endpoint": "/v1/completions", "streaming": True},
             "openai_responses": {"endpoint": "/v1/responses", "streaming": True, "tools": True, "reasoning_items": True, "previous_response_id": "client-managed-history"},
             "anthropic_messages": {"endpoint": "/v1/messages", "streaming": True, "tools": True, "thinking_signatures": True},
             "gemini_native": {"endpoints": ["/v1/models/{model}:generateContent", "/v1/models/{model}:streamGenerateContent", "/v1beta/models/{model}:generateContent", "/v1beta/models/{model}:streamGenerateContent"], "streaming": True, "tools": True, "thought_signatures": "preserved"},

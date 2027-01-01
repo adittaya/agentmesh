@@ -243,6 +243,20 @@ for _project_api_router in (
     package_router,
     dashboard.public_router,
     connections.public_router,
+    # Human-facing page routers also get the project-prefixed copy so that
+    # /{project_id}/dashboard, /{project_id}/account, /{project_id}/signup and
+    # /{project_id}/workspace/... resolve instead of falling through to the
+    # catch-all 404. They share handlers with the unprefixed routes; get_db()
+    # scopes each request from the path parameter.
+    accounts.public_router,
+    accounts.dashboard_router,
+    dashboard.router,
+    workspace_pages.router,
+    # projects.router is mounted at root (line 216) and prefixed below. Its
+    # {project_id} path parameters were renamed to {target_id} in
+    # app/routers/projects.py to avoid a duplicate parameter once the router
+    # carries the /{project_id} prefix.
+    projects.router,
 ):
     app.include_router(
         _project_api_router,

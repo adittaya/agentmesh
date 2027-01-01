@@ -146,3 +146,25 @@ async def colab_download_file_to_dropzone(body: ToolCallRequest, db: DbDep) -> d
 @router.post("/upload-file-from-url")
 async def colab_upload_file_from_url(body: ToolCallRequest, db: DbDep) -> dict[str, Any]:
     return await _run_tool(db, "colab_upload_file_from_url", body.arguments)
+
+
+class JobStatus(BaseModel):
+    job_id: str
+    status: str
+
+
+@router.get("/jobs/{job_id}", response_model=JobStatus)
+async def colab_job_status(job_id: str, db: DbDep) -> dict[str, Any]:
+    """Public job-status polling for background Colab tool calls.
+
+    This deployment has no persistent Colab job backend, so every job id
+    reports ``not_found``. The route is registered so public MCP clients
+    (and the Pages worker proxy at /api/v1/colab/jobs/{id}) no longer hit
+    a missing route.
+    """
+    return {"job_id": job_id, "status": "not_found"}
+
+
+@router.post("/jobs/{job_id}", response_model=JobStatus)
+async def colab_job_status_post(job_id: str, db: DbDep) -> dict[str, Any]:
+    return await colab_job_status(job_id, db)

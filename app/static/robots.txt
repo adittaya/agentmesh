@@ -1,2 +1,18 @@
 User-agent: *
-Disallow: /
+Allow: /
+
+# AgentMesh is a public platform: public site pages may be indexed, but
+# machine-facing API endpoints, user dashboards, and private areas must stay
+# out of search indexes.
+Disallow: /api/
+Disallow: /dashboard/
+Disallow: /account/
+Disallow: /integrations/
+Disallow: /files/
+Disallow: /mcp/
+Disallow: /colab/
+Disallow: /projects/
+Disallow: /token-manager/
+Disallow: /admin/
+Disallow: /docs
+Disallow: /openapi.json

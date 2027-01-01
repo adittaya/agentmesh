@@ -112,12 +112,12 @@ async def create_project_action(
     return RedirectResponse("/projects", status_code=303)
 
 
-@router.post("/{project_id}/select")
+@router.post("/{target_id}/select")
 async def select_project(
-    project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
+    target_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
-    requested = str(project_id or "").strip()
+    requested = str(target_id or "").strip()
     projects = await list_projects(db)
     available = {item.id: item.name for item in projects}
     if not requested or requested not in available:
@@ -129,9 +129,9 @@ async def select_project(
     return RedirectResponse("/projects", status_code=303)
 
 
-@router.post("/{project_id}/rename")
+@router.post("/{target_id}/rename")
 async def rename_project_action(
-    project_id: str,
+    target_id: str,
     request: Request,
     db: DbDep,
     csrf_token: Annotated[str, Form()],
@@ -139,7 +139,7 @@ async def rename_project_action(
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     try:
-        updated = await rename_project(db, project_id, name)
+        updated = await rename_project(db, target_id, name)
     except AppError as exc:
         flash(request, exc.message, "error")
         return RedirectResponse("/projects", status_code=303)
@@ -147,17 +147,17 @@ async def rename_project_action(
     return RedirectResponse("/projects", status_code=303)
 
 
-@router.post("/{project_id}/delete")
+@router.post("/{target_id}/delete")
 async def delete_project_action(
-    project_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
+    target_id: str, request: Request, db: DbDep, csrf_token: Annotated[str, Form()]
 ) -> RedirectResponse:
     _csrf_guard(request, csrf_token)
     try:
-        deleted = await delete_project(db, project_id)
+        deleted = await delete_project(db, target_id)
     except AppError as exc:
         flash(request, exc.message, "error")
         return RedirectResponse("/projects", status_code=303)
-    if deleted and _selected_project(request) == project_id:
+    if deleted and _selected_project(request) == target_id:
         request.session["project_id"] = DEFAULT_PROJECT_ID
     flash(request, "Project deleted." if deleted else "Project not found.", "success" if deleted else "error")
     return RedirectResponse("/projects", status_code=303)

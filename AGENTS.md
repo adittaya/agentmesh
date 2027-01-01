@@ -69,5 +69,23 @@ node --test cloudflare/pages/test/*.test.mjs cloudflare/workers/dashboard/test/*
 python -m pytest tests/ -q
 ```
 
+## Session continuity (this session)
+
+- Branch/HEAD: 2c50006 "Update AGENT.md — code cleanup completed" (no commit made).
+- Change: added `POST /v1/completions` and profile-scoped
+  `POST /p/{project_id}/{profile_slug}/v1/completions` to
+  `app/routers/ai_gateway.py` (mirrors `chat/completions`; `text_completion`
+  envelope `{"id": "cmpl-...", "object": "text_completion", ...}`), plus
+  `_completion_payload`, `_text_completion_response`, `_completion_sse_frames`
+  helpers, streaming support (`text_completion.chunk`), and a
+  `/v1/completions` entry in `/v1/capabilities`. No secrets or config touched;
+  no other file modified by this session. Other modified files in `git status`
+  (main.py, cloudflare/pages/_worker.js, etc.) are pre-existing environment
+  changes, not from this session.
+- Verification: `py_compile` clean; `from app.main import app` imports OK;
+  route introspection confirms `/v1/completions` and the profile variant
+  registered. Not exercised against a live server.
+- Next: none pending.
+
 Never commit secret files (`Web`, `Supabase`, `Supabase_credential.env`,
 `credential.env`, `.env.local.sh`, `tmp/*probe.mjs`, `tmp/*seed*.sh`).

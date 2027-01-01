@@ -1253,8 +1253,9 @@ export async function handleMcp(request, env, url, projectId = 'default') {
       }
       // Colab tools: forwarded to the Dashboard Worker's public Colab bridge.
       // No AgentMesh authorization token is needed; the project's connected
-      // Google account authorizes the call.
-      if (COLAB_TOOL_NAMES.has(name) && env.DASHBOARD_WORKER_URL) {
+      // Google account authorizes the call. When DASHBOARD_WORKER_URL is unset
+      // the call returns a bridge-unavailable error instead of -32601 Unknown tool.
+      if (COLAB_TOOL_NAMES.has(name)) {
         let upstream;
         try {
           upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/colab/mcp`, {
@@ -1280,8 +1281,9 @@ export async function handleMcp(request, env, url, projectId = 'default') {
       }
       // Google Drive tools: forwarded to the Dashboard Worker's public Drive bridge.
       // No AgentMesh authorization token is needed; the project's connected
-      // Google account authorizes the call.
-      if (DRIVE_TOOL_NAMES.has(name) && env.DASHBOARD_WORKER_URL) {
+      // Google account authorizes the call. When DASHBOARD_WORKER_URL is unset
+      // the call returns a bridge-unavailable error instead of -32601 Unknown tool.
+      if (DRIVE_TOOL_NAMES.has(name)) {
         let upstream;
         try {
           upstream = await fetch(`${String(env.DASHBOARD_WORKER_URL).replace(/\/+$/, '')}/internal/drive/mcp`, {

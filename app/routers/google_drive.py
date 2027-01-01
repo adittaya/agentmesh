@@ -91,3 +91,25 @@ async def execute_drive_call(body: ToolCallRequest, db: DbDep) -> dict[str, Any]
     if not body.tool:
         raise HTTPException(status_code=422, detail="tool is required")
     return await _execute(db, body.tool, body.arguments)
+
+
+class JobStatus(BaseModel):
+    job_id: str
+    status: str
+
+
+@router.get("/jobs/{job_id}", response_model=JobStatus)
+async def drive_job_status(job_id: str, db: DbDep) -> dict[str, Any]:
+    """Public job-status polling for background Drive tool calls.
+
+    This deployment has no persistent Drive job backend, so every job id
+    reports ``not_found``. The route is registered so public MCP clients
+    (and the Pages worker proxy at /api/v1/drive/jobs/{id}) no longer hit
+    a missing route.
+    """
+    return {"job_id": job_id, "status": "not_found"}
+
+
+@router.post("/jobs/{job_id}", response_model=JobStatus)
+async def drive_job_status_post(job_id: str, db: DbDep) -> dict[str, Any]:
+    return await drive_job_status(job_id, db)
