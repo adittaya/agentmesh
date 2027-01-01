@@ -401,9 +401,9 @@ async def robots() -> Any:
     return RedirectResponse("/static/robots.txt", status_code=307)
 
 
-@app.get("/{project_id}/", include_in_schema=False)
+@app.get("/{project_id}", include_in_schema=False)
 async def project_root_redirect(project_id: str) -> RedirectResponse:
-    """Redirect /{project_id}/ to /{project_id}/dashboard."""
+    """Redirect /{project_id} to /{project_id}/dashboard."""
     return RedirectResponse(f"/{project_id}/dashboard", status_code=307)
 
 
