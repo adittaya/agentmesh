@@ -1412,9 +1412,12 @@ Test script and full report: `/tmp/opencode/debug-test/auth/AUTH_DEBUG.md` (no s
 
 **Redirect:** Bulk delete accepts `next=/ai/` form field to return to the AI infrastructure overview after deletion.
 
+**JavaScript fix (2027-01-01):** `setupBulkDelete()` now scopes checkbox selection to the parent form element (`form.querySelectorAll`) instead of `document.querySelectorAll`. Previously both bulk delete sections (main AI page and provider-detail page) selected all `.cred-checkbox` elements globally, causing event listener conflicts that prevented select-all and individual checkbox selection from working. Added form IDs (`ai-bulk-delete-form`, `ai-provider-bulk-delete-form`) so each instance manages only its own checkboxes.
+
 **Verification (Cloudflare Pages → both Render backends):**
 - GET /ai: 200 ✅
-- Bulk delete section renders with 56 credential checkboxes ✅
+- Bulk delete section renders with credential checkboxes ✅
+- Form-scoped JavaScript: select-all + checkbox enable/delete button ✅
 - Individual credential delete: 303 ✅
 - Bulk credential delete: 303 → /ai/ ✅
 - AI gateway API (no auth): 401 ✅
