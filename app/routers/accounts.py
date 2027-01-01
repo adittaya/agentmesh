@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+import secrets
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Query
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -97,7 +101,14 @@ async def login_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is None:
         flash(request, "Create the owner account first.", "info")
         return RedirectResponse("/signup", status_code=303)
-    response = render(request, "auth.html", mode="login", current_page="account", next=next_path)
+    response = render(
+        request,
+        "auth.html",
+        mode="login",
+        current_page="account",
+        next=next_path,
+        google_configured=_google_configured(),
+    )
     # Set CSRF cookie as a fallback when the session cookie isn't persisted
     # across requests (e.g. Cloudflare Pages -> Render proxy).
     csrf_token = get_csrf_token(request)
@@ -186,6 +197,180 @@ async def login(
     request.session.pop(CSRF_SESSION_KEY, None)
     get_csrf_token(request)
     flash(request, f"Signed in as {user.email}.")
+    return RedirectResponse(next_path, status_code=303)
+
+
+# ── Google OAuth login (deployment-wide shared client) ──────────────────────
+# One Google OAuth Web client shared by all projects. Credentials come from
+# Render environment variables GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET. No
+# per-project client IDs or secrets needed.
+_GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+_GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+_GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+_GOOGLE_SCOPES = "openid email profile"
+
+
+def _google_configured() -> bool:
+    return bool(settings.google_client_id and settings.google_client_secret)
+
+
+def _google_redirect_uri(request: Request) -> str:
+    """Stable callback URL derived from the configured public base URL."""
+
+    base = (settings.public_base_url or str(request.base_url)).rstrip("/")
+    return f"{base}/auth/google/callback"
+
+
+def _store_oauth_state(request: Request, project_id: str) -> str:
+    """Create a single-use state token that binds the originating project."""
+
+    state = secrets.token_urlsafe(32)
+    request.session[f"_google_oauth_state:{state}"] = project_id
+    request.session["_google_oauth_state_latest"] = state
+    return state
+
+
+def _consume_oauth_state(request: Request, state: str) -> str | None:
+    """Validate and consume a state token, returning the originating project."""
+
+    stored = request.session.get(f"_google_oauth_state:{state}")
+    if not stored:
+        return None
+    request.session.pop(f"_google_oauth_state:{state}", None)
+    if request.session.get("_google_oauth_state_latest") == state:
+        request.session.pop("_google_oauth_state_latest", None)
+    return stored
+
+
+@public_router.get("/auth/google/start")
+async def google_oauth_start(
+    request: Request,
+    db: DbDep,
+    project_id: Annotated[str | None, Query()] = None,
+    next: Annotated[str | None, Query()] = None,
+) -> RedirectResponse:
+    """Redirect the user to Google's OAuth authorization page.
+
+    Uses the shared deployment-wide Google client credentials from Render env
+    vars. The state token binds the originating project so the callback can
+    recover project context without trusting the callback query string.
+    """
+
+    if not _google_configured():
+        flash(
+            request,
+            "Google login is not configured. The administrator must set "
+            "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on Render.",
+            "error",
+        )
+        return RedirectResponse("/login", status_code=303)
+
+    owner = await get_owner(db)
+    if owner is None:
+        flash(request, "Create the owner account first.", "info")
+        return RedirectResponse("/signup", status_code=303)
+
+    # Resolve project: prefer explicit project_id, else default project.
+    project_id = project_id or "default"
+
+    # Store the next URL for post-login redirect.
+    if next:
+        request.session[f"_google_oauth_next:{project_id}"] = next
+
+    state = _store_oauth_state(request, project_id)
+
+    params = {
+        "client_id": settings.google_client_id,
+        "redirect_uri": _google_redirect_uri(request),
+        "scope": _GOOGLE_SCOPES,
+        "response_type": "code",
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+    }
+    return RedirectResponse(f"{_GOOGLE_AUTH_URL}?{urlencode(params)}", status_code=303)
+
+
+@public_router.get("/auth/google/callback")
+async def google_oauth_callback(
+    request: Request,
+    db: DbDep,
+    code: Annotated[str | None, Query()] = None,
+    state: Annotated[str | None, Query()] = None,
+    error: Annotated[str | None, Query()] = None,
+) -> RedirectResponse:
+    """Handle Google's OAuth callback.
+
+    Validates the state token, exchanges the authorization code for tokens,
+    fetches the user's profile, and creates/signs in the dashboard account.
+    """
+
+    if error:
+        flash(request, f"Google sign-in was cancelled: {error}", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    if not code or not state:
+        flash(request, "Google sign-in failed: missing authorization code.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    project_id = _consume_oauth_state(request, state)
+    if project_id is None:
+        flash(request, "Google sign-in failed: invalid or expired state.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    if not _google_configured():
+        flash(request, "Google login is not configured on the server.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            # Exchange authorization code for tokens.
+            token_resp = await client.post(
+                _GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": settings.google_client_id,
+                    "client_secret": settings.google_client_secret,
+                    "code": code,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": _google_redirect_uri(request),
+                },
+            )
+            token_resp.raise_for_status()
+            tokens = token_resp.json()
+
+            # Fetch user profile from Google.
+            userinfo_resp = await client.get(
+                _GOOGLE_USERINFO_URL,
+                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+            )
+            userinfo_resp.raise_for_status()
+            profile = userinfo_resp.json()
+    except Exception:
+        flash(request, "Google sign-in failed. Please try again.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    email = profile.get("email")
+    if not email:
+        flash(request, "Google sign-in failed: no email from Google.", "error")
+        return RedirectResponse("/login", status_code=303)
+
+    # Look up or create the owner account by Google email.
+    user = await authenticate_owner_by_email(db, email)
+    if user is None:
+        # Create a new owner account from Google profile.
+        try:
+            user = await create_owner_from_google(db, email, profile.get("name", ""))
+        except Exception as exc:
+            flash(request, f"Failed to create account: {exc}", "error")
+            return RedirectResponse("/signup", status_code=303)
+
+    request.session["site_user_id"] = user.id
+    request.session.pop(CSRF_SESSION_KEY, None)
+    get_csrf_token(request)
+
+    # Restore the next URL if stored.
+    next_path = request.session.pop(f"_google_oauth_next:{project_id}", None) or "/account"
+    flash(request, f"Signed in as {email} via Google.")
     return RedirectResponse(next_path, status_code=303)
 
 

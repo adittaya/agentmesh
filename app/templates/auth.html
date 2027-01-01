@@ -61,6 +61,17 @@
       </div>
       <button type="submit" class="btn btn-primary auth-submit">Sign in</button>
     </form>
+    {% if google_configured %}
+    <div class="field mt-3">
+      <a href="/auth/google/start{% if next %}?next={{ next }}{% endif %}" class="btn btn-secondary auth-submit" style="width:100%">
+        Sign in with Google
+      </a>
+    </div>
+    {% else %}
+    <div class="field mt-3">
+      <p class="hint">Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on Render.</p>
+    </div>
+    {% endif %}
     <p class="auth-switch">Use the email you created during setup.</p>
     {% endif %}
   </div>

@@ -133,6 +133,7 @@ _SCHEMA_COMPAT_STATEMENTS = [
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_integrations_project_key ON integrations (project_id, key)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_permissions_project_key_tool ON tool_permissions (project_id, integration_key, tool_name)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_oauth_clients_project ON oauth_client_configs (project_id)",
+    "ALTER TABLE agentmesh_users ADD COLUMN google_sub VARCHAR(255)",
 ]
 
 

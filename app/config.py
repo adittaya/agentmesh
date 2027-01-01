@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     seed_csb_api_key: str = ""
     seed_profile_name: str = "default"
 
+    # ── Google OAuth (deployment-wide Web client) ─────────────────────────
+    # One Google OAuth client shared by all projects. Set these on both Render
+    # services to the same values. No per-project client IDs or secrets needed.
+    google_client_id: str = ""
+    google_client_secret: str = ""
+
     # ── AI generation timeout policies (seconds) ──────────────────────────
     # Long-running reasoning models (e.g. Gemini thinking models) may spend
     # minutes producing no visible text. These timeouts are deliberately long

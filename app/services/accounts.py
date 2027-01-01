@@ -143,6 +143,37 @@ async def change_owner_password(db: AsyncSession, user: User, new_password: str)
     await db.commit()
 
 
+async def authenticate_owner_by_email(db: AsyncSession, email: str) -> User | None:
+    """Look up the owner account by email (case-insensitive)."""
+
+    user = await get_owner(db)
+    if user is None:
+        return None
+    if not hmac.compare_digest(user.email, email.strip().lower()):
+        return None
+    user.last_login_at = utcnow()
+    await db.commit()
+    return user
+
+
+async def create_owner_from_google(db: AsyncSession, email: str, name: str) -> User:
+    """Create a new owner account from a Google profile.
+
+    Google accounts use passwordless login, so no password hash is stored.
+    """
+
+    if await get_owner(db) is not None:
+        raise AppError("Owner account already exists.", status_code=409, code="owner_exists")
+    normalized_email = email.strip().lower()
+    if "@" not in normalized_email or len(normalized_email) > 255:
+        raise AppError("Enter a valid email address.", status_code=400, code="invalid_email")
+    user = User(email=normalized_email, password_hash="", is_owner=True, google_sub=name or "")
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
 # ---------------------------------------------------------------------------
 # Google OAuth application settings
 # ---------------------------------------------------------------------------
