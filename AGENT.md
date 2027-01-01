@@ -1399,6 +1399,28 @@ Test script and full report: `/tmp/opencode/debug-test/auth/AUTH_DEBUG.md` (no s
 
 ---
 
+### 13.21 AI Infrastructure bulk delete (2027-01-01)
+
+**Feature:** Added a "Delete accounts / keys" bulk delete section to the AI infrastructure page (`/ai`) on `app/templates/ai.html`. Lists every API credential across all providers with:
+
+- Individual **Delete** button per credential (POST `/ai/credentials/{id}/delete`)
+- Checkbox per credential for bulk selection
+- **Select all** checkbox
+- **Delete selected** button (POST `/ai/credentials/bulk-delete`)
+
+**JavaScript:** `setupBulkDelete()` handles select-all toggle, indeterminate state, and enables/disables the delete button based on selection count. Works for both the main `/ai` page (`select-all-ai-creds` / `ai-bulk-delete-submit`) and the provider-detail page (`select-all-creds` / `bulk-delete-submit`).
+
+**Redirect:** Bulk delete accepts `next=/ai/` form field to return to the AI infrastructure overview after deletion.
+
+**Verification (Cloudflare Pages → both Render backends):**
+- GET /ai: 200 ✅
+- Bulk delete section renders with 56 credential checkboxes ✅
+- Individual credential delete: 303 ✅
+- Bulk credential delete: 303 → /ai/ ✅
+- AI gateway API (no auth): 401 ✅
+
+---
+
 ### 13.20 Fix: provider column missing from api_keys on Supabase (2027-01-01)
 
 **Root cause:** The Supabase migration `20261120110000_agentmesh_project_workspaces.sql` created the `api_keys` table without a `provider` column. The SQLAlchemy `ApiKey` model (line 261 of `app/models.py`) includes `provider: Mapped[str | None] = mapped_column(String(40), nullable=True)`, so queries like `SELECT provider FROM api_keys` failed on PostgreSQL with `column api_keys.provider does not exist`, causing HTTP 500 on authenticated `GET /keys`.
