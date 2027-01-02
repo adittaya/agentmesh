@@ -658,11 +658,12 @@ async def execute(
     Resilience happens behind the scenes so callers usually just get a result:
 
     * temporary traffic errors (provider overload, 5xx, timeout, network) and
-    *   RPM/TPM throttles rotate to the next available key immediately;
-    *   they never wait on the same exhausted key;
-    *   only successful RPD (daily) exhaustion rotates to another eligible key of
-    *   the same provider;
-    *   account/org-wide limits stop rotation because another key would hit the
+    *   RPM/TPM throttles are waited out on the same key with backoff/jitter;
+    *       they never rotate keys;
+    *     * RPM/TPM budget windows are waited for rather than rotated;
+    *     * only successful RPD (daily) exhaustion rotates to another eligible key of
+    *     the same provider;
+    *     * account/org-wide limits stop rotation because another key would hit the
       same wall;
     * invalid keys are flagged for an administrator and never auto-healed;
     * permanent errors (4xx) fail immediately without consuming retries.
@@ -1023,8 +1024,8 @@ async def execute(
                         if project_reserved:
                             project_reserved = False
                             await _release_project_reservation(candidate, est_tokens)
-                        if reason in ("rpd", "rpm", "tpm", "disabled"):
-                            # Explicit quota exhaustion rotates to the next key.
+                        if reason in ("rpd", "disabled"):
+                            # Explicit RPD exhaustion rotates to the next key.
                             continue
                         # RPM/TPM/concurrency waited as long as possible: do not
                         # rotate to another key; surface a retryable quota error.
@@ -1126,9 +1127,8 @@ async def execute(
                         # Generation operations may already have been processed
                         # and billed; never repeat them automatically.
                         break
-                    # RPM/TPM throttles now rotate to the next key (see
-                    # KEY_ROTATABLE in quota.py). Temporary traffic failures
-                    # still wait on the same key.
+                    # RPM/TPM throttles and temporary traffic failures wait on
+                    # the same key. Back off and retry this key; never rotate.
                     if retry >= attempt_limit - 1:
                         break
                     if decision.category in (quota.RPM, quota.TPM):

@@ -46,10 +46,10 @@ NETWORK = "network"  # connection-level failure
 PERMANENT = "permanent"  # 4xx that will fail identically on retry
 UNKNOWN = "unknown"
 
-# Categories that explicitly trigger key rotation. Daily (RPD) successful
-# budget exhaustion and invalid keys rotate. RPM/TPM throttles also rotate
-# to the next available key instead of waiting on the same exhausted key.
-KEY_ROTATABLE = frozenset({DAILY, INVALID, RPM, TPM})
+# Categories that explicitly trigger key rotation. RPM/TPM and transient
+# traffic/overload failures wait on the same key; only a daily (RPD) successful
+# budget exhaustion rotates. Invalid keys are handled separately as unserviceable.
+KEY_ROTATABLE = frozenset({DAILY, INVALID})
 # Transient categories that may succeed on a later attempt (same or new key).
 TRANSIENT = frozenset(
     {RPM, TPM, DAILY, MONTHLY, CREDITS, OVERLOAD, SERVER, TIMEOUT, NETWORK, UNKNOWN}
