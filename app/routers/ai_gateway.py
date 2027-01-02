@@ -2423,10 +2423,9 @@ async def gateway_compaction_chat_completions(
     # Build the request to Google API
     import httpx
     gemini_model_id = gemini_model.provider_model_id
-    # Strip "models/" prefix if present, then add it back for the URL
+    # Strip "models/" prefix if present - URL already includes /models/
     if gemini_model_id.startswith("models/"):
         gemini_model_id = gemini_model_id[len("models/"):]
-    gemini_model_id = f"models/{gemini_model_id}"
 
     is_streaming = body.get("stream", False)
 
@@ -2477,8 +2476,8 @@ async def gateway_compaction_chat_completions(
         resp = await client.post(url, json=gemini_payload, headers=headers)
         if resp.status_code != 200:
             error_text = resp.text
-            logger.error(f"Google API error: status={resp.status_code}, body={error_text[:500]}, url={url}, model={gemini_model_id}")
-            return _error_response(GatewayError(resp.status_code, f"Google API error: {error_text}", "server_error"))
+            logger.error(f"Google API error: status={resp.status_code}, body={error_text[:500]}, url={url}, model={gemini_model_id}, headers={dict(resp.headers)}")
+            return _error_response(GatewayError(resp.status_code, f"Google API error: status={resp.status_code}, body={error_text[:200]}", "server_error"))
 
         result = resp.json()
 
