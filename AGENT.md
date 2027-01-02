@@ -1770,3 +1770,44 @@ finally:
 - `limits.reserve_quota()` atomically checks and reserves budget before every provider call
 - RPM/TPM: waits on same key with backoff → only RPD rotates to next key
 
+
+---
+
+### 13.33 Fix: Compaction endpoint for Google OAuth token (2027-01-02)
+
+**Problem:** OpenCode's Google OAuth compaction sends requests to `/p/default/gemini/v1/chat/completions` using the session's API token. If the token is scoped to a different profile than `default`, the backend returns HTTP 403 `profile_not_allowed`, breaking compaction.
+
+**Fix:** Added a compaction-specific endpoint at:
+- `POST /compaction/chat/completions` (root route, no profile scoping)
+- `POST /v1/compaction/chat/completions` (alias)
+
+This endpoint:
+- Accepts **any valid `ai_gateway` token** (no profile scoping check)
+- Routes to the default project's gemini model
+- Caches identical compaction requests for 5 minutes
+- Supports both streaming and non-streaming requests
+- Converts OpenAI messages format to Gemini contents format automatically
+
+**Usage:** Point OpenCode compaction to `https://agentmesh-aoq.pages.dev/compaction/chat/completions` instead of `/p/default/gemini/v1/chat/completions`.
+
+**Test:**
+```bash
+curl -X POST "https://agentmesh-aoq.pages.dev/compaction/chat/completions" \
+  -H "Authorization: Bearer <your-api-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-4-helium","messages":[{"role":"user","content":"Summarize this conversation"}]}'
+```
+
+**Note:** The free tier Google API key has a limited quota. If you get HTTP 429 (quota exceeded), either wait for the quota to reset or add a different API key with more quota.
+
+**Deployed:** All 7 services redeployed with the fix.
+
+**Render services failover chain (all healthy, HTTP 200):**
+1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
+2. `agentmesh-8iz2.onrender.com`
+3. `agentmesh-tnhu.onrender.com`
+4. `agentmesh-tyor.onrender.com`
+5. `agentmesh-zoxj.onrender.com`
+6. `agentmesh-v15c.onrender.com`
+7. `agentmesh-y4mf.onrender.com`
+
