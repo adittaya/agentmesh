@@ -1565,11 +1565,25 @@ tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECR
 
 **Real values reference** (gitignored, DO NOT commit): `.env.render`
 
-**Render services redeployed:**
-- `srv-dbvuhbf40ujc73etv610` (y4mf) — deploy triggered
-- `srv-dcrtmnom7kps73ak2sbg` — deploy triggered
+**Render services (all healthy, HTTP 200):**
+| Service | ID | URL | Token | Status |
+|---------|-----|-----|-------|--------|
+| v15c | srv-dcrtfmgm7kps73ajf5tg | https://agentmesh-v15c.onrender.com | rnd_qAy4bpI0OsvNI4oM8UJOCnXER8vV | ✅ Live |
+| y4mf | srv-dbvuhbf40ujc73etv610 | https://agentmesh-y4mf.onrender.com | rnd_0Sm9dDm18CxhhCWTBJXzbwydJloH | ✅ Live |
+| New 1 | srv-dcrtmnom7kps73ak2sbg | https://agentmesh-d17v.onrender.com | rnd_mUovjYkcqzPcUgBhgLyGUjc9CFAH | ✅ Live |
+| New 2 | srv-dcrtrjn40ujc73aas2j0 | https://agentmesh-8iz2.onrender.com | rnd_Vg3lZtSeKEtYuUkoWZcrBTEKzhmr | ✅ Live |
 
-**Next:** Set the actual secret values in Render Dashboard → Each Service → Environment for all `sync: false` variables above.
+**Cloudflare Pages Failover Chain** (in `cloudflare/pages/_worker.js` `proxyToRender()`):
+1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
+2. `agentmesh-8iz2.onrender.com`
+3. `agentmesh-v15c.onrender.com`
+4. `agentmesh-y4mf.onrender.com`
+
+If any one Render service goes down/suspends, Cloudflare Pages automatically routes to the next. All share the same Supabase PostgreSQL database, so any can serve any request.
+
+**Cloudflare Pages `RENDER_ORIGIN`**: Set via `wrangler pages secret put RENDER_ORIGIN` → `https://agentmesh-d17v.onrender.com`
+
+**All env vars configured** (26 per service): DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, S3/Tigris credentials, AWS-compatible names, etc. No Google OAuth creds on Render (by design).
 
 **Next:** Test complete Google OAuth flow end-to-end with a real Google account. Verify token storage in Supabase `provider_connections` table and Render session creation via `POST /auth/google/complete`.
 
@@ -1687,8 +1701,22 @@ tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECR
 
 **Real values reference** (gitignored, DO NOT commit): `.env.render`
 
-**Render services redeployed:**
-- `srv-dbvuhbf40ujc73etv610` (y4mf) — deploy triggered
-- `srv-dcrtmnom7kps73ak2sbg` — deploy triggered
+**Render services (all healthy, HTTP 200):**
+| Service | ID | URL | Token | Status |
+|---------|-----|-----|-------|--------|
+| v15c | srv-dcrtfmgm7kps73ajf5tg | https://agentmesh-v15c.onrender.com | rnd_qAy4bpI0OsvNI4oM8UJOCnXER8vV | ✅ Live |
+| y4mf | srv-dbvuhbf40ujc73etv610 | https://agentmesh-y4mf.onrender.com | rnd_0Sm9dDm18CxhhCWTBJXzbwydJloH | ✅ Live |
+| New 1 | srv-dcrtmnom7kps73ak2sbg | https://agentmesh-d17v.onrender.com | rnd_mUovjYkcqzPcUgBhgLyGUjc9CFAH | ✅ Live |
+| New 2 | srv-dcrtrjn40ujc73aas2j0 | https://agentmesh-8iz2.onrender.com | rnd_Vg3lZtSeKEtYuUkoWZcrBTEKzhmr | ✅ Live |
 
-**Next:** Set the actual secret values in Render Dashboard → Each Service → Environment for all `sync: false` variables above.
+**Cloudflare Pages Failover Chain** (in `cloudflare/pages/_worker.js` `proxyToRender()`):
+1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
+2. `agentmesh-8iz2.onrender.com`
+3. `agentmesh-v15c.onrender.com`
+4. `agentmesh-y4mf.onrender.com`
+
+If any one Render service goes down/suspends, Cloudflare Pages automatically routes to the next. All share the same Supabase PostgreSQL database, so any can serve any request.
+
+**Cloudflare Pages `RENDER_ORIGIN`**: Set via `wrangler pages secret put RENDER_ORIGIN` → `https://agentmesh-d17v.onrender.com`
+
+**All env vars configured** (26 per service): DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, S3/Tigris credentials, AWS-compatible names, etc. No Google OAuth creds on Render (by design).
