@@ -1572,12 +1572,14 @@ tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECR
 | y4mf | srv-dbvuhbf40ujc73etv610 | https://agentmesh-y4mf.onrender.com | rnd_0Sm9dDm18CxhhCWTBJXzbwydJloH | ✅ Live |
 | New 1 | srv-dcrtmnom7kps73ak2sbg | https://agentmesh-d17v.onrender.com | rnd_mUovjYkcqzPcUgBhgLyGUjc9CFAH | ✅ Live |
 | New 2 | srv-dcrtrjn40ujc73aas2j0 | https://agentmesh-8iz2.onrender.com | rnd_Vg3lZtSeKEtYuUkoWZcrBTEKzhmr | ✅ Live |
+| New 3 | srv-dcruvlcs728c73e3ee8g | https://agentmesh-tnhu.onrender.com | rnd_HoqQHtrDWZZr0l9ub5NNsQBXtNm7 | ✅ Live |
 
 **Cloudflare Pages Failover Chain** (in `cloudflare/pages/_worker.js` `proxyToRender()`):
 1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
 2. `agentmesh-8iz2.onrender.com`
-3. `agentmesh-v15c.onrender.com`
-4. `agentmesh-y4mf.onrender.com`
+3. `agentmesh-tnhu.onrender.com`
+4. `agentmesh-v15c.onrender.com`
+5. `agentmesh-y4mf.onrender.com`
 
 If any one Render service goes down/suspends, Cloudflare Pages automatically routes to the next. All share the same Supabase PostgreSQL database, so any can serve any request.
 
@@ -1708,12 +1710,14 @@ tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECR
 | y4mf | srv-dbvuhbf40ujc73etv610 | https://agentmesh-y4mf.onrender.com | rnd_0Sm9dDm18CxhhCWTBJXzbwydJloH | ✅ Live |
 | New 1 | srv-dcrtmnom7kps73ak2sbg | https://agentmesh-d17v.onrender.com | rnd_mUovjYkcqzPcUgBhgLyGUjc9CFAH | ✅ Live |
 | New 2 | srv-dcrtrjn40ujc73aas2j0 | https://agentmesh-8iz2.onrender.com | rnd_Vg3lZtSeKEtYuUkoWZcrBTEKzhmr | ✅ Live |
+| New 3 | srv-dcruvlcs728c73e3ee8g | https://agentmesh-tnhu.onrender.com | rnd_HoqQHtrDWZZr0l9ub5NNsQBXtNm7 | ✅ Live |
 
 **Cloudflare Pages Failover Chain** (in `cloudflare/pages/_worker.js` `proxyToRender()`):
 1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
 2. `agentmesh-8iz2.onrender.com`
-3. `agentmesh-v15c.onrender.com`
-4. `agentmesh-y4mf.onrender.com`
+3. `agentmesh-tnhu.onrender.com`
+4. `agentmesh-v15c.onrender.com`
+5. `agentmesh-y4mf.onrender.com`
 
 If any one Render service goes down/suspends, Cloudflare Pages automatically routes to the next. All share the same Supabase PostgreSQL database, so any can serve any request.
 
