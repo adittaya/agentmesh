@@ -2430,8 +2430,30 @@ async def gateway_compaction_chat_completions(
     is_streaming = body.get("stream", False)
 
     # Build the request payload for Gemini
+    # Convert OpenAI messages format to Gemini contents format
+    messages = body.get("messages", body.get("contents", []))
+    contents = []
+    for msg in messages:
+        if isinstance(msg, dict):
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                contents.append({"role": role, "parts": [{"text": content}]})
+            elif isinstance(content, list):
+                parts = []
+                for c in content:
+                    if isinstance(c, dict) and c.get("type") == "text":
+                        parts.append({"text": c.get("text", "")})
+                    elif isinstance(c, str):
+                        parts.append({"text": c})
+                contents.append({"role": role, "parts": parts})
+            else:
+                contents.append({"role": role, "parts": [{"text": str(content)}]})
+        else:
+            contents.append(msg)
+    
     gemini_payload = {
-        "contents": body.get("contents", body.get("messages", [])),
+        "contents": contents,
         "generationConfig": {
             "temperature": body.get("temperature", 0.7),
             "topP": body.get("top_p", 0.95),
