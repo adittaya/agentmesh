@@ -1468,3 +1468,227 @@ Already applied to the live Supabase database.
 **Files changed:** `app/templates/ai.html`, `app/static/js/ai.js`, `cloudflare/pages/static/js/ai.js`, and this `AGENT.md) update. No files deleted or left untracked.
 
 **Pending:** Confirm Cloudflare Pages has deployed the new static asset and template, then test the main `/ai` bulk-delete section and provider-detail bulk-delete section in an authenticated browser. Verify select-all, partial selection/indeterminate state, deselect-all, one-item deletion, and multi-item deletion without deleting production credentials during testing.
+
+---
+
+### 13.23 Google OAuth via Cloudflare Pages — D1 dependency removed (2027-01-02)
+
+**Problem:** `handleGoogleOAuthStart` in `cloudflare/pages/lib/edge_console.js` called `getOwner(env)` → `db(env)` → `env.DB` (D1 binding), which is not configured on Cloudflare Pages. Every `GET /auth/google/start` request returned HTTP 500.
+
+**Fix:** Reworked both OAuth handlers to use cookie-based state instead of D1 edge sessions:
+
+| Change | File |
+|--------|------|
+| `handleGoogleOAuthStart`: generates random state nonce, stores it in `agentmesh_oauth_state` cookie (HttpOnly, Secure, SameSite=Lax, Max-Age=600), redirects to Google | `cloudflare/pages/lib/edge_console.js:342-386` |
+| `handleGoogleOAuthCallback`: validates state from cookie against `?state=` param, exchanges code, stores tokens in Supabase, calls Render `/auth/google/complete`, clears state cookie | `cloudflare/pages/lib/edge_console.js:388-476` |
+| Added `readCookie` and `getOAuthSecret` to imports from `edge_auth.js` | `cloudflare/pages/lib/edge_console.js:8-34` |
+
+**Secrets configured on Cloudflare Pages (via `wrangler pages secret put`):**
+- `GOOGLE_CLIENT_ID` = set on Cloudflare Pages (see §13.23)
+- `GOOGLE_CLIENT_SECRET` = set on Cloudflare Pages (see §13.23)
+- `SUPABASE_URL` = `https://reogjjrpbqpxiggohtgs.supabase.co`
+- `SUPABASE_SERVICE_ROLE_KEY` = set (encrypted)
+- `AUTH_SECRET` = already set
+
+**Render:** No Google OAuth env vars needed (by design). `POST /auth/google/complete` handles session creation after Cloudflare Pages completes OAuth.
+
+**Verification:**
+- `node --check cloudflare/pages/_worker.js` → OK
+- `node --check cloudflare/pages/lib/edge_console.js` → OK
+- `node --check cloudflare/pages/lib/edge_auth.js` → OK
+- Cloudflare Pages deployed successfully
+- `GET /auth/google/start` → 303 redirect to `https://accounts.google.com/o/oauth2/v2/auth` (was 500)
+- Redirect includes correct `client_id`, `redirect_uri`, `scope`, `state`
+- `set-cookie: agentmesh_oauth_state=<nonce>` set with matching state
+- `GET /healthz` on v15c, y4mf, Pages → all 200
+
+**Fixes applied to `edge_auth.js` / `edge_console.js`:**
+1. **D1 dependency removed** — `handleGoogleOAuthStart`/`handleGoogleOAuthCallback` use cookie-based OAuth state (`agentmesh_oauth_state` cookie) instead of `env.DB` (D1 not available on Pages).
+2. **Supabase 409 conflict fixed** — `storeGoogleConnectionInSupabase` now deactivates existing active `(project_id, provider)` connections before inserting (matches D1 behavior, satisfies `uq_provider_connections_active` unique partial index). `agentmesh_users` upsert wrapped in try-catch (Render creates user via `/auth/google/complete`).
+3. **`fetchGoogleProfile` import added** — added to imports in `edge_console.js` (was called but not imported, causing ReferenceError). Also inlined profile fetch inside `storeGoogleConnectionInSupabase` as a fallback.
+4. **Inline Google profile fetch** — `storeGoogleConnectionInSupabase` now fetches the Google profile inline instead of relying on a separate function call, eliminating potential scoping issues.
+
+**Drive tools (12):** drive_search_files, drive_list_recent_files, drive_get_file_metadata, drive_get_file_permissions, drive_read_file_content, drive_download_file_content, drive_create_file, drive_copy_file, drive_delete_file, drive_job_status, drive_job_cancel, drive_job_list
+
+**Google Cloud callback URL (register once):**
+```
+https://agentmesh-aoq.pages.dev/auth/google/callback
+```
+
+---
+
+### 13.27 Drive MCP live testing on Cloudflare Pages (2027-01-02)
+
+**Verified `https://agentmesh-aoq.pages.dev/Drive/MCP` end-to-end:**
+
+| Test | Method | Status | Result |
+|------|--------|--------|--------|
+| Status probe | GET | 200 | `{"status":"ok","name":"AgentMesh Public MCP","version":"1.1.0"}` |
+| JSON-RPC initialize | POST | 200 | protocolVersion 2024-11-05, serverInfo AgentMesh Public MCP v1.1.0 |
+| tools/list | POST | 200 | **25 tools**: 11 artifact + 12 Drive + 2 system_fix_guide |
+
+**Drive tools (12):** drive_search_files, drive_list_recent_files, drive_get_file_metadata, drive_get_file_permissions, drive_read_file_content, drive_download_file_content, drive_create_file, drive_copy_file, drive_delete_file, drive_job_status, drive_job_cancel, drive_job_list
+
+**Artifact tools (11):** artifact_upload_init, artifact_upload_complete, artifact_get_download_url, artifact_multipart_create, artifact_multipart_complete, artifact_multipart_abort, artifact_list, artifact_delete, artifact_cleanup_expired, artifact_storage_stats, artifact_update_expiry
+
+---
+
+### 13.28 Tigris Storage Setup on Render (2027-01-02)
+
+**Tigris CLI login** (credentials stored in `~/.tigris/config.json`, not committed):
+```bash
+tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECRET_ACCESS_KEY>" --endpoint "https://t3.storage.dev"
+```
+
+**Bucket created:**
+| Bucket | Created |
+|--------|---------|
+| `agent-files` | Jan 2, 2027 |
+
+**Render env vars added to `render.yaml`** (all `sync: false` — values set in Render dashboard):
+| Variable | Value |
+|----------|-------|
+| `S3_ENDPOINT_URL` | `https://t3.storage.dev` |
+| `S3_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `S3_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `S3_BUCKET` | `agent-files` |
+| `S3_REGION` | `auto` |
+| `S3_FORCE_PATH_STYLE` | `true` |
+| `AWS_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `AWS_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `AWS_ENDPOINT_URL_S3` | `https://t3.storage.dev` |
+| `AWS_ENDPOINT_URL_IAM` | `https://iam.storage.dev` |
+| `AWS_REGION` | `auto` |
+| `TIGRIS_STORAGE_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `TIGRIS_STORAGE_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `TIGRIS_STORAGE_ENDPOINT` | `https://t3.storage.dev` |
+
+**Real values reference** (gitignored, DO NOT commit): `.env.render`
+
+**Render services redeployed:**
+- `srv-dbvuhbf40ujc73etv610` (y4mf) — deploy triggered
+- `srv-dcrtmnom7kps73ak2sbg` — deploy triggered
+
+**Next:** Set the actual secret values in Render Dashboard → Each Service → Environment for all `sync: false` variables above.
+
+**Next:** Test complete Google OAuth flow end-to-end with a real Google account. Verify token storage in Supabase `provider_connections` table and Render session creation via `POST /auth/google/complete`.
+
+---
+
+### 13.24 Fix: Supabase 409 conflict on Google OAuth callback (2027-01-02)
+
+**Problem:** After selecting Google in the OAuth flow, `GET /auth/google/callback` returned a Supabase 409 error: `{"error":{"code":"edge_console_error","message":"Supabase request failed (409)"}}`.
+
+**Root cause:** The `provider_connections` table has a unique partial index `uq_provider_connections_active` on `(project_id, provider) WHERE is_active = true`. The `storeGoogleConnectionInSupabase` function tried to INSERT a new row with `is_active: true` using `on_conflict=id`, but since `id` is a random UUID (always unique), the ON CONFLICT never triggered — it just tried to insert a second active row for the same `(project_id='default', provider='colab')`, violating the unique constraint.
+
+**Fix** (`cloudflare/pages/lib/edge_auth.js`):
+1. Before inserting the new connection, PATCH existing active connections for `(project_id, provider='colab')` to `is_active = false` — matching the D1 version's behavior (`UPDATE provider_connections SET is_active = 0 ...`).
+2. Then INSERT the new connection with `is_active: true`.
+3. Wrapped the `agentmesh_users` upsert in a try-catch — new Google users may not exist yet; Render's `/auth/google/complete` handles user creation in the shared database.
+
+**Verification:**
+- `node --check cloudflare/pages/lib/edge_auth.js` → OK
+- Cloudflare Pages redeployed successfully
+- `GET /auth/google/start` → 303 redirect to Google ✅
+- Health checks (v15c, y4mf, Pages) → all 200 ✅
+
+---
+
+### 13.25 Fix: `fetchGoogleProfile` not defined in edge_console.js (2027-01-02)
+
+**Problem:** `GET /auth/google/callback` returned `{"error":{"code":"edge_console_error","message":"fetchGoogleProfile is not defined"}}` after Google consent.
+
+**Root cause:** `fetchGoogleProfile` is exported from `edge_auth.js` but was **not imported** in `edge_console.js`. Line 416 (`const email = await fetchGoogleProfile(tokenData.access_token)`) referenced an undefined identifier, causing a ReferenceError.
+
+**Fix:**
+1. Added `fetchGoogleProfile` to the imports from `./edge_auth.js` in `edge_console.js`.
+2. Inlined the Google profile fetch inside `storeGoogleConnectionInSupabase` (`edge_auth.js`) as a defense-in-depth measure — fetches `GOOGLE_USERINFO_URL` directly with the access token instead of relying on a separate function call.
+
+**Verification:**
+- `node --check cloudflare/pages/lib/edge_console.js` → OK
+- `node --check cloudflare/pages/lib/edge_auth.js` → OK
+- Cloudflare Pages redeployed successfully
+- `GET /auth/google/start` → 303 redirect to Google ✅
+- Health checks (v15c, y4mf, Pages) → all 200 ✅
+
+**Next:** Test complete Google OAuth flow end-to-end with a real Google account. Verify token storage in Supabase `provider_connections` table and Render session creation via `POST /auth/google/complete`.
+
+---
+
+### 13.26 Colab MCP live testing on Cloudflare Pages (2027-01-02)
+
+**Verified `https://agentmesh-aoq.pages.dev/Collab/MCP` end-to-end:**
+
+| Test | Method | Status | Result |
+|------|--------|--------|--------|
+| Status probe | GET | 200 | `{"status":"ok","name":"AgentMesh Public MCP","version":"1.1.0"}` |
+| JSON-RPC initialize | POST | 200 | protocolVersion 2024-11-05, serverInfo AgentMesh Public MCP v1.1.0 |
+| tools/list | POST | 200 | 47 tools: 36 Colab + 11 Artifact + system_fix_guide |
+| tools/call system_fix_guide | POST | 200 | Returns ordered fix guide with diagnostics |
+
+**Colab tools (36):** colab_start_runtime, colab_list_runtimes, colab_get_runtime, colab_check_gpu, colab_create_session, colab_execute_code, colab_get_execution, colab_install_packages, colab_upload_file, colab_upload_file_from_agent_file, colab_download_file, colab_list_sessions, colab_delete_session, colab_stop_runtime, colab_get_subscription, colab_run_parallel, colab_execute_script, colab_download_file_to_dropzone, colab_upload_file_from_url, colab_list_files, colab_file_info, colab_read_range, colab_write_chunk, colab_manage_file, colab_grep_files, colab_zip_files, colab_unzip_file, colab_system_info, colab_run_file, colab_upload_file_to_dropzone, colab_fetch_url_to_dropzone, colab_job_status, colab_job_cancel, colab_job_list
+
+**Artifact tools (11):** artifact_upload_init, artifact_upload_complete, artifact_get_download_url, artifact_multipart_create, artifact_multipart_complete, artifact_multipart_abort, artifact_list, artifact_delete, artifact_cleanup_expired, artifact_storage_stats, artifact_update_expiry
+
+**Drive tools (12):** drive_search_files, drive_list_recent_files, drive_get_file_metadata, drive_get_file_permissions, drive_read_file_content, drive_download_file_content, drive_create_file, drive_copy_file, drive_delete_file, drive_job_status, drive_job_cancel, drive_job_list
+
+**Google Cloud callback URL (register once):**
+```
+https://agentmesh-aoq.pages.dev/auth/google/callback
+```
+
+---
+
+### 13.27 Drive MCP live testing on Cloudflare Pages (2027-01-02)
+
+**Verified `https://agentmesh-aoq.pages.dev/Drive/MCP` end-to-end:**
+
+| Test | Method | Status | Result |
+|------|--------|--------|--------|
+| Status probe | GET | 200 | `{"status":"ok","name":"AgentMesh Public MCP","version":"1.1.0"}` |
+| JSON-RPC initialize | POST | 200 | protocolVersion 2024-11-05, serverInfo AgentMesh Public MCP v1.1.0 |
+| tools/list | POST | 200 | **25 tools**: 11 artifact + 12 Drive + 2 system_fix_guide |
+
+**Drive tools (12):** drive_search_files, drive_list_recent_files, drive_get_file_metadata, drive_get_file_permissions, drive_read_file_content, drive_download_file_content, drive_create_file, drive_copy_file, drive_delete_file, drive_job_status, drive_job_cancel, drive_job_list
+
+**Artifact tools (11):** artifact_upload_init, artifact_upload_complete, artifact_get_download_url, artifact_multipart_create, artifact_multipart_complete, artifact_multipart_abort, artifact_list, artifact_delete, artifact_cleanup_expired, artifact_storage_stats, artifact_update_expiry
+
+---
+
+### 13.28 Tigris Storage Setup on Render (2027-01-02)
+
+**Tigris CLI login** (credentials stored in `~/.tigris/config.json`, not committed):
+```bash
+tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECRET_ACCESS_KEY>" --endpoint "https://t3.storage.dev"
+```
+
+**Bucket created:**
+| Bucket | Created |
+|--------|---------|
+| `agent-files` | Jan 2, 2027 |
+
+**Render env vars added to `render.yaml`** (all `sync: false` — values set in Render dashboard):
+| Variable | Value |
+|----------|-------|
+| `S3_ENDPOINT_URL` | `https://t3.storage.dev` |
+| `S3_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `S3_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `S3_BUCKET` | `agent-files` |
+| `S3_REGION` | `auto` |
+| `S3_FORCE_PATH_STYLE` | `true` |
+| `AWS_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `AWS_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `AWS_ENDPOINT_URL_S3` | `https://t3.storage.dev` |
+| `AWS_ENDPOINT_URL_IAM` | `https://iam.storage.dev` |
+| `AWS_REGION` | `auto` |
+| `TIGRIS_STORAGE_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
+| `TIGRIS_STORAGE_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
+| `TIGRIS_STORAGE_ENDPOINT` | `https://t3.storage.dev` |
+
+**Real values reference** (gitignored, DO NOT commit): `.env.render`
+
+**Render services redeployed:**
+- `srv-dbvuhbf40ujc73etv610` (y4mf) — deploy triggered
+- `srv-dcrtmnom7kps73ak2sbg` — deploy triggered
+
+**Next:** Set the actual secret values in Render Dashboard → Each Service → Environment for all `sync: false` variables above.
