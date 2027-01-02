@@ -105,6 +105,7 @@ async function proxyToRender(request, env, url, pathOverride = null) {
     'https://agentmesh-8iz2.onrender.com',
     'https://agentmesh-tnhu.onrender.com',
     'https://agentmesh-tyor.onrender.com',
+    'https://agentmesh-zoxj.onrender.com',
     'https://agentmesh-v15c.onrender.com',
     'https://agentmesh-y4mf.onrender.com',
   ].filter((v, i, arr) => arr.indexOf(v) === i); // dedupe
