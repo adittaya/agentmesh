@@ -1701,3 +1701,44 @@ https://agentmesh-aoq.pages.dev/auth/google/callback
 All services return `{"content":"OK","finish_reason":"stop"}` from Gemini 4 Helium.
 
 **Note:** Gemini 4 Helium is a reasoning model — chat completions take 30–90s to think. Use `--max-time 120` or higher for testing.
+
+---
+
+### 13.31 Fix: SSE stream ends without [DONE] frame (2027-01-02)
+
+**Problem:** Flutter client reported "OpenAI Chat stream ended without finish_reason" — the SSE stream was silently truncated without sending `data: [DONE]`.
+
+**Root cause:** In `app/ai/adapters.py:iter_chat_sse()`, the `finally` block only closed the upstream stream but never yielded `data: [DONE]\n\n` on successful completion. Error paths yielded `[DONE]`, but the normal success path did not.
+
+**Fix:** Added `_done_sent` flag and yield `_DONE_FRAME` in `finally` when the stream completes successfully without error or cancellation:
+
+```python
+finally:
+    ...
+    if not _failed and not _cancelled and not _done_sent:
+        yield _DONE_FRAME
+    await stream.aclose()
+```
+
+**Verification:** `POST /p/default/gemini/v1/chat/completions?stream=true` now returns:
+- Content chunks with `finish_reason: null`
+- Final chunk with `finish_reason: "stop"`
+- `data: [DONE]` termination frame ✅
+
+**Deployed:** All 7 services redeployed with the fix (commit `0378e2a`).
+
+**Render services failover chain (all healthy, HTTP 200):**
+1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
+2. `agentmesh-8iz2.onrender.com`
+3. `agentmesh-tnhu.onrender.com`
+4. `agentmesh-tyor.onrender.com`
+5. `agentmesh-zoxj.onrender.com`
+6. `agentmesh-v15c.onrender.com`
+7. `agentmesh-y4mf.onrender.com`
+
+**Database quota tracking — confirmed working:**
+- `AICredentialModelQuota` table stores `rpm_limit`, `rpd_limit`, `tpm_limit`, `concurrency_limit` + `rpm_usage`, `rpd_usage`, `tpm_usage`
+- `AIProjectModelQuota` table stores project-level `project_rpm_limit`, `project_rpd_limit`, `project_tpm_limit` + usage
+- `limits.reserve_quota()` atomically checks and reserves budget before every provider call
+- RPM/TPM: waits on same key with backoff → only RPD rotates to next key
+
