@@ -1681,3 +1681,23 @@ def _google_configured() -> bool:
 ```
 https://agentmesh-aoq.pages.dev/auth/google/callback
 ```
+
+---
+
+### 13.30 AI Gateway Chat Completions — All 6 Services Verified (2027-01-02)
+
+**Tested `POST /p/default/gemini/v1/chat/completions` with API token `am_pt_5gPHmTTt8Na38OdY9VTuukhaVZUr4APDJ-URZclNPGU`:**
+
+| Service | URL | Models | Chat Completions |
+|---------|-----|--------|------------------|
+| Cloudflare Pages | agentmesh-aoq.pages.dev | ✅ 200 | ✅ 200 (via failover) |
+| Service 1 | agentmesh-d17v.onrender.com | ✅ 200 | ✅ 200 "OK" |
+| Service 2 | agentmesh-8iz2.onrender.com | ✅ 200 | ✅ 200 "OK" |
+| Service 3 | agentmesh-tnhu.onrender.com | ✅ 200 | ✅ 200 "OK" |
+| Service 4 | agentmesh-tyor.onrender.com | ✅ 200 | ✅ 200 "OK" |
+| Existing v15c | agentmesh-v15c.onrender.com | ✅ 200 | ✅ 200 "OK" |
+| Existing y4mf | agentmesh-y4mf.onrender.com | ✅ 200 | ✅ 200 "OK" |
+
+All services return `{"content":"OK","finish_reason":"stop"}` from Gemini 4 Helium.
+
+**Note:** Gemini 4 Helium is a reasoning model — chat completions take 30–90s to think. Use `--max-time 120` or higher for testing.
