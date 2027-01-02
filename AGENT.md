@@ -1587,6 +1587,35 @@ If any one Render service goes down/suspends, Cloudflare Pages automatically rou
 
 **All env vars configured** (26 per service): DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, S3/Tigris credentials, AWS-compatible names, etc. No Google OAuth creds on Render (by design).
 
+---
+
+### 13.29 Fix: Login page HTTP 500 (2027-01-02)
+
+**Problem:** `GET /login` returned HTTP 500 `{"error":{"code":"internal_error","message":"An internal server error occurred"}}` on all Render services and Cloudflare Pages.
+
+**Root cause:** `_google_configured()` was called at `app/routers/accounts.py:108` but the function was never defined. This caused a `NameError` on every login page request.
+
+**Fix:** Added `_google_configured()` at `app/routers/accounts.py:42`:
+```python
+def _google_configured() -> bool:
+    """Whether Google OAuth is configured on this Render service."""
+    return bool(settings.google_client_id and settings.google_client_secret)
+```
+
+**Verification:** `GET /login` now returns HTTP 200 with the login form HTML on all services and Cloudflare Pages.
+
+**Deployed:** All 5 Render services redeployed with the fix (commit `9f4b889`).
+
+**Render services failover chain (all healthy, HTTP 200):**
+1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
+2. `agentmesh-8iz2.onrender.com`
+3. `agentmesh-tnhu.onrender.com`
+4. `agentmesh-tyor.onrender.com`
+5. `agentmesh-v15c.onrender.com`
+6. `agentmesh-y4mf.onrender.com`
+
+---
+
 **Next:** Test complete Google OAuth flow end-to-end with a real Google account. Verify token storage in Supabase `provider_connections` table and Render session creation via `POST /auth/google/complete`.
 
 ---
@@ -1652,75 +1681,3 @@ If any one Render service goes down/suspends, Cloudflare Pages automatically rou
 ```
 https://agentmesh-aoq.pages.dev/auth/google/callback
 ```
-
----
-
-### 13.27 Drive MCP live testing on Cloudflare Pages (2027-01-02)
-
-**Verified `https://agentmesh-aoq.pages.dev/Drive/MCP` end-to-end:**
-
-| Test | Method | Status | Result |
-|------|--------|--------|--------|
-| Status probe | GET | 200 | `{"status":"ok","name":"AgentMesh Public MCP","version":"1.1.0"}` |
-| JSON-RPC initialize | POST | 200 | protocolVersion 2024-11-05, serverInfo AgentMesh Public MCP v1.1.0 |
-| tools/list | POST | 200 | **25 tools**: 11 artifact + 12 Drive + 2 system_fix_guide |
-
-**Drive tools (12):** drive_search_files, drive_list_recent_files, drive_get_file_metadata, drive_get_file_permissions, drive_read_file_content, drive_download_file_content, drive_create_file, drive_copy_file, drive_delete_file, drive_job_status, drive_job_cancel, drive_job_list
-
-**Artifact tools (11):** artifact_upload_init, artifact_upload_complete, artifact_get_download_url, artifact_multipart_create, artifact_multipart_complete, artifact_multipart_abort, artifact_list, artifact_delete, artifact_cleanup_expired, artifact_storage_stats, artifact_update_expiry
-
----
-
-### 13.28 Tigris Storage Setup on Render (2027-01-02)
-
-**Tigris CLI login** (credentials stored in `~/.tigris/config.json`, not committed):
-```bash
-tigris configure --key "<YOUR_TIGRIS_ACCESS_KEY_ID>" --secret "<YOUR_TIGRIS_SECRET_ACCESS_KEY>" --endpoint "https://t3.storage.dev"
-```
-
-**Bucket created:**
-| Bucket | Created |
-|--------|---------|
-| `agent-files` | Jan 2, 2027 |
-
-**Render env vars added to `render.yaml`** (all `sync: false` — values set in Render dashboard):
-| Variable | Value |
-|----------|-------|
-| `S3_ENDPOINT_URL` | `https://t3.storage.dev` |
-| `S3_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
-| `S3_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
-| `S3_BUCKET` | `agent-files` |
-| `S3_REGION` | `auto` |
-| `S3_FORCE_PATH_STYLE` | `true` |
-| `AWS_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
-| `AWS_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
-| `AWS_ENDPOINT_URL_S3` | `https://t3.storage.dev` |
-| `AWS_ENDPOINT_URL_IAM` | `https://iam.storage.dev` |
-| `AWS_REGION` | `auto` |
-| `TIGRIS_STORAGE_ACCESS_KEY_ID` | `<YOUR_TIGRIS_ACCESS_KEY_ID>` |
-| `TIGRIS_STORAGE_SECRET_ACCESS_KEY` | `<YOUR_TIGRIS_SECRET_ACCESS_KEY>` |
-| `TIGRIS_STORAGE_ENDPOINT` | `https://t3.storage.dev` |
-
-**Real values reference** (gitignored, DO NOT commit): `.env.render`
-
-**Render services (all healthy, HTTP 200):**
-| Service | ID | URL | Token | Status |
-|---------|-----|-----|-------|--------|
-| v15c | srv-dcrtfmgm7kps73ajf5tg | https://agentmesh-v15c.onrender.com | rnd_qAy4bpI0OsvNI4oM8UJOCnXER8vV | ✅ Live |
-| y4mf | srv-dbvuhbf40ujc73etv610 | https://agentmesh-y4mf.onrender.com | rnd_0Sm9dDm18CxhhCWTBJXzbwydJloH | ✅ Live |
-| New 1 | srv-dcrtmnom7kps73ak2sbg | https://agentmesh-d17v.onrender.com | rnd_mUovjYkcqzPcUgBhgLyGUjc9CFAH | ✅ Live |
-| New 2 | srv-dcrtrjn40ujc73aas2j0 | https://agentmesh-8iz2.onrender.com | rnd_Vg3lZtSeKEtYuUkoWZcrBTEKzhmr | ✅ Live |
-| New 3 | srv-dcruvlcs728c73e3ee8g | https://agentmesh-tnhu.onrender.com | rnd_HoqQHtrDWZZr0l9ub5NNsQBXtNm7 | ✅ Live |
-
-**Cloudflare Pages Failover Chain** (in `cloudflare/pages/_worker.js` `proxyToRender()`):
-1. `agentmesh-d17v.onrender.com` (primary via `RENDER_ORIGIN`)
-2. `agentmesh-8iz2.onrender.com`
-3. `agentmesh-tnhu.onrender.com`
-4. `agentmesh-v15c.onrender.com`
-5. `agentmesh-y4mf.onrender.com`
-
-If any one Render service goes down/suspends, Cloudflare Pages automatically routes to the next. All share the same Supabase PostgreSQL database, so any can serve any request.
-
-**Cloudflare Pages `RENDER_ORIGIN`**: Set via `wrangler pages secret put RENDER_ORIGIN` → `https://agentmesh-d17v.onrender.com`
-
-**All env vars configured** (26 per service): DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, S3/Tigris credentials, AWS-compatible names, etc. No Google OAuth creds on Render (by design).
