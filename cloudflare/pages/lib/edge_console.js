@@ -9,7 +9,6 @@ import {
   SESSION_COOKIE,
   authenticateOwner,
   buildAuthorizeUrl,
-  clearOAuthState,
   clearSessionCookie,
   createOwner,
   currentSession,
@@ -17,7 +16,9 @@ import {
   deleteConnection,
   destroySession,
   exchangeGoogleCode,
+  fetchGoogleProfile,
   getOAuthConfig,
+  getOAuthSecret,
   GOOGLE_AUTH_URL,
   GOOGLE_TOKEN_URL,
   listConnections,
@@ -26,6 +27,7 @@ import {
   oauthStateValid,
   projectExists,
   randomToken,
+  readCookie,
   sessionCookie,
   setOAuthState,
   sha256Hex,
@@ -345,31 +347,12 @@ export async function handleGoogleOAuthStart(request, env, url) {
     return redirect('/login?oauth=not_configured');
   }
 
-  const owner = await getOwner(env);
-  if (!owner) {
-    return redirect('/signup');
-  }
-
   const projectId = 'default';
 
-  // Create or reuse an edge session for OAuth state binding.
-  let session = await currentSession(env, request);
-  if (!session) {
-    const token = randomToken(32);
-    const sessionId = await sha256Hex(token);
-    const now = nowIso();
-    await db(env)
-      .prepare(
-        `INSERT INTO edge_sessions (id, user_id, project_id, user_agent, created_at, last_seen_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(sessionId, owner.id, projectId, (request.headers.get('user-agent') || '').slice(0, 300), now, now, futureIso(SESSION_TTL_MS))
-      .run();
-    session = { id: sessionId, userId: owner.id, projectId };
-  }
-
+  // Generate a random state nonce and store it in a short-lived cookie
+  // instead of a D1 edge_sessions row (D1 is not configured on Pages).
   const state = randomToken(32);
-  await setOAuthState(env, session.id, projectId, 'connect');
+  const stateCookie = `agentmesh_oauth_state=${encodeURIComponent(state)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`;
 
   const params = new URLSearchParams({
     client_id: config.client_id,
@@ -382,7 +365,9 @@ export async function handleGoogleOAuthStart(request, env, url) {
     include_granted_scopes: 'true',
   });
 
-  return redirect(`${GOOGLE_AUTH_URL}?${params.toString()}`);
+  const redirectResponse = redirect(`${GOOGLE_AUTH_URL}?${params.toString()}`);
+  redirectResponse.headers.append('set-cookie', stateCookie);
+  return redirectResponse;
 }
 
 export async function handleGoogleOAuthCallback(request, env, url) {
@@ -397,24 +382,13 @@ export async function handleGoogleOAuthCallback(request, env, url) {
     return redirect('/login?oauth=error&reason=missing_params');
   }
 
-  // Find the edge session with this state token.
-  const sessionRow = await db(env)
-    .prepare('SELECT * FROM edge_sessions WHERE oauth_state = ?')
-    .bind(state)
-    .first();
-  if (!sessionRow) {
+  // Validate state from cookie (cookie-based OAuth state, no D1 dependency).
+  const cookieState = readCookie(request, 'agentmesh_oauth_state');
+  if (!cookieState || cookieState !== state) {
     return redirect('/login?oauth=error&reason=invalid_state');
   }
 
-  const projectId = sessionRow.oauth_project || 'default';
-  const userId = sessionRow.user_id;
-
-  // Consume the state.
-  await db(env)
-    .prepare('UPDATE edge_sessions SET oauth_state = NULL, oauth_project = NULL, oauth_intent = NULL, oauth_state_at = NULL WHERE id = ?')
-    .bind(sessionRow.id)
-    .run();
-
+  const projectId = 'default';
   const config = getOAuthConfig(env, projectId, url.host);
   const clientSecret = getOAuthSecret(env);
 
@@ -437,7 +411,7 @@ export async function handleGoogleOAuthCallback(request, env, url) {
   const tokenData = await tokenResponse.json();
 
   // Store tokens in Supabase (shared with Render backend).
-  await storeGoogleConnectionInSupabase(env, projectId, tokenData, userId);
+  await storeGoogleConnectionInSupabase(env, projectId, tokenData, null);
 
   // Get user email from Google profile.
   const email = await fetchGoogleProfile(tokenData.access_token);
@@ -448,9 +422,7 @@ export async function handleGoogleOAuthCallback(request, env, url) {
   try {
     const renderResp = await fetch(`${renderOrigin}/auth/google/complete`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-      },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         email: email || '',
         google_sub: decodeIdTokenSub(tokenData.id_token) || '',
@@ -461,17 +433,14 @@ export async function handleGoogleOAuthCallback(request, env, url) {
     // Render call failure is non-fatal; tokens are already in Supabase.
   }
 
-  // Set edge session as authenticated user.
-  await db(env)
-    .prepare(`UPDATE edge_sessions SET user_id = ?, last_seen_at = ? WHERE id = ?`)
-    .bind(userId, nowIso(), sessionRow.id)
-    .run();
+  // Clear the OAuth state cookie.
+  const clearCookie = 'agentmesh_oauth_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
 
   const redirectResponse = redirect('/connections');
   if (renderSetCookie) {
-    redirectResponse.headers.set('set-cookie', renderSetCookie);
+    redirectResponse.headers.append('set-cookie', renderSetCookie);
   }
-  redirectResponse.headers.set('set-cookie', sessionCookie(randomToken(32)));
+  redirectResponse.headers.append('set-cookie', clearCookie);
   return redirectResponse;
 }
 

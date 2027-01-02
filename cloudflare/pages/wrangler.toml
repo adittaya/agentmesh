@@ -18,7 +18,6 @@ compatibility_date = "2026-11-20"
 
 [vars]
 # Direct Render origin (front door for all API/dashboard traffic).
-# Confirm hostname in Render dashboard before cutover:
-# https://agentmesh-y4mf.onrender.com (per render.yaml API_PUBLIC_BASE_URL)
-RENDER_ORIGIN = "https://agentmesh-v15c.onrender.com"
+# Failover to other origins handled in _worker.js proxyToRender().
+RENDER_ORIGIN = "https://agentmesh-d17v.onrender.com"
 

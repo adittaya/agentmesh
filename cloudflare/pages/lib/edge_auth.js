@@ -638,7 +638,19 @@ export async function storeGoogleConnectionInSupabase(env, projectId, tokenData,
     throw error;
   }
 
-  const email = await fetchGoogleProfile(accessToken);
+  // Fetch Google user profile to get email.
+  let email = '';
+  try {
+    const profileResp = await fetch(GOOGLE_USERINFO_URL, {
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+    });
+    if (profileResp.ok) {
+      const profileData = await profileResp.json();
+      email = String(profileData.email || profileData.sub || '');
+    }
+  } catch (_) {
+    // Ignore profile fetch errors; fall back to id_token sub.
+  }
   const accountId = decodeIdTokenSub(tokenData.id_token) || email;
   const expiresAt = expiryIso(tokenData);
 
@@ -653,8 +665,20 @@ export async function storeGoogleConnectionInSupabase(env, projectId, tokenData,
 
   const now = new Date().toISOString();
 
-  // Upsert provider connection in Supabase
-  await supabaseRequest(env, 'POST', `provider_connections?on_conflict=id`, {
+  // Deactivate any existing active connection for this (project_id, provider)
+  // to satisfy the unique partial index uq_provider_connections_active.
+  try {
+    await supabaseRequest(env, 'PATCH', `provider_connections?project_id=eq.${encodeURIComponent(projectId)}&provider=eq.colab&is_active=eq.true`, {
+      is_active: false,
+      updated_at: now,
+    });
+  } catch (_) {
+    // Non-fatal: if there are no existing active rows, the PATCH still succeeds
+    // (affects 0 rows). Ignore errors here and proceed to insert.
+  }
+
+  // Insert provider connection in Supabase (id is always unique).
+  await supabaseRequest(env, 'POST', `provider_connections`, {
     id: crypto.randomUUID(),
     project_id: projectId,
     provider: 'colab',
@@ -669,13 +693,19 @@ export async function storeGoogleConnectionInSupabase(env, projectId, tokenData,
     updated_at: now,
   });
 
-  // Upsert or create user in Supabase agentmesh_users
+  // Upsert or create user in Supabase agentmesh_users.
+  // Non-fatal if the user doesn't exist yet — Render's /auth/google/complete
+  // handles user creation in the shared database.
   if (email) {
-    await supabaseRequest(env, 'POST', 'agentmesh_users?on_conflict=email', {
-      email: email.toLowerCase(),
-      google_sub: accountId || null,
-      last_login_at: now,
-    });
+    try {
+      await supabaseRequest(env, 'POST', 'agentmesh_users?on_conflict=email', {
+        email: email.toLowerCase(),
+        google_sub: accountId || null,
+        last_login_at: now,
+      });
+    } catch (_) {
+      // User may not exist yet; Render will create it on /auth/google/complete.
+    }
   }
 
   return { id: crypto.randomUUID(), project_id: projectId, account: email || accountId, label: email || accountId, expires_at: expiresAt || null };
@@ -753,4 +783,4 @@ export async function accessTokenForConnectionFromSupabase(env, projectId, conne
   return accessToken;
 }
 
-export { b64urlEncode, decodeIdTokenSub };
+export { b64urlEncode, decodeIdTokenSub, sha256Hex, randomToken };
