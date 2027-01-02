@@ -1704,6 +1704,34 @@ All services return `{"content":"OK","finish_reason":"stop"}` from Gemini 4 Heli
 
 ---
 
+### 13.32 Compaction Endpoint — Profile-Agnostic (2027-01-02)
+
+**Problem:** OpenCode compaction sends requests to `/p/default/gemini/v1/chat/completions` using the session's API token. If the token is scoped to a different profile than `default`, the backend returns HTTP 403 `profile_not_allowed`, breaking compaction.
+
+**Fix:** Added a compaction-specific endpoint at:
+- `POST /compaction/chat/completions` (root route, no profile scoping)
+- `POST /v1/compaction/chat/completions` (alias)
+
+This endpoint:
+- Accepts **any valid `ai_gateway` token** (no profile scoping check)
+- Routes to the default project's gemini model
+- Caches identical compaction requests for 5 minutes (`_COMPACTION_CACHE_TTL`)
+- Supports both streaming and non-streaming requests
+
+**Usage:** Point OpenCode compaction to `https://agentmesh-aoq.pages.dev/compaction/chat/completions` instead of `/p/default/gemini/v1/chat/completions`.
+
+**Test:**
+```bash
+curl -X POST "https://agentmesh-aoq.pages.dev/compaction/chat/completions" \
+  -H "Authorization: Bearer <your-api-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gemini-4-helium","messages":[{"role":"user","content":"Summarize this conversation"}]}'
+```
+
+**Deployed:** All 7 services redeployed with the fix (commit `a5898f0`).
+
+---
+
 ### 13.31 Fix: SSE stream ends without [DONE] frame (2027-01-02)
 
 **Problem:** Flutter client reported "OpenAI Chat stream ended without finish_reason" — the SSE stream was silently truncated without sending `data: [DONE]`.
