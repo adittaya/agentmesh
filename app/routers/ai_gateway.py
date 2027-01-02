@@ -2343,6 +2343,129 @@ async def root_gemini_models_list(
     return JSONResponse(status_code=200, content=_gemini_models_payload(records))
 
 
+# ── Compaction endpoint (profile-agnostic) ──────────────────────────────────
+# OpenCode compaction sends requests to /p/{project}/{profile}/v1/chat/completions
+# using the session's API token. If the token is scoped to a different profile,
+# the request gets 403. This endpoint accepts any valid ai_gateway token and
+# routes to the default project's gemini model, with caching to avoid repeated
+# Google API calls for identical compaction requests.
+_compaction_cache: dict[str, tuple[float, bytes]] = {}
+_COMPACTION_CACHE_TTL = 300  # 5 minutes
+
+
+def _compaction_cache_key(body: dict[str, Any]) -> str:
+    import hashlib
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+@root_router.post("/compaction/chat/completions", include_in_schema=False)
+@root_router.post("/v1/compaction/chat/completions", include_in_schema=False)
+async def gateway_compaction_chat_completions(
+    request: Request,
+    db: DbDep,
+    principal: dict[str, object] = Depends(require_api_scope("ai_gateway")),
+) -> Response:
+    """Compaction endpoint that accepts any valid ai_gateway token.
+
+    Routes to the default project's gemini model without profile scoping,
+    so OpenCode compaction works regardless of which profile the token
+    is scoped to. Caches identical requests for _COMPACTION_CACHE_TTL seconds.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return _error_response(GatewayError(400, "Request body must be valid JSON.", "invalid_request_error"))
+    if not isinstance(body, dict):
+        return _error_response(GatewayError(400, "Request body must be a JSON object.", "invalid_request_error"))
+
+    # Check cache
+    cache_key = _compaction_cache_key(body)
+    now = time.time()
+    cached = _compaction_cache.get(cache_key)
+    if cached and now - cached[0] < _COMPACTION_CACHE_TTL:
+        return Response(content=cached[1], media_type="application/json")
+
+    # Find the default project's gemini model
+    try:
+        projects = await catalog.list_projects(db)
+    except Exception:
+        projects = []
+    default_project = next(
+        (p for p in projects if p.get("is_default") or p.get("id") == "default"),
+        None,
+    )
+    if not default_project:
+        return _error_response(GatewayError(404, "Default project not found.", "invalid_request_error", "project_not_found"))
+
+    # Find gemini model in default project
+    models = await catalog.list_models(db, include_disabled=False)
+    gemini_model = next(
+        (m for m in models if "gemini" in str(m.provider_model_id or "").lower() and m.enabled),
+        None,
+    )
+    if not gemini_model:
+        return _error_response(GatewayError(404, "No gemini model found in default project.", "invalid_request_error", "model_not_found"))
+
+    # Route to the model
+    from app.ai.models import AIProviderCredential
+    from sqlalchemy import select
+
+    credentials = await catalog.list_credentials(db, gemini_model.provider_key)
+    if not credentials:
+        return _error_response(GatewayError(404, "No API credentials configured for gemini.", "invalid_request_error", "credential_not_found"))
+
+    cred = credentials[0]
+
+    # Build a candidate for routing
+    candidate = Candidate(
+        model_id=gemini_model.id,
+        provider_key=gemini_model.provider_key,
+        provider_model_id=gemini_model.provider_model_id,
+        priority=1,
+        alias="compaction",
+        assignment_id=None,
+        implementation_id=None,
+        required_capabilities=[],
+    )
+
+    # Build the payload for the model
+    payload = body if body.get("stream") else _build_payload(body)
+
+    # Route and call
+    try:
+        response, served = await _route_and_call(
+            db,
+            [candidate],
+            payload,
+            allow_profile_fallback=False,
+            profile=None,
+            affinity_session=None,
+            _invoke=_open_stream_invoke(gemini_model.provider_model_id) if body.get("stream") else None,
+        )
+    except GatewayError as exc:
+        return _error_response(exc)
+    except Exception as exc:
+        logger.exception("Compaction gateway error")
+        return _error_response(GatewayError(500, f"Compaction gateway error: {exc}", "server_error"))
+
+    if body.get("stream"):
+        return StreamingResponse(
+            iter_chat_sse(response),
+            status_code=200,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    content = _chat_completion_response(gemini_model.provider_model_id, response, served)
+    response_data = JSONResponse(status_code=200, content=content)
+
+    # Cache non-streaming responses
+    _compaction_cache[cache_key] = (now, response_data.body)
+
+    return response_data
+
+
 @profile_router.get("/p/{project_id}/{profile_slug}/v1beta/models", include_in_schema=False)
 async def profile_gemini_models_list(
     project_id: str,
