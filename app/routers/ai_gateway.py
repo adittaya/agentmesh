@@ -2386,32 +2386,31 @@ async def gateway_compaction_chat_completions(
     if cached and now - cached[0] < _COMPACTION_CACHE_TTL:
         return Response(content=cached[1], media_type="application/json")
 
-    # Find the default project's gemini model
-    try:
-        projects = await catalog.list_projects(db)
-    except Exception:
-        projects = []
-    default_project = next(
-        (p for p in projects if p.get("is_default") or p.get("id") == "default"),
-        None,
-    )
-    if not default_project:
-        return _error_response(GatewayError(404, "Default project not found.", "invalid_request_error", "project_not_found"))
+    # Find the default project's gemini model directly via SQLAlchemy
+    from app.ai.models import AIModel, AIProviderCredential
+    from sqlalchemy import select
 
-    # Find gemini model in default project
-    models = await catalog.list_models(db, include_disabled=False)
-    gemini_model = next(
-        (m for m in models if "gemini" in str(m.provider_model_id or "").lower() and m.enabled),
-        None,
+    gemini_result = await db.execute(
+        select(AIModel).where(
+            AIModel.project_id == "default",
+            AIModel.provider_model_id.ilike("%gemini%"),
+            AIModel.enabled == True,
+        )
     )
+    gemini_model = gemini_result.scalars().first()
     if not gemini_model:
         return _error_response(GatewayError(404, "No gemini model found in default project.", "invalid_request_error", "model_not_found"))
 
-    # Route to the model
-    from app.ai.models import AIProviderCredential
-    from sqlalchemy import select
-
-    credentials = await catalog.list_credentials(db, gemini_model.provider_key)
+    # Get credentials for this provider
+    cred_result = await db.execute(
+        select(AIProviderCredential).where(
+            AIProviderCredential.provider_key == gemini_model.provider_key,
+            AIProviderCredential.project_id == "default",
+            AIProviderCredential.enabled == True,
+            AIProviderCredential.status != "invalid",
+        )
+    )
+    credentials = cred_result.scalars().all()
     if not credentials:
         return _error_response(GatewayError(404, "No API credentials configured for gemini.", "invalid_request_error", "credential_not_found"))
 
