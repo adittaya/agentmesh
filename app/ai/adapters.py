@@ -2163,6 +2163,7 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
     _first_at: float | None = None
     _failed = False
     _cancelled = False
+    _done_sent = False
     # Emit key-change notice before upstream bytes if the session was
     # rebound to a different credential.
     if getattr(stream, "affinity_rebound", False):
@@ -2202,6 +2203,7 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
         # finish_reason"). Never fabricate a successful finish.
         yield _sse_frame({"error": {"message": exc.message, "type": "server_error", "code": exc.code or "stream_error"}})
         yield _DONE_FRAME
+        _done_sent = True
     except (GeneratorExit, asyncio.CancelledError):
         _cancelled = True
         raise
@@ -2209,6 +2211,7 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
         _failed = True
         yield _sse_frame({"error": {"message": str(exc), "type": "server_error", "code": "stream_error"}})
         yield _DONE_FRAME
+        _done_sent = True
     finally:
         try:
             _actual = getattr(stream, "actual_total_tokens", None)
@@ -2225,4 +2228,6 @@ async def iter_chat_sse(stream: ChatStream) -> AsyncIterator[bytes]:
             }, default=str))
         except Exception:
             pass
+        if not _failed and not _cancelled and not _done_sent:
+            yield _DONE_FRAME
         await stream.aclose()
