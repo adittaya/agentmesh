@@ -39,6 +39,11 @@ def _csrf_guard(request: Request, token: str) -> None:
         raise HTTPException(status_code=403, detail="Invalid CSRF token. Reload and try again.")
 
 
+def _google_configured() -> bool:
+    """Whether Google OAuth is configured on this Render service."""
+    return bool(settings.google_client_id and settings.google_client_secret)
+
+
 @public_router.get("/signup")
 async def signup_page(request: Request, db: DbDep) -> Any:
     if await get_owner(db) is not None:
