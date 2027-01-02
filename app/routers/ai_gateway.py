@@ -2476,7 +2476,9 @@ async def gateway_compaction_chat_completions(
     async with httpx.AsyncClient(timeout=120.0) as client:
         resp = await client.post(url, json=gemini_payload, headers=headers)
         if resp.status_code != 200:
-            return _error_response(GatewayError(resp.status_code, f"Google API error: {resp.text}", "server_error"))
+            error_text = resp.text
+            logger.error(f"Google API error: status={resp.status_code}, body={error_text[:500]}, url={url}, model={gemini_model_id}")
+            return _error_response(GatewayError(resp.status_code, f"Google API error: {error_text}", "server_error"))
 
         result = resp.json()
 
