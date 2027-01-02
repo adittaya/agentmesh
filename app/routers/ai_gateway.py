@@ -2416,53 +2416,104 @@ async def gateway_compaction_chat_completions(
 
     cred = credentials[0]
 
-    # Build a candidate for routing
-    candidate = Candidate(
-        model_id=gemini_model.id,
-        provider_key=gemini_model.provider_key,
-        provider_model_id=gemini_model.provider_model_id,
-        priority=1,
-        alias="compaction",
-        assignment_id=None,
-        implementation_id=None,
-        required_capabilities=[],
-    )
+    # Decrypt the API key
+    from app.security import decrypt_secret
+    api_key = decrypt_secret(cred.secret_encrypted)
 
-    # Build the payload for the model
-    payload = body if body.get("stream") else _build_payload(body)
+    # Build the request to Google's API
+    import httpx
+    gemini_model_id = gemini_model.provider_model_id
+    if not gemini_model_id.startswith("models/"):
+        gemini_model_id = f"models/{gemini_model_id}"
 
-    # Route and call
-    try:
-        response, served = await _route_and_call(
-            db,
-            [candidate],
-            payload,
-            allow_profile_fallback=False,
-            profile=None,
-            affinity_session=None,
-            _invoke=_open_stream_invoke(gemini_model.provider_model_id) if body.get("stream") else None,
-        )
-    except GatewayError as exc:
-        return _error_response(exc)
-    except Exception as exc:
-        logger.exception("Compaction gateway error")
-        return _error_response(GatewayError(500, f"Compaction gateway error: {exc}", "server_error"))
+    is_streaming = body.get("stream", False)
 
-    if body.get("stream"):
+    # Build the request payload for Gemini
+    gemini_payload = {
+        "contents": body.get("contents", body.get("messages", [])),
+        "generationConfig": {
+            "temperature": body.get("temperature", 0.7),
+            "topP": body.get("top_p", 0.95),
+            "maxOutputTokens": body.get("max_tokens", 8192),
+        },
+    }
+
+    # Add system instruction if present
+    if body.get("systemInstruction"):
+        gemini_payload["systemInstruction"] = body["systemInstruction"]
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model_id}:streamGenerateContent" if is_streaming else f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model_id}:generateContent"
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    if is_streaming:
+        async def stream_gemini():
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                async with client.stream("POST", url, json=gemini_payload, headers=headers) as resp:
+                    if resp.status_code != 200:
+                        error_text = await resp.aread()
+                        yield f"data: {json.dumps({'error': {'message': error_text.decode(), 'type': 'server_error', 'code': str(resp.status_code)}})}\n\n".encode()
+                        yield b"data: [DONE]\n\n"
+                        return
+                    async for chunk in resp.aiter_text():
+                        if chunk.strip():
+                            yield chunk.encode()
+                        if "[DONE]" in chunk:
+                            break
         return StreamingResponse(
-            iter_chat_sse(response),
+            stream_gemini(),
             status_code=200,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    content = _chat_completion_response(gemini_model.provider_model_id, response, served)
-    response_data = JSONResponse(status_code=200, content=content)
+    # Non-streaming
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        resp = await client.post(url, json=gemini_payload, headers=headers)
+        if resp.status_code != 200:
+            return _error_response(GatewayError(resp.status_code, f"Google API error: {resp.text}", "server_error"))
+
+        result = resp.json()
+
+    # Convert Gemini response to OpenAI chat completion format
+    text_parts = []
+    for candidate in result.get("candidates", []):
+        for part in candidate.get("content", {}).get("parts", []):
+            if "text" in part:
+                text_parts.append(part["text"])
+    full_text = "".join(text_parts)
+
+    response_data = {
+        "id": f"chatcmpl-{uuid.uuid4().hex}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": gemini_model.provider_model_id,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": full_text,
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": result.get("usageMetadata", {}).get("promptTokenCount", 0),
+            "completion_tokens": result.get("usageMetadata", {}).get("candidatesTokenCount", 0),
+            "total_tokens": result.get("usageMetadata", {}).get("totalTokenCount", 0),
+        },
+    }
+
+    response_json = JSONResponse(status_code=200, content=response_data)
 
     # Cache non-streaming responses
-    _compaction_cache[cache_key] = (now, response_data.body)
+    _compaction_cache[cache_key] = (now, response_json.body)
 
-    return response_data
+    return response_json
 
 
 @profile_router.get("/p/{project_id}/{profile_slug}/v1beta/models", include_in_schema=False)
