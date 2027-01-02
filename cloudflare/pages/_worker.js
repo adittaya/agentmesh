@@ -101,8 +101,11 @@ function publicOrigin(url) {
  */
 async function proxyToRender(request, env, url, pathOverride = null) {
   const RENDER_ORIGINS = [
-    String(env.RENDER_ORIGIN || 'https://agentmesh-y4mf.onrender.com'),
+    String(env.RENDER_ORIGIN || 'https://agentmesh-d17v.onrender.com'),
+    'https://agentmesh-8iz2.onrender.com',
+    'https://agentmesh-tnhu.onrender.com',
     'https://agentmesh-v15c.onrender.com',
+    'https://agentmesh-y4mf.onrender.com',
   ].filter((v, i, arr) => arr.indexOf(v) === i); // dedupe
 
   let lastError;
@@ -1446,7 +1449,7 @@ export default {
       // Handle Google OAuth callback for ALL users.
       if (
         request.method === 'GET' &&
-        (path === '/auth/google/callback' || /^\/[^/]+\\/auth\\/google\\/callback$/.test(path))
+        (path === '/auth/google/callback' || /^\/[^/]+\/auth\/google\/callback$/.test(path))
       ) {
         const handled = await handleGoogleOAuthCallback(request, env, requestUrl);
         if (handled) return handled;
@@ -1457,7 +1460,7 @@ export default {
       }
       if (
         request.method === 'GET' &&
-        (path === '/auth/google/callback' || /^\/[^/]+\\/auth\\/google\\/callback$/.test(path)) &&
+        (path === '/auth/google/callback' || /^\/[^/]+\/auth\/google\/callback$/.test(path)) &&
         (request.headers.get('cookie') || '').includes('agentmesh_edge_session=')
       ) {
         const handled = await handleGoogleCallback(request, env, requestUrl);
