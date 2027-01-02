@@ -2420,11 +2420,13 @@ async def gateway_compaction_chat_completions(
     from app.security import decrypt_secret
     api_key = decrypt_secret(cred.secret_encrypted)
 
-    # Build the request to Google's API
+    # Build the request to Google API
     import httpx
     gemini_model_id = gemini_model.provider_model_id
-    if not gemini_model_id.startswith("models/"):
-        gemini_model_id = f"models/{gemini_model_id}"
+    # Strip "models/" prefix if present, then add it back for the URL
+    if gemini_model_id.startswith("models/"):
+        gemini_model_id = gemini_model_id[len("models/"):]
+    gemini_model_id = f"models/{gemini_model_id}"
 
     is_streaming = body.get("stream", False)
 
